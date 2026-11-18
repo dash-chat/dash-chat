@@ -7,10 +7,8 @@ pub mod push_notifications;
 pub(crate) use notified_operations_store::NotifiedOperationsStore;
 
 use anyhow::Context;
-#[cfg(mobile)]
-use dashchat_node::ChatId;
 use dashchat_node::{
-    AgentId, DeviceId, FakeAgentId, MediaBundle, MediaMetadata, Node, Payload, Topic, TopicId,
+    AgentId, ChatId, DeviceId, MediaBundle, MediaMetadata, Node, Payload, TopicId,
 };
 use p2panda::operation::Header;
 use tauri::{AppHandle, Manager};
