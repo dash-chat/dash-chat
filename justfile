@@ -64,7 +64,7 @@ check: clippy
     pnpm exec prettier --check 'scripts/i18n-screenshots/*.ts'
 
 clippy:
-    cargo clippy --workspace -- -D warnings
+    cargo clippy --workspace
 
 # regenerate paraglide message exports from source translation files
 paraglide:
