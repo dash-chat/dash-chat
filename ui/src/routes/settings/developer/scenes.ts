@@ -1,5 +1,4 @@
 import { scene } from '$lib/scenes';
+import { demoBackend } from '$lib/scenes/demo-world';
 
-scene('developer', async ({ open }) => {
-	await open('/settings/developer');
-});
+scene('developer', { backend: demoBackend, route: '/settings/developer' });

@@ -1,4 +1,4 @@
-import { demoBackend, seedDemoData } from '$lib/demo/demo-world';
+import { demoBackend } from '$lib/demo/demo-world';
 import { emit } from '@tauri-apps/api/event';
 import { mockIPC } from '@tauri-apps/api/mocks';
 
@@ -33,7 +33,6 @@ function demoBackendInThisPage(): (
 	args: Record<string, unknown>,
 ) => unknown {
 	const backend = demoBackend();
-	seedDemoData(backend);
 	backend.outbox = {
 		// Copies, as what a real backend sends is: the page must not end up
 		// holding the backend's own logs.

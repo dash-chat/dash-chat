@@ -7,6 +7,7 @@ import {
 	type ColorSchemePreference,
 	type DeviceGroupPayload,
 	type DeviceId,
+	type GroupAction,
 	type GroupMember,
 	type GroupsArgs,
 	type Hash,
@@ -28,7 +29,7 @@ export interface Person {
 	deviceId: DeviceId;
 }
 
-/** The person whose device the fake backend is, and the topics only that
+/** The person whose device the mock backend is, and the topics only that
  * device has. */
 export interface Me extends Person {
 	deviceGroupTopic: TopicId;
@@ -62,7 +63,7 @@ export const MOCK_MAILBOX_DOWN: MailboxConnectionHealth = {
 	last_error: { at: AFTER_ANY_RESUME, message: 'unreachable' },
 };
 
-/** What the fake backend reports about the world outside the device. */
+/** What the mock backend reports about the world outside the device. */
 export interface World {
 	mailboxes: AllMailboxesConnectionState;
 	onlinePeers: AgentId[];
@@ -71,6 +72,10 @@ export interface World {
 	messageAcks: MessageAcks;
 	/** Whether the local hub is kept off the LAN. */
 	localHubBlocked: boolean;
+	/** Whether photos, files and voice notes fail to load. */
+	mediaMissing: boolean;
+	/** Whether this is a build with nowhere to send error reports to. */
+	reportingUnavailable: boolean;
 }
 
 // How Tauri puts a channel in the arguments of a command.
@@ -106,7 +111,7 @@ export function chatIdForDevices(deviceA: string, deviceB: string): string {
  * through: it answers the commands the app invokes, feeds the streams it
  * subscribes to, and emits the events it listens for. Everything is held in
  * memory, and it starts as a device nobody has set up. */
-export class FakeBackend {
+export class MockBackend {
 	readonly me: Me;
 	private people: Person[];
 	private logs = new Map<TopicId, Map<DeviceId, Operation[]>>();
@@ -129,6 +134,8 @@ export class FakeBackend {
 		operationsReachMailboxes: true,
 		messageAcks: {},
 		localHubBlocked: false,
+		mediaMissing: false,
+		reportingUnavailable: false,
 	};
 	outbox: Outbox = { event: () => {}, stream: () => {} };
 
@@ -196,6 +203,97 @@ export class FakeBackend {
 		return operation.hash;
 	}
 
+	/** Write a chat operation as `author`'s device, resolving to its hash. */
+	chatOperation(
+		author: DeviceId,
+		chatId: ChatId,
+		payload: ChatPayload,
+		timestamp?: number,
+	): Hash {
+		return this.write(author, chatId, { type: 'Chat', payload }, timestamp);
+	}
+
+	/** Write a message of nothing but text as `author`'s device, resolving to
+	 * its hash. */
+	textMessage(
+		author: DeviceId,
+		chatId: ChatId,
+		message: string,
+		timestamp?: number,
+	): Hash {
+		return this.chatOperation(
+			author,
+			chatId,
+			{ type: 'Message', payload: { message, media: null } },
+			timestamp,
+		);
+	}
+
+	/** Write an operation of mine to my device group: who I added, blocked… */
+	deviceGroupOperation(payload: DeviceGroupPayload, timestamp?: number): Hash {
+		return this.write(
+			this.me.deviceId,
+			this.me.deviceGroupTopic,
+			{ type: 'DeviceGroupPayload', payload },
+			timestamp,
+		);
+	}
+
+	/** Announce `profile` as `person`'s. */
+	profileOperation(person: Person, profile: Profile, timestamp?: number): Hash {
+		return this.write(
+			person.deviceId,
+			personalTopicFor(person.agentId),
+			{
+				type: 'Announcements',
+				payload: { type: 'SetProfile', payload: profile },
+			},
+			timestamp,
+		);
+	}
+
+	/** Write a group-control operation to the group `chatId` as `author`:
+	 * creating it, adding or removing a member, promoting or demoting one. */
+	groupOperation(
+		chatId: ChatId,
+		author: Person,
+		action: GroupAction,
+		timestamp?: number,
+	): Hash {
+		return this.write(author.deviceId, chatId, undefined, timestamp, {
+			group_id: chatId,
+			action,
+			dependencies: [],
+		});
+	}
+
+	/** Name the group `chatId` and say who is in it now. */
+	describeGroup(
+		chatId: ChatId,
+		name: string,
+		members: Person[],
+		admins: Person[],
+		timestamp?: number,
+	): void {
+		this.chatOperation(
+			admins[0].deviceId,
+			chatId,
+			{
+				type: 'GroupInfo',
+				payload: { name, description: undefined, image: undefined },
+			},
+			timestamp,
+		);
+		this.setGroupMembers(
+			chatId,
+			members.map(member => ({
+				agentId: member.agentId,
+				deviceIds: [member.deviceId],
+				isAdmin: admins.includes(member),
+			})),
+		);
+	}
+
 	setGroupMembers(chatId: ChatId, members: GroupMember[]): void {
 		const isNew = !this.groupMembers.has(chatId);
 		this.groupMembers.set(chatId, members);
@@ -254,10 +352,7 @@ export class FakeBackend {
 			case 'get_profile':
 				return null;
 			case 'set_profile':
-				this.write(me, personalTopicFor(this.me.agentId), {
-					type: 'Announcements',
-					payload: { type: 'SetProfile', payload: args.profile as Profile },
-				});
+				this.profileOperation(this.me, args.profile as Profile);
 				return undefined;
 			case 'create_contact_code':
 				return btoa(
@@ -271,7 +366,7 @@ export class FakeBackend {
 				if (peer === undefined) {
 					throw new Error(`No known device for agent ${agentId}`);
 				}
-				this.writeToMyDeviceGroup({
+				this.deviceGroupOperation({
 					type: 'AddContact',
 					payload: {
 						agent_id: agentId,
@@ -281,19 +376,19 @@ export class FakeBackend {
 				return undefined;
 			}
 			case 'block_contact':
-				this.writeToMyDeviceGroup({
+				this.deviceGroupOperation({
 					type: 'BlockAgent',
 					payload: args.agentId as AgentId,
 				});
 				return undefined;
 			case 'unblock_contact':
-				this.writeToMyDeviceGroup({
+				this.deviceGroupOperation({
 					type: 'UnblockAgent',
 					payload: args.agentId as AgentId,
 				});
 				return undefined;
 			case 'report_contact':
-				this.writeToMyDeviceGroup({
+				this.deviceGroupOperation({
 					type: 'ReportContact',
 					payload: {
 						agent_id: args.agentId as AgentId,
@@ -357,7 +452,7 @@ export class FakeBackend {
 					chatId,
 					args.targetHash as Hash,
 				).at(-1) as Hash;
-				return this.writeToMyDeviceGroup({
+				return this.deviceGroupOperation({
 					type: 'DeleteForMe',
 					payload: { chat_id: chatId, message_hash: messageHash },
 				});
@@ -400,14 +495,7 @@ export class FakeBackend {
 	}
 
 	private writeToChat(chatId: ChatId, payload: ChatPayload): Hash {
-		return this.write(this.me.deviceId, chatId, { type: 'Chat', payload });
-	}
-
-	private writeToMyDeviceGroup(payload: DeviceGroupPayload): Hash {
-		return this.write(this.me.deviceId, this.me.deviceGroupTopic, {
-			type: 'DeviceGroupPayload',
-			payload,
-		});
+		return this.chatOperation(this.me.deviceId, chatId, payload);
 	}
 
 	private agentFor(device: DeviceId): AgentId | undefined {

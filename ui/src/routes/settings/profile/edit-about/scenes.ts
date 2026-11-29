@@ -1,5 +1,7 @@
 import { scene } from '$lib/scenes';
+import { demoBackend } from '$lib/scenes/demo-world';
 
-scene('edit-about', async ({ open }) => {
-	await open('/settings/profile/edit-about');
+scene('edit-about', {
+	backend: demoBackend,
+	route: '/settings/profile/edit-about',
 });

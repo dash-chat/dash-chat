@@ -1,12 +1,14 @@
 import { scene } from '$lib/scenes';
+import { demoBackend } from '$lib/scenes/demo-world';
 
-scene('help', async ({ open }) => {
-	await open('/settings/help');
-});
+scene('help', { backend: demoBackend, route: '/settings/help' });
 
-scene('help-developer-mode-enabled', async ({ page, open }) => {
-	await open('/settings/help');
-	for (let tap = 0; tap < 7; tap++) {
-		await page.getByTestId('help-version').click();
-	}
+scene('help-developer-mode-enabled', {
+	backend: demoBackend,
+	route: '/settings/help',
+	prepare: async page => {
+		for (let tap = 0; tap < 7; tap++) {
+			await page.getByTestId('help-version').click();
+		}
+	},
 });

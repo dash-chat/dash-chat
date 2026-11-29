@@ -1,12 +1,11 @@
 import {
-	FakeBackend,
 	type Me,
+	MockBackend,
+	type Person,
 	chatIdForDevices,
-	deviceGroupOperation,
 	minutesAgo,
-	profileOperation,
-	textMessage,
 } from 'dash-chat-mock';
+import type { AuthGroupMember, ChatId, GroupAction } from 'dash-chat-stores';
 
 export const ME: Me = {
 	agentId: 'aa'.repeat(32),
@@ -58,17 +57,23 @@ export const EVE = {
 	surname: 'Taylor',
 };
 
-/** My device, nobody having set it up yet. */
-export function demoBackend(): FakeBackend {
-	return new FakeBackend(ME, [...CONTACTS, EVE]);
+export const GROUP_CHAT_ID: ChatId = 'ee'.repeat(32);
+
+export function individual(person: Person): AuthGroupMember {
+	return { Individual: person.deviceId };
 }
 
-/** Write to `backend` my profile, my contacts with a few messages each, and
- * Eve's contact request. */
-export function seedDemoData(backend: FakeBackend): void {
+/** My device, nobody having set it up yet. */
+export function emptyBackend(): MockBackend {
+	return new MockBackend(ME, [...CONTACTS, EVE]);
+}
+
+/** My device with my profile, my contacts with a few messages each, and Eve's
+ * contact request. */
+export function demoBackend(): MockBackend {
+	const backend = emptyBackend();
 	const me = ME.deviceId;
-	profileOperation(
-		backend,
+	backend.profileOperation(
 		ME,
 		{
 			name: 'You',
@@ -79,8 +84,7 @@ export function seedDemoData(backend: FakeBackend): void {
 		minutesAgo(120),
 	);
 	for (const contact of CONTACTS) {
-		profileOperation(
-			backend,
+		backend.profileOperation(
 			contact,
 			{
 				name: contact.name,
@@ -92,8 +96,7 @@ export function seedDemoData(backend: FakeBackend): void {
 		);
 	}
 	CONTACTS.forEach((contact, i) => {
-		deviceGroupOperation(
-			backend,
+		backend.deviceGroupOperation(
 			{
 				type: 'AddContact',
 				payload: {
@@ -107,36 +110,31 @@ export function seedDemoData(backend: FakeBackend): void {
 
 	const aliceChat = chatIdForDevices(me, ALICE.deviceId);
 	const alice = ALICE.deviceId;
-	textMessage(
-		backend,
+	backend.textMessage(
 		alice,
 		aliceChat,
 		'Hey! Have you tried the new encrypted messaging?',
 		minutesAgo(30),
 	);
-	textMessage(
-		backend,
+	backend.textMessage(
 		me,
 		aliceChat,
 		'Yes! The p2p sync is working great.',
 		minutesAgo(28),
 	);
-	textMessage(
-		backend,
+	backend.textMessage(
 		alice,
 		aliceChat,
 		'I love that it works offline too',
 		minutesAgo(25),
 	);
-	textMessage(
-		backend,
+	backend.textMessage(
 		me,
 		aliceChat,
 		'Absolutely. No servers needed!',
 		minutesAgo(20),
 	);
-	textMessage(
-		backend,
+	backend.textMessage(
 		alice,
 		aliceChat,
 		'See you at the meetup tomorrow?',
@@ -144,23 +142,20 @@ export function seedDemoData(backend: FakeBackend): void {
 	);
 
 	const bobChat = chatIdForDevices(me, BOB.deviceId);
-	textMessage(
-		backend,
+	backend.textMessage(
 		BOB.deviceId,
 		bobChat,
 		'Check out this article on E2EE',
 		minutesAgo(60),
 	);
-	textMessage(
-		backend,
+	backend.textMessage(
 		me,
 		bobChat,
 		'Thanks, will read it later!',
 		minutesAgo(55),
 	);
 
-	textMessage(
-		backend,
+	backend.textMessage(
 		CAROL.deviceId,
 		chatIdForDevices(me, CAROL.deviceId),
 		'Welcome to Dash Chat!',
@@ -188,4 +183,52 @@ export function seedDemoData(backend: FakeBackend): void {
 		},
 		minutesAgo(10),
 	);
+	return backend;
+}
+
+/** My device with nothing but my own profile, as right after onboarding. */
+export function backendWithOnlyMyProfile(): MockBackend {
+	const backend = emptyBackend();
+	backend.profileOperation(ME, {
+		name: 'You',
+		surname: undefined,
+		avatar: undefined,
+		about: undefined,
+	});
+	return backend;
+}
+
+/** The demo device with a group I created and run: Alice and Bob from the
+ * start, Carol added and removed, Alice promoted and demoted, Bob gone of his
+ * own accord. */
+export function backendWithMyGroup(): MockBackend {
+	const backend = demoBackend();
+	const group = (author: Person, action: GroupAction, minutes: number) =>
+		backend.groupOperation(GROUP_CHAT_ID, author, action, minutesAgo(minutes));
+	group(
+		ME,
+		{
+			Create: {
+				initial_members: [
+					[individual(ME), null],
+					[individual(ALICE), null],
+					[individual(BOB), null],
+				],
+			},
+		},
+		50,
+	);
+	group(ME, { Add: { member: individual(CAROL), access: null } }, 40);
+	group(ME, { Promote: { member: individual(ALICE), access: null } }, 30);
+	group(BOB, { Remove: { member: individual(BOB) } }, 20);
+	group(ME, { Demote: { member: individual(ALICE), access: null } }, 15);
+	group(ME, { Remove: { member: individual(CAROL) } }, 10);
+	backend.describeGroup(
+		GROUP_CHAT_ID,
+		'Hiking club',
+		[ME, ALICE, DAVE],
+		[ME],
+		minutesAgo(49),
+	);
+	return backend;
 }

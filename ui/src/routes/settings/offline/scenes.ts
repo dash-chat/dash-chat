@@ -1,50 +1,42 @@
 import { scene } from '$lib/scenes';
-import { backend } from 'dash-chat-mock';
+import { demoBackend } from '$lib/scenes/demo-world';
+import type { MockBackend } from 'dash-chat-mock';
 
-scene('offline', async ({ open }) => {
-	await open('/settings/offline');
+function backendWithBlockedHub(): MockBackend {
+	const backend = demoBackend();
+	backend.setSettings({ local_mailbox_enabled: true });
+	backend.setWorld({ localHubBlocked: true });
+	return backend;
+}
+
+scene('offline', { backend: demoBackend, route: '/settings/offline' });
+
+scene('desktop-offline', {
+	backend: demoBackend,
+	route: '/settings/offline',
+	device: 'desktop',
 });
 
-scene(
-	'desktop-offline',
-	async ({ open }) => {
-		await open('/settings/offline');
-	},
-	{ device: 'desktop' },
-);
+scene('ios-settings', {
+	backend: demoBackend,
+	route: '/settings',
+	device: 'iphone',
+});
 
-scene(
-	'ios-settings',
-	async ({ open }) => {
-		await open('/settings');
-	},
-	{ device: 'iphone' },
-);
+scene('desktop-settings', {
+	backend: demoBackend,
+	route: '/settings',
+	device: 'desktop',
+});
 
-scene(
-	'desktop-settings',
-	async ({ open }) => {
-		await open('/settings');
-	},
-	{ device: 'desktop' },
-);
+scene('desktop-offline-hub-blocked', {
+	backend: backendWithBlockedHub,
+	route: '/settings/offline',
+	device: 'desktop',
+});
 
-scene(
-	'desktop-offline-hub-blocked',
-	async ({ open }) => {
-		backend.setSettings({ local_mailbox_enabled: true });
-		backend.setWorld({ localHubBlocked: true });
-		await open('/settings/offline');
-	},
-	{ device: 'desktop' },
-);
-
-scene(
-	'linux-desktop-offline-hub-blocked',
-	async ({ open }) => {
-		backend.setSettings({ local_mailbox_enabled: true });
-		backend.setWorld({ localHubBlocked: true });
-		await open('/settings/offline');
-	},
-	{ device: 'linux-desktop' },
-);
+scene('linux-desktop-offline-hub-blocked', {
+	backend: backendWithBlockedHub,
+	route: '/settings/offline',
+	device: 'linux-desktop',
+});

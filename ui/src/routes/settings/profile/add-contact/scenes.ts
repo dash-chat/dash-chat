@@ -1,5 +1,7 @@
 import { scene } from '$lib/scenes';
+import { demoBackend } from '$lib/scenes/demo-world';
 
-scene('profile-add-contact', async ({ open }) => {
-	await open('/settings/profile/add-contact');
+scene('profile-add-contact', {
+	backend: demoBackend,
+	route: '/settings/profile/add-contact',
 });
