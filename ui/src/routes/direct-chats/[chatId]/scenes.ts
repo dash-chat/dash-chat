@@ -602,11 +602,14 @@ scene('desktop-drop-files', {
 	backend: demoBackend,
 	route: chat,
 	prepare: async page => {
+		// The overlay only hears drags once the composer it lives in is mounted.
+		await page.getByTestId('message-input-textarea').first().waitFor();
 		await page.evaluate(() =>
 			window.__test.dragFilesOver([
 				{ name: 'trail-map.pdf', mimeType: 'application/pdf', size: 2048 },
 			]),
 		);
+		await page.getByTestId('media-drop-overlay').waitFor();
 	},
 	device: 'desktop',
 });
