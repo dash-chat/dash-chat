@@ -7,13 +7,21 @@ paraglide:
 # The scenes are the scenes.ts files next to the routes, run by Playwright,
 # which what follows the recipe's name is passed to: --ui to watch them play,
 # --debug to step through one. Set CHROME_BIN where Chrome is not installed
-# where Playwright looks for it; SCENES=a,b takes only those scenes. With
-# I18N_SCREENSHOTS_SYNC=1 it then uploads them to Weblate, attached to the
-# strings each one shows, as the token in WEBLATE_TOKEN: it syncs what it just
-# took, and only when it took every scene.
+# where Playwright looks for it; SCENES=a,b takes only those scenes.
 #
 # take the screenshots translators see, one per scene, failing when a source string has none
-screenshots *playwright_args:
+screenshots *playwright_args: _marked-preview
+    pnpm exec playwright test --config scripts/i18n-screenshots {{playwright_args}}
+
+# Uploads them attached to the strings each one shows, as the token in
+# WEBLATE_TOKEN: it syncs what it just took, and only when it took every scene.
+#
+# take the screenshots and upload them to Weblate
+sync-screenshots: _marked-preview
+    pnpm exec playwright test --config scripts/i18n-screenshots/sync.config.ts
+
+# the preview build, with every English message carrying the invisible marker of its key
+_marked-preview:
     #!/usr/bin/env bash
     set -euo pipefail
     pnpm -F dash-chat-stores build
@@ -32,5 +40,3 @@ screenshots *playwright_args:
     # ends: built, failed or interrupted.
     trap 'pnpm -F ui paraglide' EXIT
     VITE_TRANSLATION_KEY_MARKERS=true pnpm -F ui exec vite build
-
-    pnpm exec playwright test --config scripts/i18n-screenshots {{playwright_args}}

@@ -64,9 +64,14 @@ function everyStringIsAccountedFor(shownKeys: Set<string>): boolean {
 
 /** Collects the screenshot each scene saves and the keys it attaches, and once
  * they are all taken checks that they cover the source strings, and syncs them to
- * Weblate when `I18N_SCREENSHOTS_SYNC` asks for it. */
+ * Weblate when `sync` asks for it. */
 export default class ScreenshotsReporter implements Reporter {
 	private screenshots: NamedScreenshot[] = [];
+	private sync: boolean;
+
+	constructor({ sync = false }: { sync?: boolean } = {}) {
+		this.sync = sync;
+	}
 
 	onBegin(): void {
 		rmSync(SCREENSHOTS, { recursive: true, force: true });
@@ -94,7 +99,7 @@ export default class ScreenshotsReporter implements Reporter {
 		const shownKeys = new Set(this.screenshots.flatMap(({ keys }) => keys));
 		if (!everyStringIsAccountedFor(shownKeys)) return { status: 'failed' };
 
-		if (process.env.I18N_SCREENSHOTS_SYNC) {
+		if (this.sync) {
 			const token = process.env.WEBLATE_TOKEN;
 			if (!token) throw new Error('WEBLATE_TOKEN is not set');
 			await syncScreenshotsToWeblate({

@@ -1,15 +1,13 @@
 import type { Page } from '@playwright/test';
 import {
-	DEMO_CONTACTS,
-	DEMO_IDS,
-	backend,
+	type FakeBackend,
+	type Person,
 	chatIdForDevices,
 	chatOperation,
 	minutesAgo,
 	profileOperation,
 } from 'dash-chat-mock';
 import {
-	type AgentId,
 	type AuthGroupMember,
 	type ChatId,
 	type DeviceId,
@@ -17,12 +15,22 @@ import {
 	type Hash,
 } from 'dash-chat-stores';
 
+import { ALICE, BOB, CAROL, DAVE, ME } from '../demo/demo-world';
+
+export {
+	ALICE,
+	BOB,
+	CAROL,
+	CONTACTS,
+	DAVE,
+	EVE,
+	ME,
+	seedDemoData,
+} from '../demo/demo-world';
 export { TINY_PNG_BYTES } from '../../../tests/fixtures';
 
-export const [ALICE, BOB, CAROL, DAVE] = DEMO_CONTACTS;
-
 export function directChatId(contact: { deviceId: DeviceId }): ChatId {
-	return chatIdForDevices(DEMO_IDS.MY_DEVICE_ID, contact.deviceId);
+	return chatIdForDevices(ME.deviceId, contact.deviceId);
 }
 
 export function directChatPath(contact: { deviceId: DeviceId }): string {
@@ -40,15 +48,9 @@ export async function pasteIntoComposer(
 	await page.evaluate(pasted => window.__test.pasteFiles(pasted), files);
 }
 
-/** Start from a device nobody has set up, not from the demo data. */
-export function nobodyHasSetUpThisDevice(): void {
-	backend.reset();
-}
-
-/** The only thing on the device: my own profile, as right after onboarding. */
-export function onlyMyProfile(): void {
-	nobodyHasSetUpThisDevice();
-	profileOperation(ME, {
+/** Write to `backend` nothing but my own profile, as right after onboarding. */
+export function onlyMyProfile(backend: FakeBackend): void {
+	profileOperation(backend, ME, {
 		name: 'You',
 		surname: undefined,
 		avatar: undefined,
@@ -63,33 +65,30 @@ export async function reportingIsUnavailable(page: Page): Promise<void> {
 	);
 }
 
+const MISSING_MEDIA = '/missing-media';
+
 /** Have photos, files and voice notes fail to load. */
 export async function mediaIsMissing(page: Page): Promise<void> {
-	await page.route('**/preview-photo.svg', route =>
+	await page.addInitScript(
+		url => Object.assign(globalThis, { __previewMediaUrl: url }),
+		MISSING_MEDIA,
+	);
+	await page.route(`**${MISSING_MEDIA}`, route =>
 		route.fulfill({ status: 404 }),
 	);
 }
 
-export const ME = {
-	agentId: DEMO_IDS.MY_AGENT_ID,
-	deviceId: DEMO_IDS.MY_DEVICE_ID,
-};
-
 export const GROUP_CHAT_ID: ChatId = 'ee'.repeat(32);
 export const GROUP_CHAT_PATH = `/group-chat/${GROUP_CHAT_ID}`;
-
-interface Person {
-	agentId: AgentId;
-	deviceId: DeviceId;
-}
 
 export function individual(person: Person): AuthGroupMember {
 	return { Individual: person.deviceId };
 }
 
-/** Write a group-control operation as `author`: creating the demo group,
- * adding or removing a member, promoting or demoting one. */
+/** Write to `backend` a group-control operation as `author`: creating the
+ * demo group, adding or removing a member, promoting or demoting one. */
 export function groupOperation(
+	backend: FakeBackend,
 	author: Person,
 	action: GroupAction,
 	timestamp: number,
@@ -101,14 +100,16 @@ export function groupOperation(
 	});
 }
 
-/** Name the demo group and say who is in it now. */
+/** Name the demo group in `backend` and say who is in it now. */
 export function describeGroup(
+	backend: FakeBackend,
 	name: string,
 	members: Person[],
 	admins: Person[],
 	timestamp: number,
 ): void {
 	chatOperation(
+		backend,
 		admins[0].deviceId,
 		GROUP_CHAT_ID,
 		{
@@ -127,8 +128,12 @@ export function describeGroup(
 	);
 }
 
-export function groupIAdminister(): void {
+/** Write to `backend` the demo group, which I created and run: Alice and Bob
+ * from the start, Carol added and removed, Alice promoted and demoted, Bob
+ * gone of his own accord. */
+export function groupIAdminister(backend: FakeBackend): void {
 	groupOperation(
+		backend,
 		ME,
 		{
 			Create: {
@@ -142,21 +147,40 @@ export function groupIAdminister(): void {
 		minutesAgo(50),
 	);
 	groupOperation(
+		backend,
 		ME,
 		{ Add: { member: individual(CAROL), access: null } },
 		minutesAgo(40),
 	);
 	groupOperation(
+		backend,
 		ME,
 		{ Promote: { member: individual(ALICE), access: null } },
 		minutesAgo(30),
 	);
-	groupOperation(BOB, { Remove: { member: individual(BOB) } }, minutesAgo(20));
 	groupOperation(
+		backend,
+		BOB,
+		{ Remove: { member: individual(BOB) } },
+		minutesAgo(20),
+	);
+	groupOperation(
+		backend,
 		ME,
 		{ Demote: { member: individual(ALICE), access: null } },
 		minutesAgo(15),
 	);
-	groupOperation(ME, { Remove: { member: individual(CAROL) } }, minutesAgo(10));
-	describeGroup('Hiking club', [ME, ALICE, DAVE], [ME], minutesAgo(49));
+	groupOperation(
+		backend,
+		ME,
+		{ Remove: { member: individual(CAROL) } },
+		minutesAgo(10),
+	);
+	describeGroup(
+		backend,
+		'Hiking club',
+		[ME, ALICE, DAVE],
+		[ME],
+		minutesAgo(49),
+	);
 }

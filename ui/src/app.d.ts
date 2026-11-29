@@ -37,4 +37,5 @@ interface Window {
 		command: string,
 		args: Record<string, unknown>,
 	) => Promise<unknown>;
+	__previewMediaUrl?: string;
 }

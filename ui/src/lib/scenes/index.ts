@@ -1,8 +1,9 @@
 import { type Page, devices, expect, test } from '@playwright/test';
-import { backend, seedDemoData } from 'dash-chat-mock';
+import type { FakeBackend } from 'dash-chat-mock';
 import { shownKeys } from 'i18n-screenshots/capture';
 
 import { tid } from '../../../tests/selectors';
+import { demoBackend } from '../demo/demo-world';
 
 const DESKTOP = {
 	viewport: { width: 1100, height: 750 },
@@ -26,6 +27,8 @@ const DEVICES = {
 };
 
 interface Stage {
+	/** The device the app runs on, nobody having set it up yet. */
+	backend: FakeBackend;
 	page: Page;
 	/** Start the app at `path`. */
 	open: (path: string) => Promise<void>;
@@ -41,16 +44,15 @@ interface SceneOptions {
 
 /** One state of the UI worth showing a translator, named `name`: `play`
  * brings the browser preview there, writing to its fake backend, which this
- * process holds, what it needs on top of the demo data, opening the app, and
- * doing to the page what a user would. The screenshot is taken when it is done. */
+ * process holds, what it needs, opening the app, and doing to the page what a
+ * user would. The screenshot is taken when it is done. */
 export function scene(
 	name: string,
 	play: (stage: Stage) => void | Promise<void> = () => {},
 	{ device = 'phone', drawn = [] }: SceneOptions = {},
 ): void {
 	test(name, async ({ browser, baseURL }, testInfo) => {
-		backend.reset();
-		seedDemoData();
+		const backend = demoBackend();
 		const context = await browser.newContext({ ...DEVICES[device], baseURL });
 		const page = await context.newPage();
 		await page.exposeFunction(
@@ -88,7 +90,7 @@ export function scene(
 			);
 			opened = true;
 		};
-		await play({ page, open });
+		await play({ backend, page, open });
 		if (!opened) await open('/');
 
 		// A page that is still loading holds as still as one that is done.

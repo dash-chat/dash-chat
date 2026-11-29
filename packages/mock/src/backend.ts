@@ -1,28 +1,39 @@
 import blakejs from 'blakejs';
-import type {
-	AgentId,
-	AllMailboxesConnectionState,
-	ChatId,
-	ChatPayload,
-	ColorSchemePreference,
-	DeviceGroupPayload,
-	DeviceId,
-	GroupMember,
-	GroupsArgs,
-	Hash,
-	MailboxConnectionHealth,
-	MessageAcks,
-	OperationSyncState,
-	Payload,
-	Profile,
-	Settings,
-	SimplifiedOperation,
-	SystemEvent,
-	Tombstones,
-	TopicId,
+import {
+	type AgentId,
+	type AllMailboxesConnectionState,
+	type ChatId,
+	type ChatPayload,
+	type ColorSchemePreference,
+	type DeviceGroupPayload,
+	type DeviceId,
+	type GroupMember,
+	type GroupsArgs,
+	type Hash,
+	type MailboxConnectionHealth,
+	type MessageAcks,
+	type OperationSyncState,
+	type Payload,
+	type Profile,
+	type Settings,
+	type SimplifiedOperation,
+	type SystemEvent,
+	type Tombstones,
+	type TopicId,
+	personalTopicFor,
 } from 'dash-chat-stores';
 
-import { DEMO_CONTACT_DEVICES, DEMO_IDS } from './demo-ids.ts';
+export interface Person {
+	agentId: AgentId;
+	deviceId: DeviceId;
+}
+
+/** The person whose device the fake backend is, and the topics only that
+ * device has. */
+export interface Me extends Person {
+	deviceGroupTopic: TopicId;
+	inboxTopic: TopicId;
+}
 
 type Operation = SimplifiedOperation<Payload>;
 
@@ -94,45 +105,38 @@ export function chatIdForDevices(deviceA: string, deviceB: string): string {
 /** A stand-in for the app's backend, at the boundary the app reaches it
  * through: it answers the commands the app invokes, feeds the streams it
  * subscribes to, and emits the events it listens for. Everything is held in
- * memory. */
+ * memory, and it starts as a device nobody has set up. */
 export class FakeBackend {
+	readonly me: Me;
+	private people: Person[];
 	private logs = new Map<TopicId, Map<DeviceId, Operation[]>>();
 	private groupMembers = new Map<ChatId, GroupMember[]>();
 	private streams = new Map<number, Stream>();
 	private failures = new Map<string, string | undefined>();
 	private answered = new Map<string, unknown>();
-	private settings!: Settings;
-	private colorSchemePreference!: ColorSchemePreference;
-	world!: World;
+	private settings: Settings = {
+		qr_color: null,
+		local_mailbox_enabled: false,
+		p2p_enabled: true,
+		notifications_enabled: false,
+		background_mode_enabled: false,
+		developer_mode_enabled: false,
+	};
+	private colorSchemePreference: ColorSchemePreference = 'system';
+	world: World = {
+		mailboxes: { cloudMailbox: MOCK_MAILBOX_UP, localMailboxes: [] },
+		onlinePeers: [],
+		operationsReachMailboxes: true,
+		messageAcks: {},
+		localHubBlocked: false,
+	};
 	outbox: Outbox = { event: () => {}, stream: () => {} };
 
-	constructor() {
-		this.reset();
-	}
-
-	/** Back to a device nobody has set up. */
-	reset(): void {
-		this.logs.clear();
-		this.groupMembers.clear();
-		this.streams.clear();
-		this.failures.clear();
-		this.answered.clear();
-		this.settings = {
-			qr_color: null,
-			local_mailbox_enabled: false,
-			p2p_enabled: true,
-			notifications_enabled: false,
-			background_mode_enabled: false,
-			developer_mode_enabled: false,
-		};
-		this.colorSchemePreference = 'system';
-		this.world = {
-			mailboxes: { cloudMailbox: MOCK_MAILBOX_UP, localMailboxes: [] },
-			onlinePeers: [],
-			operationsReachMailboxes: true,
-			messageAcks: {},
-			localHubBlocked: false,
-		};
+	/** The device of `me`, which can tell which device is whose among
+	 * `people`: the real one learns that from the network. */
+	constructor(me: Me, people: Person[]) {
+		this.me = me;
+		this.people = people;
 	}
 
 	setWorld(changes: Partial<World>): void {
@@ -216,7 +220,7 @@ export class FakeBackend {
 				Number(args.onEvent.slice(CHANNEL_PREFIX.length)),
 			);
 		}
-		const me = DEMO_IDS.MY_DEVICE_ID;
+		const me = this.me.deviceId;
 		switch (command) {
 			case 'plugin:app|version':
 				return 'preview';
@@ -236,13 +240,13 @@ export class FakeBackend {
 				return [...(this.logs.get(args.topicId as TopicId)?.keys() ?? [])];
 
 			case 'my_agent_id':
-				return DEMO_IDS.MY_AGENT_ID;
+				return this.me.agentId;
 			case 'my_device_id':
 				return me;
 			case 'my_device_group_topic':
-				return DEMO_IDS.DEVICE_GROUP_TOPIC;
+				return this.me.deviceGroupTopic;
 			case 'active_inbox_topics':
-				return [DEMO_IDS.INBOX_TOPIC];
+				return [this.me.inboxTopic];
 			case 'agent_for_device':
 				return this.agentFor(args.devicePubkey as DeviceId) ?? null;
 			case 'direct_chat_id':
@@ -250,7 +254,7 @@ export class FakeBackend {
 			case 'get_profile':
 				return null;
 			case 'set_profile':
-				this.write(me, DEMO_IDS.MY_AGENT_ID, {
+				this.write(me, personalTopicFor(this.me.agentId), {
 					type: 'Announcements',
 					payload: { type: 'SetProfile', payload: args.profile as Profile },
 				});
@@ -263,9 +267,9 @@ export class FakeBackend {
 				return { kind: 'NewRequest', chatId: chatIdForDevices(me, me) };
 			case 'accept_contact': {
 				const agentId = args.agentId as AgentId;
-				const peer = DEMO_CONTACT_DEVICES[agentId];
+				const peer = this.deviceOf(agentId);
 				if (peer === undefined) {
-					throw new Error(`Unknown demo device for agent ${agentId}`);
+					throw new Error(`No known device for agent ${agentId}`);
 				}
 				this.writeToMyDeviceGroup({
 					type: 'AddContact',
@@ -396,27 +400,29 @@ export class FakeBackend {
 	}
 
 	private writeToChat(chatId: ChatId, payload: ChatPayload): Hash {
-		return this.write(DEMO_IDS.MY_DEVICE_ID, chatId, { type: 'Chat', payload });
+		return this.write(this.me.deviceId, chatId, { type: 'Chat', payload });
 	}
 
 	private writeToMyDeviceGroup(payload: DeviceGroupPayload): Hash {
-		return this.write(DEMO_IDS.MY_DEVICE_ID, DEMO_IDS.DEVICE_GROUP_TOPIC, {
+		return this.write(this.me.deviceId, this.me.deviceGroupTopic, {
 			type: 'DeviceGroupPayload',
 			payload,
 		});
 	}
 
 	private agentFor(device: DeviceId): AgentId | undefined {
-		if (device === DEMO_IDS.MY_DEVICE_ID) return DEMO_IDS.MY_AGENT_ID;
-		return Object.keys(DEMO_CONTACT_DEVICES).find(
-			agent => DEMO_CONTACT_DEVICES[agent] === device,
-		);
+		return [this.me, ...this.people].find(person => person.deviceId === device)
+			?.agentId;
+	}
+
+	private deviceOf(agent: AgentId): DeviceId | undefined {
+		return this.people.find(person => person.agentId === agent)?.deviceId;
 	}
 
 	/** `target` and what it edits, back to the original message: a delete
 	 * covers the whole chain. */
 	private myEditChain(chatId: ChatId, target: Hash): Hash[] {
-		const log = this.logOf(chatId, DEMO_IDS.MY_DEVICE_ID);
+		const log = this.logOf(chatId, this.me.deviceId);
 		const chain = [target];
 		for (;;) {
 			const body = log.find(operation => operation.hash === chain.at(-1))?.body;
@@ -452,7 +458,7 @@ export class FakeBackend {
 				}
 			}
 		}
-		for (const { body } of this.operationsOf(DEMO_IDS.DEVICE_GROUP_TOPIC)) {
+		for (const { body } of this.operationsOf(this.me.deviceGroupTopic)) {
 			if (
 				body?.type === 'DeviceGroupPayload' &&
 				body.payload.type === 'DeleteForMe' &&
@@ -545,7 +551,7 @@ export class FakeBackend {
 					? this.everythingWritten()
 					: {};
 			case 'subscribe_to_online_peers':
-				return this.world.onlinePeers.map(agent => DEMO_CONTACT_DEVICES[agent]);
+				return this.world.onlinePeers.map(agent => this.deviceOf(agent));
 			case 'subscribe_to_lan_multicast_blocked':
 				return this.world.localHubBlocked;
 			default:
@@ -564,7 +570,3 @@ export class FakeBackend {
 		return written;
 	}
 }
-
-/** The one fake backend there is: of the browser preview in the page, and of
- * each scene in the test that plays it. */
-export const backend = new FakeBackend();
