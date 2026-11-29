@@ -100,6 +100,8 @@ pnpm install
 This is a pnpm workspace with multiple packages:
 - **ui/**: Svelte 5 + TypeScript frontend (SvelteKit application)
 - **packages/stores/**: Shared TypeScript stores for state management
+- **packages/mock/**: The fake backend the browser preview and the translation scenes run on: it answers the Tauri commands, streams and events the app's real clients use, as the device of whoever it is constructed for
+- **packages/i18n-screenshots/**: Takes the screenshots translators see, with the keys of the strings each shows, and syncs them to Weblate
 - **e2e-tests/**: WebdriverIO E2E test suite
 - **crates/dashchat-node/**: Core p2p backend logic (Rust)
 - **crates/mailbox-server/**: HTTP server for offline message storage
@@ -449,7 +451,11 @@ The `tauri-plugin-virtual-keyboard` plugin (source: `https://github.com/dash-cha
  
 ## Localization
 
-Translations managed through Weblate: https://hosted.weblate.org/projects/dash-chat
+Translations managed through Weblate: https://nuance.weblate.cloud/projects/dash-chat
+
+**Translation screenshots:** each string gets a screenshot on Weblate, taken by *scenes*: Playwright tests in a `scenes.ts` next to each route, written as `scene(name, { backend, route, prepare, device })` (`ui/src/lib/scenes/`): `backend` builds the `MockBackend` the app runs on (`demoBackend` and the other worlds in `ui/src/lib/demo/demo-world.ts`), the app opens at `route`, `prepare(page)` does what a user would, and the screenshot is taken. `just i18n screenshots` takes them all (`SCENES=a,b` for some, `--ui` to watch), saving to `.dbs/translation-screenshots/`; `just i18n sync-screenshots` also uploads them to Weblate (needs `WEBLATE_TOKEN`).
+
+**REQUIREMENT:** every string in `en.json` must be shown by a scene: the run fails on one that is not, unless it is listed in `ui/src/lib/scenes/strings-without-screenshot.json`. A listed string that a scene does show fails the run too, so the list only shrinks. When you add a string, add or extend a scene that shows it.
 
 **IMPORTANT:** Never modify non-English translation files. They are managed exclusively through Weblate and any manual changes will be overwritten. Only the English source strings (`en.json`) should be edited in code.
 
