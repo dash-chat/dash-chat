@@ -15,6 +15,8 @@ import {
 	MOCK_MAILBOX_UP,
 	type MockBackend,
 	minutesAgo,
+	photo,
+	voiceNote,
 } from 'dash-chat-mock';
 
 function connectingBackend(): MockBackend {
@@ -80,27 +82,10 @@ scene('home-chat-summaries', {
 	backend: () => {
 		const backend = demoBackend();
 		backend.textMessage(ALICE, directChatId(ALICE), '', minutesAgo(4), {
-			media: ['summit', 'lake'].map((name, index) => ({
-				kind: 'Photo' as const,
-				name: `${name}.jpg`,
-				mime_type: 'image/jpeg',
-				size: 300_000,
-				width: 1200,
-				height: 900,
-				hash: `a${index}`.repeat(32),
-			})),
+			media: [photo('summit.jpg'), photo('lake.jpg')],
 		});
 		backend.textMessage(BOB, directChatId(BOB), '', minutesAgo(3), {
-			media: [
-				{
-					kind: 'VoiceNote',
-					mime_type: 'audio/ogg',
-					size: 12_000,
-					duration_ms: 7_000,
-					waveform: new Uint8Array(48),
-					hash: 'b0'.repeat(32),
-				},
-			],
+			media: [voiceNote(7_000)],
 		});
 		const retracted = backend.textMessage(
 			CAROL,

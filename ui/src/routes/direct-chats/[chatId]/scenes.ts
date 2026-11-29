@@ -12,7 +12,13 @@ import {
 	pasteIntoComposer,
 } from '$lib/scenes/demo-world';
 import type { Page } from '@playwright/test';
-import { type MockBackend, minutesAgo } from 'dash-chat-mock';
+import {
+	type MockBackend,
+	file,
+	minutesAgo,
+	photo,
+	voiceNote,
+} from 'dash-chat-mock';
 
 import { tid } from '../../../../tests/selectors';
 
@@ -49,49 +55,13 @@ function backendWithMediaMessages(): MockBackend {
 	const backend = demoBackend();
 	const chatId = directChatId(ALICE);
 	backend.textMessage(ALICE, chatId, '', minutesAgo(4), {
-		media: [
-			{
-				kind: 'File',
-				name: 'trail-map.pdf',
-				mime_type: 'application/pdf',
-				size: 482_000,
-				hash: 'f1'.repeat(32),
-			},
-		],
+		media: [file('trail-map.pdf', 'application/pdf', 482_000)],
 	});
 	backend.textMessage(ME, chatId, '', minutesAgo(3), {
-		media: [
-			{
-				kind: 'VoiceNote',
-				mime_type: 'audio/ogg',
-				size: 12_000,
-				duration_ms: 7_000,
-				waveform: new Uint8Array(48).fill(90),
-				hash: 'f2'.repeat(32),
-			},
-		],
+		media: [voiceNote(7_000)],
 	});
 	backend.textMessage(ALICE, chatId, 'From the summit', minutesAgo(2), {
-		media: [
-			{
-				kind: 'Photo',
-				name: 'summit.jpg',
-				mime_type: 'image/jpeg',
-				size: 310_000,
-				width: 1200,
-				height: 900,
-				hash: 'f3'.repeat(32),
-			},
-			{
-				kind: 'Photo',
-				name: 'lake.jpg',
-				mime_type: 'image/jpeg',
-				size: 280_000,
-				width: 1200,
-				height: 900,
-				hash: 'f4'.repeat(32),
-			},
-		],
+		media: [photo('summit.jpg'), photo('lake.jpg')],
 	});
 	return backend;
 }
