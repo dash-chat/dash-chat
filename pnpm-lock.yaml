@@ -43,9 +43,6 @@ importers:
       i18n-screenshots:
         specifier: workspace:*
         version: link:packages/i18n-screenshots
-      i18n-screenshots-weblate:
-        specifier: workspace:*
-        version: link:packages/i18n-screenshots-weblate
       mprocs:
         specifier: ^0.8.3
         version: 0.8.3
@@ -149,19 +146,6 @@ importers:
       vite:
         specifier: ^8.3.4
         version: 8.3.4(@types/node@24.10.0)(esbuild@0.27.3)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)
-
-  packages/i18n-screenshots-weblate:
-    dependencies:
-      i18n-screenshots:
-        specifier: workspace:*
-        version: link:../i18n-screenshots
-    devDependencies:
-      '@types/node':
-        specifier: ^24.10.0
-        version: 24.10.0
-      typescript:
-        specifier: ^5.9.3
-        version: 5.9.3
 
   packages/mock:
     dependencies:

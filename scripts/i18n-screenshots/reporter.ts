@@ -7,7 +7,7 @@ import type {
 import {
 	type NamedScreenshot,
 	syncScreenshotsToWeblate,
-} from 'i18n-screenshots-weblate';
+} from 'i18n-screenshots/weblate';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

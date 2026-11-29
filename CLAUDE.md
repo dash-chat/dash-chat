@@ -101,8 +101,7 @@ This is a pnpm workspace with multiple packages:
 - **ui/**: Svelte 5 + TypeScript frontend (SvelteKit application)
 - **packages/stores/**: Shared TypeScript stores for state management
 - **packages/mock/**: The fake backend the browser preview and the translation scenes run on: it answers the Tauri commands, streams and events the app's real clients use, as the device of whoever it is constructed for
-- **packages/i18n-screenshots/**: Takes the screenshots translators see, with the keys of the strings each shows
-- **packages/i18n-screenshots-weblate/**: Syncs those screenshots to Weblate
+- **packages/i18n-screenshots/**: Takes the screenshots translators see, with the keys of the strings each shows, and syncs them to Weblate
 - **e2e-tests/**: WebdriverIO E2E test suite
 - **crates/dashchat-node/**: Core p2p backend logic (Rust)
 - **crates/mailbox-server/**: HTTP server for offline message storage

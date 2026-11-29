@@ -1,5 +1,4 @@
-import type { Screenshot } from 'i18n-screenshots/capture';
-
+import type { Screenshot } from './capture.ts';
 import {
 	type Screenshot as RemoteScreenshot,
 	WeblateClient,
