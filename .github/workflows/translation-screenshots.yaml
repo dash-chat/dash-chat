@@ -1,9 +1,10 @@
 name: Translation Screenshots
 
 # Takes the screenshots translators see (one per scene, see the scenes.ts files
-# next to the routes) and fails when a source string has none. Off pull
-# requests, that is on every push to develop that can change them, it also
-# uploads them to Weblate, attached to the strings each shows.
+# next to the routes) and fails when a source string has none. On develop, on
+# every push that can change them or when run by hand, it also uploads them to
+# Weblate, attached to the strings each shows: only develop's, since a sync
+# deletes every screenshot it is not handed.
 on:
   pull_request:
     branches: [main, 'main-**', develop]
@@ -27,7 +28,8 @@ on:
 
 concurrency:
   group: translation-screenshots-${{ github.ref }}
-  cancel-in-progress: true
+  # A sync cut short leaves screenshots unattached or stale ones behind.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   translation-screenshots:
@@ -52,13 +54,13 @@ jobs:
       - name: Install pnpm dependencies
         run: pnpm install --reporter=append-only
 
-      # The runner image's own Chrome, which Playwright finds by channel.
+      # In a browser the runner image has: see playwright.config.ts.
       - name: Take the screenshots
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.ref != 'refs/heads/develop'
         run: just i18n screenshots
 
       - name: Take the screenshots and upload them to Weblate
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/develop'
         env:
           WEBLATE_TOKEN: ${{ secrets.WEBLATE_TOKEN }}
         run: just i18n sync-screenshots
