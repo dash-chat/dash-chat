@@ -27,12 +27,7 @@ const sentryEnabled = !!process.env.SENTRY_DSN;
 // https://vite.dev/config/
 export default defineConfig(async () => ({
 	define: {
-		// The translation screenshots show both kinds of build from one, so there
-		// a scene decides (`reportingIsUnavailable` in demo-world.ts).
-		'import.meta.env.VITE_SENTRY_ENABLED':
-			process.env.VITE_TRANSLATION_KEY_MARKERS === 'true'
-				? '(globalThis.__reportingIsUnavailable !== true)'
-				: JSON.stringify(sentryEnabled),
+		'import.meta.env.VITE_SENTRY_ENABLED': JSON.stringify(sentryEnabled),
 	},
 	optimizeDeps: {
 		exclude: ['dash-chat-stores', 'dash-chat-mock'],
@@ -57,13 +52,7 @@ export default defineConfig(async () => ({
 		sveltekit(),
 		tailwindcss(),
 		paraglideVitePlugin({
-			// The translation screenshots are of a build whose messages each
-			// carry their key, compiled from a marked copy of the messages
-			// (`just i18n screenshots`).
-			project:
-				process.env.VITE_TRANSLATION_KEY_MARKERS === 'true'
-					? './.marked-messages/project.inlang'
-					: './project.inlang',
+			project: './project.inlang',
 			outdir: './src/lib/paraglide',
 			strategy: ['preferredLanguage', 'cookie', 'globalVariable', 'baseLocale'],
 		}),

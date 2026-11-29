@@ -13,4 +13,3 @@ vite.config.ts.timestamp-*
 # Paraglide
 src/lib/paraglide
 project.inlang/cache
-/.marked-messages

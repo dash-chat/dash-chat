@@ -27,9 +27,14 @@ export default defineConfig({
 			: { launchOptions: { executablePath: process.env.CHROME_BIN } }),
 		trace: 'retain-on-failure',
 	},
-	// The build `just i18n screenshots` leaves, of messages carrying their keys.
+	// The preview, built of messages carrying their keys.
 	webServer: {
-		command: 'pnpm -F ui exec vite preview --port 4173 --strictPort',
+		command: [
+			'pnpm -F dash-chat-stores build',
+			'pnpm -F ui exec vite build --config vite.screenshots.config.ts',
+			'pnpm -F ui exec vite preview --port 4173 --strictPort',
+		].join(' && '),
 		url: PREVIEW,
+		timeout: 300_000,
 	},
 });
