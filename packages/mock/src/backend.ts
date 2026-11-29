@@ -2,6 +2,7 @@ import blakejs from 'blakejs';
 import {
 	type AgentId,
 	type AllMailboxesConnectionState,
+	type AuthGroupMember,
 	type ChatId,
 	type ChatPayload,
 	type ColorSchemePreference,
@@ -12,6 +13,7 @@ import {
 	type GroupsArgs,
 	type Hash,
 	type MailboxConnectionHealth,
+	type MediaBundle,
 	type MessageAcks,
 	type OperationSyncState,
 	type Payload,
@@ -101,6 +103,10 @@ interface Stream {
 
 function hash(value: unknown): Hash {
 	return blakejs.blake2bHex(JSON.stringify(value));
+}
+
+function individual(person: Person): AuthGroupMember {
+	return { Individual: person.deviceId };
 }
 
 export function chatIdForDevices(deviceA: string, deviceB: string): string {
@@ -213,18 +219,63 @@ export class MockBackend {
 		return this.write(author, chatId, { type: 'Chat', payload }, timestamp);
 	}
 
-	/** Write a message of nothing but text as `author`'s device, resolving to
-	 * its hash. */
 	textMessage(
-		author: DeviceId,
+		author: Person,
 		chatId: ChatId,
+		message: string,
+		timestamp?: number,
+		{ media = null, reply }: { media?: MediaBundle | null; reply?: Hash } = {},
+	): Hash {
+		return this.chatOperation(
+			author.deviceId,
+			chatId,
+			{ type: 'Message', payload: { message, media, reply } },
+			timestamp,
+		);
+	}
+
+	react(
+		author: Person,
+		chatId: ChatId,
+		target: Hash,
+		emoji: string,
+		timestamp?: number,
+	): Hash {
+		return this.chatOperation(
+			author.deviceId,
+			chatId,
+			{ type: 'Reaction', payload: { emoji, target } },
+			timestamp,
+		);
+	}
+
+	/** Correct `target`, a message or an edit of it, to `message`. */
+	editMessage(
+		author: Person,
+		chatId: ChatId,
+		target: Hash,
 		message: string,
 		timestamp?: number,
 	): Hash {
 		return this.chatOperation(
-			author,
+			author.deviceId,
 			chatId,
-			{ type: 'Message', payload: { message, media: null } },
+			{ type: 'EditMessage', payload: { message, edit_hash: target } },
+			timestamp,
+		);
+	}
+
+	/** Delete a message and its edits, all of `hashes`, for everyone. */
+	deleteForEveryone(
+		author: Person,
+		chatId: ChatId,
+		hashes: Hash[],
+		timestamp?: number,
+	): Hash {
+		return this.chatOperation(
+			author.deviceId,
+			chatId,
+			{ type: 'DeleteMessage', payload: { hashes } },
 			timestamp,
 		);
 	}
@@ -235,6 +286,46 @@ export class MockBackend {
 			this.me.deviceId,
 			this.me.deviceGroupTopic,
 			{ type: 'DeviceGroupPayload', payload },
+			timestamp,
+		);
+	}
+
+	addContact(person: Person, timestamp?: number): Hash {
+		return this.deviceGroupOperation(
+			{
+				type: 'AddContact',
+				payload: {
+					agent_id: person.agentId,
+					direct_chat_topic_id: chatIdForDevices(
+						this.me.deviceId,
+						person.deviceId,
+					),
+				},
+			},
+			timestamp,
+		);
+	}
+
+	block(person: Person, timestamp?: number): Hash {
+		return this.deviceGroupOperation(
+			{ type: 'BlockAgent', payload: person.agentId },
+			timestamp,
+		);
+	}
+
+	unblock(person: Person, timestamp?: number): Hash {
+		return this.deviceGroupOperation(
+			{ type: 'UnblockAgent', payload: person.agentId },
+			timestamp,
+		);
+	}
+
+	report(person: Person, timestamp?: number): Hash {
+		return this.deviceGroupOperation(
+			{
+				type: 'ReportContact',
+				payload: { agent_id: person.agentId, device_ids: [], mailbox_ids: [] },
+			},
 			timestamp,
 		);
 	}
@@ -265,6 +356,81 @@ export class MockBackend {
 			action,
 			dependencies: [],
 		});
+	}
+
+	/** Create the group `chatId` as `creator`, with `members` in it from the
+	 * start: the creator among them. */
+	createGroup(
+		chatId: ChatId,
+		creator: Person,
+		members: Person[],
+		timestamp?: number,
+	): Hash {
+		return this.groupOperation(
+			chatId,
+			creator,
+			{
+				Create: {
+					initial_members: members.map(member => [individual(member), null]),
+				},
+			},
+			timestamp,
+		);
+	}
+
+	addToGroup(
+		chatId: ChatId,
+		by: Person,
+		member: Person,
+		timestamp?: number,
+	): Hash {
+		return this.groupOperation(
+			chatId,
+			by,
+			{ Add: { member: individual(member), access: null } },
+			timestamp,
+		);
+	}
+
+	/** Take `member` out of the group `chatId`: `by` themselves when they
+	 * leave. */
+	removeFromGroup(
+		chatId: ChatId,
+		by: Person,
+		member: Person,
+		timestamp?: number,
+	): Hash {
+		return this.groupOperation(
+			chatId,
+			by,
+			{ Remove: { member: individual(member) } },
+			timestamp,
+		);
+	}
+
+	/** Make `member` an admin of the group `chatId`. */
+	promote(
+		chatId: ChatId,
+		by: Person,
+		member: Person,
+		timestamp?: number,
+	): Hash {
+		return this.groupOperation(
+			chatId,
+			by,
+			{ Promote: { member: individual(member), access: null } },
+			timestamp,
+		);
+	}
+
+	/** Make `member` no longer an admin of the group `chatId`. */
+	demote(chatId: ChatId, by: Person, member: Person, timestamp?: number): Hash {
+		return this.groupOperation(
+			chatId,
+			by,
+			{ Demote: { member: individual(member), access: null } },
+			timestamp,
+		);
 	}
 
 	/** Name the group `chatId` and say who is in it now. */

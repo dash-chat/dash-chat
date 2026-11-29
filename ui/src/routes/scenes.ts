@@ -79,63 +79,42 @@ scene('home', { backend: demoBackend, route: '/' });
 scene('home-chat-summaries', {
 	backend: () => {
 		const backend = demoBackend();
-		backend.chatOperation(
-			ALICE.deviceId,
-			directChatId(ALICE),
-			{
-				type: 'Message',
-				payload: {
-					message: '',
-					media: ['summit', 'lake'].map((name, index) => ({
-						kind: 'Photo' as const,
-						name: `${name}.jpg`,
-						mime_type: 'image/jpeg',
-						size: 300_000,
-						width: 1200,
-						height: 900,
-						hash: `a${index}`.repeat(32),
-					})),
+		backend.textMessage(ALICE, directChatId(ALICE), '', minutesAgo(4), {
+			media: ['summit', 'lake'].map((name, index) => ({
+				kind: 'Photo' as const,
+				name: `${name}.jpg`,
+				mime_type: 'image/jpeg',
+				size: 300_000,
+				width: 1200,
+				height: 900,
+				hash: `a${index}`.repeat(32),
+			})),
+		});
+		backend.textMessage(BOB, directChatId(BOB), '', minutesAgo(3), {
+			media: [
+				{
+					kind: 'VoiceNote',
+					mime_type: 'audio/ogg',
+					size: 12_000,
+					duration_ms: 7_000,
+					waveform: new Uint8Array(48),
+					hash: 'b0'.repeat(32),
 				},
-			},
-			minutesAgo(4),
-		);
-		backend.chatOperation(
-			BOB.deviceId,
-			directChatId(BOB),
-			{
-				type: 'Message',
-				payload: {
-					message: '',
-					media: [
-						{
-							kind: 'VoiceNote',
-							mime_type: 'audio/ogg',
-							size: 12_000,
-							duration_ms: 7_000,
-							waveform: new Uint8Array(48),
-							hash: 'b0'.repeat(32),
-						},
-					],
-				},
-			},
-			minutesAgo(3),
-		);
+			],
+		});
 		const retracted = backend.textMessage(
-			CAROL.deviceId,
+			CAROL,
 			directChatId(CAROL),
 			'Oops',
 			minutesAgo(2),
 		);
-		backend.chatOperation(
-			CAROL.deviceId,
+		backend.deleteForEveryone(
+			CAROL,
 			directChatId(CAROL),
-			{ type: 'DeleteMessage', payload: { hashes: [retracted] } },
+			[retracted],
 			minutesAgo(1),
 		);
-		backend.deviceGroupOperation(
-			{ type: 'BlockAgent', payload: DAVE.agentId },
-			minutesAgo(1),
-		);
+		backend.block(DAVE, minutesAgo(1));
 		return backend;
 	},
 	route: '/',

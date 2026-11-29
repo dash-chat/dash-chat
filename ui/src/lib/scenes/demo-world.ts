@@ -1,8 +1,7 @@
 import type { Page } from '@playwright/test';
-import { chatIdForDevices } from 'dash-chat-mock';
-import type { ChatId, DeviceId } from 'dash-chat-stores';
+import type { Person } from 'dash-chat-mock';
 
-import { GROUP_CHAT_ID, ME } from '../demo/demo-world';
+import { GROUP_CHAT_ID, directChatId } from '../demo/demo-world';
 
 export {
 	ALICE,
@@ -16,16 +15,12 @@ export {
 	backendWithMyGroup,
 	backendWithOnlyMyProfile,
 	demoBackend,
+	directChatId,
 	emptyBackend,
-	individual,
 } from '../demo/demo-world';
 export { TINY_PNG_BYTES } from '../../../tests/fixtures';
 
-export function directChatId(contact: { deviceId: DeviceId }): ChatId {
-	return chatIdForDevices(ME.deviceId, contact.deviceId);
-}
-
-export function directChatPath(contact: { deviceId: DeviceId }): string {
+export function directChatPath(contact: Person): string {
 	return `/direct-chats/${directChatId(contact)}`;
 }
 

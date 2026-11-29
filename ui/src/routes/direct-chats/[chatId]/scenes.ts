@@ -48,78 +48,51 @@ async function openFirstPhoto(page: Page): Promise<void> {
 function backendWithMediaMessages(): MockBackend {
 	const backend = demoBackend();
 	const chatId = directChatId(ALICE);
-	backend.chatOperation(
-		ALICE.deviceId,
-		chatId,
-		{
-			type: 'Message',
-			payload: {
-				message: '',
-				media: [
-					{
-						kind: 'File',
-						name: 'trail-map.pdf',
-						mime_type: 'application/pdf',
-						size: 482_000,
-						hash: 'f1'.repeat(32),
-					},
-				],
+	backend.textMessage(ALICE, chatId, '', minutesAgo(4), {
+		media: [
+			{
+				kind: 'File',
+				name: 'trail-map.pdf',
+				mime_type: 'application/pdf',
+				size: 482_000,
+				hash: 'f1'.repeat(32),
 			},
-		},
-		minutesAgo(4),
-	);
-	backend.chatOperation(
-		ME.deviceId,
-		chatId,
-		{
-			type: 'Message',
-			payload: {
-				message: '',
-				media: [
-					{
-						kind: 'VoiceNote',
-						mime_type: 'audio/ogg',
-						size: 12_000,
-						duration_ms: 7_000,
-						waveform: new Uint8Array(48).fill(90),
-						hash: 'f2'.repeat(32),
-					},
-				],
+		],
+	});
+	backend.textMessage(ME, chatId, '', minutesAgo(3), {
+		media: [
+			{
+				kind: 'VoiceNote',
+				mime_type: 'audio/ogg',
+				size: 12_000,
+				duration_ms: 7_000,
+				waveform: new Uint8Array(48).fill(90),
+				hash: 'f2'.repeat(32),
 			},
-		},
-		minutesAgo(3),
-	);
-	backend.chatOperation(
-		ALICE.deviceId,
-		chatId,
-		{
-			type: 'Message',
-			payload: {
-				message: 'From the summit',
-				media: [
-					{
-						kind: 'Photo',
-						name: 'summit.jpg',
-						mime_type: 'image/jpeg',
-						size: 310_000,
-						width: 1200,
-						height: 900,
-						hash: 'f3'.repeat(32),
-					},
-					{
-						kind: 'Photo',
-						name: 'lake.jpg',
-						mime_type: 'image/jpeg',
-						size: 280_000,
-						width: 1200,
-						height: 900,
-						hash: 'f4'.repeat(32),
-					},
-				],
+		],
+	});
+	backend.textMessage(ALICE, chatId, 'From the summit', minutesAgo(2), {
+		media: [
+			{
+				kind: 'Photo',
+				name: 'summit.jpg',
+				mime_type: 'image/jpeg',
+				size: 310_000,
+				width: 1200,
+				height: 900,
+				hash: 'f3'.repeat(32),
 			},
-		},
-		minutesAgo(2),
-	);
+			{
+				kind: 'Photo',
+				name: 'lake.jpg',
+				mime_type: 'image/jpeg',
+				size: 280_000,
+				width: 1200,
+				height: 900,
+				hash: 'f4'.repeat(32),
+			},
+		],
+	});
 	return backend;
 }
 
@@ -129,51 +102,23 @@ scene('direct-chat-edited-deleted-reacted', {
 	backend: () => {
 		const backend = demoBackend();
 		const chatId = directChatId(ALICE);
-		const mine = backend.textMessage(
-			ME.deviceId,
-			chatId,
-			'See you at 6',
-			minutesAgo(4),
-		);
-		backend.chatOperation(
-			ME.deviceId,
-			chatId,
-			{
-				type: 'EditMessage',
-				payload: { message: 'See you at 7', edit_hash: mine },
-			},
-			minutesAgo(3),
-		);
-		backend.chatOperation(
-			ALICE.deviceId,
-			chatId,
-			{ type: 'Reaction', payload: { emoji: '👍', target: mine } },
-			minutesAgo(2),
-		);
+		const mine = backend.textMessage(ME, chatId, 'See you at 6', minutesAgo(4));
+		backend.editMessage(ME, chatId, mine, 'See you at 7', minutesAgo(3));
+		backend.react(ALICE, chatId, mine, '👍', minutesAgo(2));
 		const theirs = backend.textMessage(
-			ALICE.deviceId,
+			ALICE,
 			chatId,
 			'Wrong chat',
 			minutesAgo(2),
 		);
-		backend.chatOperation(
-			ALICE.deviceId,
-			chatId,
-			{ type: 'DeleteMessage', payload: { hashes: [theirs] } },
-			minutesAgo(1),
-		);
+		backend.deleteForEveryone(ALICE, chatId, [theirs], minutesAgo(1));
 		const retracted = backend.textMessage(
-			ME.deviceId,
+			ME,
 			chatId,
 			'Never mind',
 			minutesAgo(1),
 		);
-		backend.chatOperation(
-			ME.deviceId,
-			chatId,
-			{ type: 'DeleteMessage', payload: { hashes: [retracted] } },
-			minutesAgo(0),
-		);
+		backend.deleteForEveryone(ME, chatId, [retracted], minutesAgo(0));
 		return backend;
 	},
 	route: chat,
@@ -182,10 +127,7 @@ scene('direct-chat-edited-deleted-reacted', {
 scene('direct-chat-blocked', {
 	backend: () => {
 		const backend = demoBackend();
-		backend.deviceGroupOperation(
-			{ type: 'BlockAgent', payload: ALICE.agentId },
-			minutesAgo(1),
-		);
+		backend.block(ALICE, minutesAgo(1));
 		return backend;
 	},
 	route: chat,
@@ -196,23 +138,17 @@ scene('direct-chat-reply-and-long-message', {
 		const backend = demoBackend();
 		const chatId = directChatId(ALICE);
 		const question = backend.textMessage(
-			ALICE.deviceId,
+			ALICE,
 			chatId,
 			'What should I bring?',
 			minutesAgo(4),
 		);
-		backend.chatOperation(
-			ME.deviceId,
+		backend.textMessage(
+			ME,
 			chatId,
-			{
-				type: 'Message',
-				payload: {
-					message: `Here is the full list. ${'Water, snacks, a map, sunscreen, a hat. '.repeat(30)}`,
-					media: null,
-					reply: question,
-				},
-			},
+			`Here is the full list. ${'Water, snacks, a map, sunscreen, a hat. '.repeat(30)}`,
 			minutesAgo(3),
+			{ reply: question },
 		);
 		return backend;
 	},
@@ -224,7 +160,7 @@ scene('message-sending', {
 		const backend = demoBackend();
 		backend.setWorld({ operationsReachMailboxes: false });
 		backend.textMessage(
-			ME.deviceId,
+			ME,
 			directChatId(ALICE),
 			'Are you there?',
 			minutesAgo(5),
@@ -239,7 +175,7 @@ scene('message-unsent', {
 		const backend = demoBackend();
 		backend.setWorld({ operationsReachMailboxes: false });
 		backend.textMessage(
-			ME.deviceId,
+			ME,
 			directChatId(ALICE),
 			'Are you there?',
 			minutesAgo(0),
@@ -327,24 +263,9 @@ scene('message-reactions', {
 	backend: () => {
 		const backend = demoBackend();
 		const chatId = directChatId(ALICE);
-		const mine = backend.textMessage(
-			ME.deviceId,
-			chatId,
-			'Shall we go?',
-			minutesAgo(4),
-		);
-		backend.chatOperation(
-			ALICE.deviceId,
-			chatId,
-			{ type: 'Reaction', payload: { emoji: '👍', target: mine } },
-			minutesAgo(3),
-		);
-		backend.chatOperation(
-			ME.deviceId,
-			chatId,
-			{ type: 'Reaction', payload: { emoji: '👍', target: mine } },
-			minutesAgo(2),
-		);
+		const mine = backend.textMessage(ME, chatId, 'Shall we go?', minutesAgo(4));
+		backend.react(ALICE, chatId, mine, '👍', minutesAgo(3));
+		backend.react(ME, chatId, mine, '👍', minutesAgo(2));
 		return backend;
 	},
 	route: chat,
@@ -389,21 +310,9 @@ scene('search-no-results', {
 scene('direct-chat-reported', {
 	backend: () => {
 		const backend = demoBackend();
-		backend.deviceGroupOperation(
-			{ type: 'BlockAgent', payload: ALICE.agentId },
-			minutesAgo(3),
-		);
-		backend.deviceGroupOperation(
-			{ type: 'UnblockAgent', payload: ALICE.agentId },
-			minutesAgo(2),
-		);
-		backend.deviceGroupOperation(
-			{
-				type: 'ReportContact',
-				payload: { agent_id: ALICE.agentId, device_ids: [], mailbox_ids: [] },
-			},
-			minutesAgo(1),
-		);
+		backend.block(ALICE, minutesAgo(3));
+		backend.unblock(ALICE, minutesAgo(2));
+		backend.report(ALICE, minutesAgo(1));
 		return backend;
 	},
 	route: chat,
@@ -598,14 +507,9 @@ scene('ios-recent-photos-no-access', {
 scene('direct-chat-yesterday', {
 	backend: () => {
 		const backend = demoBackend();
+		backend.textMessage(ALICE, directChatId(BOB), 'unused', minutesAgo(0));
 		backend.textMessage(
-			ALICE.deviceId,
-			directChatId(BOB),
-			'unused',
-			minutesAgo(0),
-		);
-		backend.textMessage(
-			ALICE.deviceId,
+			ALICE,
 			directChatId(ALICE),
 			'Good night!',
 			minutesAgo(26 * 60),
@@ -622,12 +526,7 @@ scene('contact-request-with-messages', {
 			['Hi, we met at the meetup', 9],
 			['Is this the right number?', 8],
 		] as const) {
-			backend.textMessage(
-				EVE.deviceId,
-				directChatId(EVE),
-				message,
-				minutesAgo(age),
-			);
+			backend.textMessage(EVE, directChatId(EVE), message, minutesAgo(age));
 		}
 		return backend;
 	},
@@ -639,7 +538,7 @@ scene('direct-chat-scrolled-up', {
 		const backend = demoBackend();
 		for (let index = 0; index < 40; index++) {
 			backend.textMessage(
-				ALICE.deviceId,
+				ALICE,
 				directChatId(ALICE),
 				`Trail note ${index + 1}`,
 				minutesAgo(4),
@@ -690,16 +589,7 @@ scene('desktop-staged-photos', {
 scene('direct-chat-waiting-for-profile', {
 	backend: () => {
 		const backend = demoBackend();
-		backend.deviceGroupOperation(
-			{
-				type: 'AddContact',
-				payload: {
-					agent_id: STRANGER.agentId,
-					direct_chat_topic_id: directChatId(STRANGER),
-				},
-			},
-			minutesAgo(1),
-		);
+		backend.addContact(STRANGER, minutesAgo(1));
 		return backend;
 	},
 	route: directChatPath(STRANGER),

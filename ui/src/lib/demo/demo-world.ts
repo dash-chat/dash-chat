@@ -5,7 +5,7 @@ import {
 	chatIdForDevices,
 	minutesAgo,
 } from 'dash-chat-mock';
-import type { AuthGroupMember, ChatId, GroupAction } from 'dash-chat-stores';
+import type { ChatId } from 'dash-chat-stores';
 
 export const ME: Me = {
 	agentId: 'aa'.repeat(32),
@@ -59,8 +59,8 @@ export const EVE = {
 
 export const GROUP_CHAT_ID: ChatId = 'ee'.repeat(32);
 
-export function individual(person: Person): AuthGroupMember {
-	return { Individual: person.deviceId };
+export function directChatId(contact: Person): ChatId {
+	return chatIdForDevices(ME.deviceId, contact.deviceId);
 }
 
 /** My device, nobody having set it up yet. */
@@ -72,7 +72,6 @@ export function emptyBackend(): MockBackend {
  * contact request. */
 export function demoBackend(): MockBackend {
 	const backend = emptyBackend();
-	const me = ME.deviceId;
 	backend.profileOperation(
 		ME,
 		{
@@ -96,68 +95,58 @@ export function demoBackend(): MockBackend {
 		);
 	}
 	CONTACTS.forEach((contact, i) => {
-		backend.deviceGroupOperation(
-			{
-				type: 'AddContact',
-				payload: {
-					agent_id: contact.agentId,
-					direct_chat_topic_id: chatIdForDevices(me, contact.deviceId),
-				},
-			},
-			minutesAgo(90 - i),
-		);
+		backend.addContact(contact, minutesAgo(90 - i));
 	});
 
-	const aliceChat = chatIdForDevices(me, ALICE.deviceId);
-	const alice = ALICE.deviceId;
+	const aliceChat = directChatId(ALICE);
 	backend.textMessage(
-		alice,
+		ALICE,
 		aliceChat,
 		'Hey! Have you tried the new encrypted messaging?',
 		minutesAgo(30),
 	);
 	backend.textMessage(
-		me,
+		ME,
 		aliceChat,
 		'Yes! The p2p sync is working great.',
 		minutesAgo(28),
 	);
 	backend.textMessage(
-		alice,
+		ALICE,
 		aliceChat,
 		'I love that it works offline too',
 		minutesAgo(25),
 	);
 	backend.textMessage(
-		me,
+		ME,
 		aliceChat,
 		'Absolutely. No servers needed!',
 		minutesAgo(20),
 	);
 	backend.textMessage(
-		alice,
+		ALICE,
 		aliceChat,
 		'See you at the meetup tomorrow?',
 		minutesAgo(5),
 	);
 
-	const bobChat = chatIdForDevices(me, BOB.deviceId);
+	const bobChat = directChatId(BOB);
 	backend.textMessage(
-		BOB.deviceId,
+		BOB,
 		bobChat,
 		'Check out this article on E2EE',
 		minutesAgo(60),
 	);
 	backend.textMessage(
-		me,
+		ME,
 		bobChat,
 		'Thanks, will read it later!',
 		minutesAgo(55),
 	);
 
 	backend.textMessage(
-		CAROL.deviceId,
-		chatIdForDevices(me, CAROL.deviceId),
+		CAROL,
+		directChatId(CAROL),
 		'Welcome to Dash Chat!',
 		minutesAgo(180),
 	);
@@ -203,26 +192,12 @@ export function backendWithOnlyMyProfile(): MockBackend {
  * own accord. */
 export function backendWithMyGroup(): MockBackend {
 	const backend = demoBackend();
-	const group = (author: Person, action: GroupAction, minutes: number) =>
-		backend.groupOperation(GROUP_CHAT_ID, author, action, minutesAgo(minutes));
-	group(
-		ME,
-		{
-			Create: {
-				initial_members: [
-					[individual(ME), null],
-					[individual(ALICE), null],
-					[individual(BOB), null],
-				],
-			},
-		},
-		50,
-	);
-	group(ME, { Add: { member: individual(CAROL), access: null } }, 40);
-	group(ME, { Promote: { member: individual(ALICE), access: null } }, 30);
-	group(BOB, { Remove: { member: individual(BOB) } }, 20);
-	group(ME, { Demote: { member: individual(ALICE), access: null } }, 15);
-	group(ME, { Remove: { member: individual(CAROL) } }, 10);
+	backend.createGroup(GROUP_CHAT_ID, ME, [ME, ALICE, BOB], minutesAgo(50));
+	backend.addToGroup(GROUP_CHAT_ID, ME, CAROL, minutesAgo(40));
+	backend.promote(GROUP_CHAT_ID, ME, ALICE, minutesAgo(30));
+	backend.removeFromGroup(GROUP_CHAT_ID, BOB, BOB, minutesAgo(20));
+	backend.demote(GROUP_CHAT_ID, ME, ALICE, minutesAgo(15));
+	backend.removeFromGroup(GROUP_CHAT_ID, ME, CAROL, minutesAgo(10));
 	backend.describeGroup(
 		GROUP_CHAT_ID,
 		'Hiking club',

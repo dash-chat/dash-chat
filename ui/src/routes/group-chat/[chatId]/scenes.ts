@@ -10,7 +10,6 @@ import {
 	STRANGER,
 	backendWithMyGroup,
 	demoBackend,
-	individual,
 } from '$lib/scenes/demo-world';
 import {
 	MOCK_MAILBOX_DOWN,
@@ -20,67 +19,15 @@ import {
 
 function backendWithAlicesGroup(): MockBackend {
 	const backend = demoBackend();
-	backend.groupOperation(
-		GROUP_CHAT_ID,
-		ALICE,
-		{
-			Create: {
-				initial_members: [
-					[individual(ALICE), null],
-					[individual(BOB), null],
-				],
-			},
-		},
-		minutesAgo(60),
-	);
-	backend.groupOperation(
-		GROUP_CHAT_ID,
-		ALICE,
-		{ Add: { member: individual(ME), access: null } },
-		minutesAgo(50),
-	);
-	backend.groupOperation(
-		GROUP_CHAT_ID,
-		ALICE,
-		{ Add: { member: individual(CAROL), access: null } },
-		minutesAgo(45),
-	);
-	backend.groupOperation(
-		GROUP_CHAT_ID,
-		ALICE,
-		{ Promote: { member: individual(ME), access: null } },
-		minutesAgo(40),
-	);
-	backend.groupOperation(
-		GROUP_CHAT_ID,
-		ALICE,
-		{ Promote: { member: individual(BOB), access: null } },
-		minutesAgo(35),
-	);
-	backend.groupOperation(
-		GROUP_CHAT_ID,
-		ALICE,
-		{ Demote: { member: individual(BOB), access: null } },
-		minutesAgo(30),
-	);
-	backend.groupOperation(
-		GROUP_CHAT_ID,
-		ALICE,
-		{ Demote: { member: individual(ME), access: null } },
-		minutesAgo(25),
-	);
-	backend.groupOperation(
-		GROUP_CHAT_ID,
-		ALICE,
-		{ Remove: { member: individual(BOB) } },
-		minutesAgo(20),
-	);
-	backend.groupOperation(
-		GROUP_CHAT_ID,
-		CAROL,
-		{ Remove: { member: individual(CAROL) } },
-		minutesAgo(15),
-	);
+	backend.createGroup(GROUP_CHAT_ID, ALICE, [ALICE, BOB], minutesAgo(60));
+	backend.addToGroup(GROUP_CHAT_ID, ALICE, ME, minutesAgo(50));
+	backend.addToGroup(GROUP_CHAT_ID, ALICE, CAROL, minutesAgo(45));
+	backend.promote(GROUP_CHAT_ID, ALICE, ME, minutesAgo(40));
+	backend.promote(GROUP_CHAT_ID, ALICE, BOB, minutesAgo(35));
+	backend.demote(GROUP_CHAT_ID, ALICE, BOB, minutesAgo(30));
+	backend.demote(GROUP_CHAT_ID, ALICE, ME, minutesAgo(25));
+	backend.removeFromGroup(GROUP_CHAT_ID, ALICE, BOB, minutesAgo(20));
+	backend.removeFromGroup(GROUP_CHAT_ID, CAROL, CAROL, minutesAgo(15));
 	backend.describeGroup(
 		GROUP_CHAT_ID,
 		'Book club',
@@ -93,45 +40,13 @@ function backendWithAlicesGroup(): MockBackend {
 
 function backendWithAStrangersGroup(): MockBackend {
 	const backend = demoBackend();
-	backend.groupOperation(
-		GROUP_CHAT_ID,
-		STRANGER,
-		{
-			Create: {
-				initial_members: [
-					[individual(STRANGER), null],
-					[individual(BOB), null],
-				],
-			},
-		},
-		minutesAgo(60),
-	);
-	backend.groupOperation(
-		GROUP_CHAT_ID,
-		STRANGER,
-		{ Add: { member: individual(ME), access: null } },
-		minutesAgo(50),
-	);
-	backend.groupOperation(
-		GROUP_CHAT_ID,
-		STRANGER,
-		{ Promote: { member: individual(ME), access: null } },
-		minutesAgo(40),
-	);
-	backend.groupOperation(
-		GROUP_CHAT_ID,
-		STRANGER,
-		{ Demote: { member: individual(ME), access: null } },
-		minutesAgo(35),
-	);
-	backend.groupOperation(
-		GROUP_CHAT_ID,
-		STRANGER,
-		{ Remove: { member: individual(BOB) } },
-		minutesAgo(30),
-	);
+	backend.createGroup(GROUP_CHAT_ID, STRANGER, [STRANGER, BOB], minutesAgo(60));
+	backend.addToGroup(GROUP_CHAT_ID, STRANGER, ME, minutesAgo(50));
+	backend.promote(GROUP_CHAT_ID, STRANGER, ME, minutesAgo(40));
+	backend.demote(GROUP_CHAT_ID, STRANGER, ME, minutesAgo(35));
+	backend.removeFromGroup(GROUP_CHAT_ID, STRANGER, BOB, minutesAgo(30));
 	backend.textMessage(
-		STRANGER.deviceId,
+		STRANGER,
 		GROUP_CHAT_ID,
 		'Welcome everyone',
 		minutesAgo(20),
@@ -154,12 +69,7 @@ scene('group-chat-with-strangers', {
 scene('group-chat-removed-by-a-stranger', {
 	backend: () => {
 		const backend = backendWithAStrangersGroup();
-		backend.groupOperation(
-			GROUP_CHAT_ID,
-			STRANGER,
-			{ Remove: { member: individual(ME) } },
-			minutesAgo(5),
-		);
+		backend.removeFromGroup(GROUP_CHAT_ID, STRANGER, ME, minutesAgo(5));
 		return backend;
 	},
 	route: GROUP_CHAT_PATH,
@@ -168,12 +78,7 @@ scene('group-chat-removed-by-a-stranger', {
 scene('group-chat-i-left', {
 	backend: () => {
 		const backend = backendWithAlicesGroup();
-		backend.groupOperation(
-			GROUP_CHAT_ID,
-			ME,
-			{ Remove: { member: individual(ME) } },
-			minutesAgo(5),
-		);
+		backend.removeFromGroup(GROUP_CHAT_ID, ME, ME, minutesAgo(5));
 		return backend;
 	},
 	route: GROUP_CHAT_PATH,
@@ -207,12 +112,7 @@ scene('group-chat-as-member', {
 scene('group-chat-removed', {
 	backend: () => {
 		const backend = backendWithAlicesGroup();
-		backend.groupOperation(
-			GROUP_CHAT_ID,
-			ALICE,
-			{ Remove: { member: individual(ME) } },
-			minutesAgo(5),
-		);
+		backend.removeFromGroup(GROUP_CHAT_ID, ALICE, ME, minutesAgo(5));
 		backend.describeGroup(
 			GROUP_CHAT_ID,
 			'Book club',
@@ -232,16 +132,16 @@ scene('group-chat-nobody-known', {
 			deviceId: '1a'.repeat(32),
 		};
 		const backend = backendWithAStrangersGroup();
-		backend.groupOperation(
+		backend.removeFromGroup(
 			GROUP_CHAT_ID,
 			STRANGER,
-			{ Remove: { member: individual(otherStranger) } },
+			otherStranger,
 			minutesAgo(10),
 		);
-		backend.groupOperation(
+		backend.removeFromGroup(
 			GROUP_CHAT_ID,
 			otherStranger,
-			{ Remove: { member: individual(otherStranger) } },
+			otherStranger,
 			minutesAgo(8),
 		);
 		return backend;

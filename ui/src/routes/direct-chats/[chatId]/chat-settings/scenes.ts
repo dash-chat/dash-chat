@@ -6,10 +6,7 @@ const settings = `${directChatPath(ALICE)}/chat-settings`;
 
 function backendWithAliceBlocked(): MockBackend {
 	const backend = demoBackend();
-	backend.deviceGroupOperation(
-		{ type: 'BlockAgent', payload: ALICE.agentId },
-		minutesAgo(1),
-	);
+	backend.block(ALICE, minutesAgo(1));
 	return backend;
 }
 
