@@ -1,4 +1,6 @@
 import { defineConfig } from '@playwright/test';
+import { existsSync } from 'node:fs';
+import path from 'node:path';
 
 const PREVIEW = 'http://localhost:4173';
 
@@ -7,6 +9,18 @@ const only = (process.env.SCENES ?? '')
 	.split(',')
 	.map(name => name.trim())
 	.filter(name => name !== '');
+
+/** The browser to take the screenshots in where Playwright would not find the
+ * machine's Chrome: CHROME_BIN, or a Chromium on the PATH, as on NixOS. */
+function browserExecutable(): string | undefined {
+	if (process.env.CHROME_BIN !== undefined) return process.env.CHROME_BIN;
+	return (process.env.PATH ?? '')
+		.split(path.delimiter)
+		.map(dir => path.join(dir, 'chromium'))
+		.find(candidate => existsSync(candidate));
+}
+
+const executablePath = browserExecutable();
 
 export default defineConfig({
 	testDir: '../../ui/src/routes',
@@ -21,10 +35,9 @@ export default defineConfig({
 	reporter: [['list'], ['./reporter.ts']],
 	use: {
 		baseURL: PREVIEW,
-		// CHROME_BIN where the machine's Chrome is not where Playwright looks for it.
-		...(process.env.CHROME_BIN === undefined
+		...(executablePath === undefined
 			? { channel: 'chrome' }
-			: { launchOptions: { executablePath: process.env.CHROME_BIN } }),
+			: { launchOptions: { executablePath } }),
 		trace: 'retain-on-failure',
 	},
 	// The preview, built of messages carrying their keys.
