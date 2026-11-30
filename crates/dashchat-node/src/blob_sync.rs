@@ -43,6 +43,9 @@ const MAX_FETCH_FAILURES: u32 = 10;
 /// On deletion, the sentinel tag is also attempted so crash-orphaned tags are GC'd.
 pub const SENTINEL_OP_HASH: p2panda::Hash = p2panda::Hash::from_bytes([111u8; 32]);
 
+// The proportion of completion that indicates being "nearly done"
+const BLOB_NEARLY_DONE_AMOUNT: f64 = 0.7;
+
 /// Manages syncing blobs referenced in logs over iroh-blobs
 #[derive(Clone)]
 pub struct BlobSync {
@@ -317,7 +320,7 @@ impl BlobSync {
         if total_size == 0 {
             return false;
         }
-        progress.bytes_transferred as f64 / total_size as f64 >= 0.7
+        progress.bytes_transferred as f64 / total_size as f64 >= BLOB_NEARLY_DONE_AMOUNT
     }
 
     /// Whether it makes sense to abort the current in-topic download and restart
@@ -383,17 +386,15 @@ impl BlobSync {
                 let poll_interval = Duration::from_millis(250);
                 loop {
                     tokio::select! {
-                        result = &mut handle => {
-                            match result {
+                        fetch_task_let_result = &mut handle => {
+                            match fetch_task_let_result {
                                 Ok(true) => return true,
-                                Ok(false) => break,
-                                Err(join_err) if join_err.is_cancelled() => break,
-                                Err(join_err) => {
-                                    tracing::warn!(%hash, ?join_err, "fetch task panicked");
-                                    break;
-                                }
+                                Err(e) if !e.is_cancelled() => tracing::warn!(%hash, ?e, "fetch task panicked"),
+                                _ => {}
                             }
+                            break;
                         }
+
                         _ = tokio::time::sleep(poll_interval) => {
                             if self.blobs.has(hash).await.unwrap_or(false) {
                                 handle.abort();
@@ -1009,7 +1010,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn fetch_now_cancels_slow_task_when_blob_becomes_local() {
+    async fn fetch_cancels_slow_task_when_blob_becomes_local() {
         use dashchat_utils::FetchConfig as BlobFetchConfig;
         use dashchat_utils::blob_sync::{BlobDownloader, BoxedDownloadStream};
         use std::time::Duration;
