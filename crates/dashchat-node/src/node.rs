@@ -40,7 +40,7 @@ use tokio::sync::{Mutex, mpsc};
 
 use mailbox_client::MailboxesConfig;
 use mailboxes_manager::Mailboxes;
-use tokio::task::JoinHandle;
+use tokio::task::{JoinHandle, JoinSet};
 
 use crate::NodeBlobSource;
 use crate::OnlinePeers;
@@ -294,6 +294,7 @@ pub struct Node {
     message_ack_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
 
     // Items largely to do with creation of direct chat space
+    direct_chat_tasks: Arc<Mutex<JoinSet<()>>>,
     space_members_changed: Arc<tokio::sync::Notify>,
     direct_chat_admission: Arc<Mutex<()>>,
     /// The profile last pushed to each chat since this node started.
@@ -530,6 +531,7 @@ impl Node {
             network_change_handle: Default::default(),
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
+            direct_chat_tasks: Default::default(),
             space_members_changed: Default::default(),
             direct_chat_admission: Default::default(),
             pushed_profiles: Default::default(),
@@ -929,11 +931,18 @@ impl Node {
     /// bundle of someone whose code we scanned only arrives with their answer.
     pub(crate) async fn spawn_direct_chat_admission(&self, peer: DeviceId, chat_id: DirectChatId) {
         let node = self.clone();
-        tokio::spawn(async move {
+        self.spawn_direct_chat_task(async move {
             if let Err(err) = node.admit_to_direct_chat(peer, chat_id).await {
                 tracing::warn!(?err, peer = ?peer.aliased(), "failed to admit to direct chat");
             }
-        });
+        })
+        .await;
+    }
+
+    async fn spawn_direct_chat_task(&self, task: impl Future<Output = ()> + Send + 'static) {
+        let mut tasks = self.direct_chat_tasks.lock().await;
+        while tasks.try_join_next().is_some() {}
+        tasks.spawn(task);
     }
 
     /// Wait until the creator of the space `chat_id` has added us to it.
@@ -957,7 +966,7 @@ impl Node {
     /// creator has admitted us we cannot publish in it.
     pub(crate) async fn spawn_profile_push_once_admitted(&self, chat_id: ChatId) {
         let node = self.clone();
-        tokio::spawn(async move {
+        self.spawn_direct_chat_task(async move {
             let pushed = async {
                 node.admitted_to_space(chat_id).await?;
                 node.publish_my_profile_to(chat_id).await
@@ -965,7 +974,8 @@ impl Node {
             if let Err(err) = pushed.await {
                 tracing::warn!(?err, "failed to push my profile to the new direct chat");
             }
-        });
+        })
+        .await;
     }
 
     pub async fn create_chat_group(
@@ -1920,6 +1930,8 @@ impl Node {
             handle.abort();
             let _ = handle.await;
         }
+
+        self.direct_chat_tasks.lock().await.shutdown().await;
 
         // While the network is still up, so peers see us leave instead of timing us out.
         self.online_peers.leave_all().await;
