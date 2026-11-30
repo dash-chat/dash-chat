@@ -50,10 +50,10 @@ const MIGRATIONS: &[&str] = &[
         profile BLOB NOT NULL,
         timestamp INTEGER NOT NULL
     )",
-    "CREATE TABLE IF NOT EXISTS chat_profiles (
+    "CREATE TABLE IF NOT EXISTS chat_profile_digests (
         chat_id BLOB NOT NULL,
         device_id BLOB NOT NULL,
-        profile BLOB NOT NULL,
+        digest BLOB NOT NULL,
         timestamp INTEGER NOT NULL,
         PRIMARY KEY (chat_id, device_id)
     )",
@@ -76,6 +76,13 @@ const MIGRATIONS: &[&str] = &[
         lamport INTEGER NOT NULL
     )",
 ];
+
+/// Stands in for a profile where only telling two apart matters: a profile
+/// carries its avatar, and one is published to every chat.
+fn profile_digest(profile: &Profile) -> Vec<u8> {
+    let bytes = p2panda_core::cbor::encode_cbor(profile).expect("a profile encodes");
+    Hash::digest(bytes).as_bytes().to_vec()
+}
 
 fn operation_timestamp(operation: &ProcessedOperation<Payload>) -> u64 {
     operation.processed().header().extensions.timestamp().into()
@@ -254,19 +261,21 @@ impl OpProjection {
         Ok(row.map(|(profile,)| profile))
     }
 
-    /// The newest profile `device_id` published to the chat.
-    pub async fn chat_profile(
+    /// Whether `profile` is the newest one `device_id` published to the chat.
+    pub async fn is_chat_profile(
         &self,
         chat_id: ChatId,
         device_id: DeviceId,
-    ) -> anyhow::Result<Option<Profile>> {
-        let row: Option<(Profile,)> =
-            sqlx::query_as("SELECT profile FROM chat_profiles WHERE chat_id = ? AND device_id = ?")
-                .bind(chat_id.to_vec())
-                .bind(device_id)
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(row.map(|(profile,)| profile))
+        profile: &Profile,
+    ) -> anyhow::Result<bool> {
+        let row: Option<(Vec<u8>,)> = sqlx::query_as(
+            "SELECT digest FROM chat_profile_digests WHERE chat_id = ? AND device_id = ?",
+        )
+        .bind(chat_id.to_vec())
+        .bind(device_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.is_some_and(|(digest,)| digest == profile_digest(profile)))
     }
 
     /// The spaces a contact request between us and `peer` named for our direct
@@ -893,16 +902,16 @@ impl OpProjection {
     ) -> anyhow::Result<()> {
         sqlx::query(
             "
-            INSERT INTO chat_profiles (chat_id, device_id, profile, timestamp) VALUES (?, ?, ?, ?)
+            INSERT INTO chat_profile_digests (chat_id, device_id, digest, timestamp) VALUES (?, ?, ?, ?)
             ON CONFLICT(chat_id, device_id) DO UPDATE SET
-                profile = excluded.profile,
+                digest = excluded.digest,
                 timestamp = excluded.timestamp
-            WHERE excluded.timestamp > chat_profiles.timestamp
+            WHERE excluded.timestamp > chat_profile_digests.timestamp
             ",
         )
         .bind(chat.as_bytes().to_vec())
         .bind(device_id)
-        .bind(profile.clone())
+        .bind(profile_digest(profile))
         .bind(i64::try_from(timestamp)?)
         .execute(&self.pool)
         .await?;

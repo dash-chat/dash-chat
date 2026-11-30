@@ -468,6 +468,67 @@ async fn test_acceptor_profile_reaches_the_requesters_space() {
     .unwrap();
 }
 
+/// Every start pushes my profile where it is missing. A chat that has it
+/// gets no second one.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_restart_pushes_no_second_profile() {
+    dashchat_node::testing::setup_tracing(&TRACING_FILTER, true);
+
+    let poll = PollConfig::seconds(20);
+    let mailbox = mailbox_client::backends::mem::MemMailbox::<mailbox::MailboxOperation>::new();
+    let alice = TestNode::new(mailbox_only_config(), "alice")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    let bobbi = TestNode::new(mailbox_only_config(), "bobbi")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+
+    let qr = alice.create_add_contact_qr_code().await.unwrap();
+    let AddContactResult::NewRequest(chat) = bobbi.add_contact(qr).await.unwrap() else {
+        panic!("bobbi's scan must send a request");
+    };
+    poll.wait_for(|| async {
+        alice
+            .accept_contact(bobbi.agent_id())
+            .await
+            .map_err(|err| format!("alice cannot accept yet: {err}"))
+    })
+    .await
+    .unwrap();
+    poll.wait_for(|| async {
+        let published = profiles_in(&bobbi, alice.device_id(), chat).await;
+        (published == 1)
+            .then_some(())
+            .ok_or("alice's profile has not arrived")
+    })
+    .await
+    .unwrap();
+
+    let alice = TestNode::new_at_path(mailbox_only_config(), "alice", alice.shutdown().await)
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    let bobbi = TestNode::new_at_path(mailbox_only_config(), "bobbi", bobbi.shutdown().await)
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+
+    // Anything a start pushed is in the chat before this message is.
+    for node in [&alice, &bobbi] {
+        node.send_message_raw(chat, "back".into()).await.unwrap();
+    }
+    poll.consistency([&alice, &bobbi], &[chat.into()])
+        .await
+        .unwrap();
+    for holder in [&alice, &bobbi] {
+        for author in [&alice, &bobbi] {
+            assert_eq!(profiles_in(holder, author.device_id(), chat).await, 1);
+        }
+    }
+}
+
 /// Alice and Bobbi scan each other's codes before either request arrives, so
 /// each created a space for the chat. Both must end up talking in the same one.
 #[tokio::test(flavor = "multi_thread")]

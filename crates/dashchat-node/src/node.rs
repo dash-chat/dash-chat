@@ -294,13 +294,13 @@ pub struct Node {
     message_ack_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
 
     // Items largely to do with creation of direct chat space
-    direct_chat_tasks: Arc<Mutex<JoinSet<()>>>,
+    /// `None` once the node is shut down, when no task may start any more.
+    direct_chat_tasks: Arc<Mutex<Option<JoinSet<()>>>>,
     /// What each running direct chat task does, and for which chat.
     running_direct_chat_tasks: Arc<std::sync::Mutex<HashSet<(&'static str, ChatId)>>>,
     space_members_changed: Arc<tokio::sync::Notify>,
     direct_chat_admission: Arc<Mutex<()>>,
-    /// The profile last pushed to each chat since this node started.
-    pub(crate) pushed_profiles: Arc<Mutex<HashMap<ChatId, crate::Profile>>>,
+    pub(super) profile_push: Arc<Mutex<()>>,
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
@@ -317,6 +317,18 @@ fn ensure_blob_size(size: u64, _name: &str) -> anyhow::Result<()> {
         anyhow::bail!("a media item is {size} bytes, exceeds {MAX_BLOB_BYTES} byte limit");
     }
     Ok(())
+}
+
+/// Marks a direct chat task as running until it ends, however it ends.
+struct RunningDirectChatTask {
+    running: Arc<std::sync::Mutex<HashSet<(&'static str, ChatId)>>>,
+    key: (&'static str, ChatId),
+}
+
+impl Drop for RunningDirectChatTask {
+    fn drop(&mut self) {
+        self.running.lock().unwrap().remove(&self.key);
+    }
 }
 
 impl Node {
@@ -533,11 +545,11 @@ impl Node {
             network_change_handle: Default::default(),
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
-            direct_chat_tasks: Default::default(),
+            direct_chat_tasks: Arc::new(Mutex::new(Some(JoinSet::new()))),
             running_direct_chat_tasks: Default::default(),
             space_members_changed: Default::default(),
             direct_chat_admission: Default::default(),
-            pushed_profiles: Default::default(),
+            profile_push: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
         };
@@ -954,15 +966,19 @@ impl Node {
         key: (&'static str, ChatId),
         task: impl Future<Output = ()> + Send + 'static,
     ) {
+        let mut tasks = self.direct_chat_tasks.lock().await;
+        let Some(tasks) = tasks.as_mut() else {
+            return;
+        };
         let running = self.running_direct_chat_tasks.clone();
         if !running.lock().unwrap().insert(key) {
             return;
         }
-        let mut tasks = self.direct_chat_tasks.lock().await;
+        let running = RunningDirectChatTask { running, key };
         while tasks.try_join_next().is_some() {}
         tasks.spawn(async move {
+            let _running = running;
             task.await;
-            running.lock().unwrap().remove(&key);
         });
     }
 
@@ -990,6 +1006,8 @@ impl Node {
         self.spawn_direct_chat_task(("profile push", chat_id), async move {
             let pushed = async {
                 node.admitted_to_space(chat_id).await?;
+                // An ack due before we could publish here was given up on.
+                node.mark_ack_topic_dirty(chat_id);
                 node.publish_my_profile_to(chat_id).await
             };
             if let Err(err) = pushed.await {
@@ -1952,7 +1970,9 @@ impl Node {
             let _ = handle.await;
         }
 
-        self.direct_chat_tasks.lock().await.shutdown().await;
+        if let Some(mut tasks) = self.direct_chat_tasks.lock().await.take() {
+            tasks.shutdown().await;
+        }
 
         // While the network is still up, so peers see us leave instead of timing us out.
         self.online_peers.leave_all().await;
@@ -2237,11 +2257,15 @@ impl Node {
             )
             .await;
         if let Err(err) = published {
-            // Or the next scan would take the request as already sent.
-            self.local_store
+            // Or the next scan would take the request as already sent. This
+            // forgets expired requests to them too, which no longer count.
+            let forgotten = self
+                .local_store
                 .remove_requested_inbox_topics_of(contact.device_pubkey)
-                .await
-                .map_err(|e| Error::RemoveActiveInbox(format!("{e}")))?;
+                .await;
+            if let Err(err) = forgotten {
+                tracing::warn!(?err, "failed to forget a contact request that was not sent");
+            }
             return Err(Error::AuthorOperation(err.to_string()).into());
         }
 
@@ -2790,12 +2814,20 @@ impl Node {
 
         // Whoever we requested contact with and have not admitted yet, whether
         // or not they answered meanwhile.
-        for (peer, direct_chat_id) in self
+        match self
             .projection
             .requested_direct_chat_spaces(self.device_id())
-            .await?
+            .await
         {
-            self.spawn_direct_chat_admission(peer, direct_chat_id).await;
+            Ok(requested) => {
+                for (peer, direct_chat_id) in requested {
+                    self.spawn_direct_chat_admission(peer, direct_chat_id).await;
+                }
+            }
+            Err(err) => {
+                error!(?err, "failed to look up the direct chats we requested");
+                failures += 1;
+            }
         }
 
         if let Err(err) = self.push_my_profile_where_missing().await {
