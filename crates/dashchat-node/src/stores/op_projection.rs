@@ -51,6 +51,12 @@ const MIGRATIONS: &[&str] = &[
         profile BLOB NOT NULL,
         timestamp INTEGER NOT NULL
     )",
+    "CREATE TABLE IF NOT EXISTS direct_chat_spaces (
+        peer_device_id BLOB NOT NULL,
+        space_id BLOB NOT NULL,
+        requester_device_id BLOB NOT NULL,
+        PRIMARY KEY (peer_device_id, space_id)
+    )",
     "CREATE TABLE IF NOT EXISTS message_acks (
         topic_id BLOB NOT NULL,
         acker_device_id BLOB NOT NULL,
@@ -252,14 +258,61 @@ impl OpProjection {
         Ok(row.map(|(profile,)| profile))
     }
 
+    /// The spaces a contact request between us and `peer` named for our direct
+    /// chat, each with the device that requested: at most one from each side.
+    pub async fn direct_chat_spaces(
+        &self,
+        peer: DeviceId,
+    ) -> anyhow::Result<Vec<(ChatId, DeviceId)>> {
+        let rows: Vec<(Topic<crate::topic::kind::Untyped>, DeviceId)> = sqlx::query_as(
+            "SELECT space_id, requester_device_id FROM direct_chat_spaces WHERE peer_device_id = ?",
+        )
+        .bind(peer)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, requester)| (ChatId::from_topic_id(TopicId::from(id)), requester))
+            .collect())
+    }
+
+    /// The spaces `requester` made by requesting contact, each with the peer
+    /// it is for.
+    pub async fn requested_direct_chat_spaces(
+        &self,
+        requester: DeviceId,
+    ) -> anyhow::Result<Vec<(DeviceId, ChatId)>> {
+        let rows: Vec<(DeviceId, Topic<crate::topic::kind::Untyped>)> = sqlx::query_as(
+            "SELECT peer_device_id, space_id FROM direct_chat_spaces WHERE requester_device_id = ?",
+        )
+        .bind(requester)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(peer, id)| (peer, ChatId::from_topic_id(TopicId::from(id))))
+            .collect())
+    }
+
+    /// The device our direct chat in `space` is with, if it is a direct chat.
+    pub async fn direct_chat_peer(&self, space: ChatId) -> anyhow::Result<Option<DeviceId>> {
+        let row: Option<(DeviceId,)> =
+            sqlx::query_as("SELECT peer_device_id FROM direct_chat_spaces WHERE space_id = ?")
+                .bind(space.to_vec())
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|(peer,)| peer))
+    }
+
     pub async fn get_group_chat_ids(&self) -> anyhow::Result<Vec<ChatId>> {
         let rows: Vec<(Topic<crate::topic::kind::Untyped>,)> =
             sqlx::query_as("SELECT chat_id FROM group_chats")
                 .fetch_all(&self.pool)
                 .await?;
-        rows.into_iter()
-            .map(|(id,)| Topic::<crate::topic::kind::Chat>::from_topic_id(crate::TopicId::from(id)))
-            .collect()
+        Ok(rows
+            .into_iter()
+            .map(|(id,)| ChatId::from_topic_id(TopicId::from(id)))
+            .collect())
     }
 
     /// Per author of `topic`, the highest operation acked by any device of a
@@ -508,7 +561,7 @@ impl OpProjection {
             // Only group chat creation publishes this (`Node::create_chat_group`),
             // so it is what defines a topic as a group chat in the projection.
             Payload::Chat(ChatPayload::IntroduceAgents { agents }) => {
-                let chat_id = ChatId::from_topic_id(topic)?;
+                let chat_id = ChatId::from_topic_id(topic);
                 self.mark_group_as_group_chat(chat_id).await?;
                 // Announced even when the group was already marked: the iOS push
                 // extension marks it in the shared store first, and the app's
@@ -567,7 +620,7 @@ impl OpProjection {
                 // mine. An op on any other topic (e.g. a chat space, whose
                 // members are not my devices) or from a non-member must never
                 // affect my state, above all not map its author onto my agent.
-                let device_group_topic: TopicId = Topic::device_group(me).into();
+                let device_group_topic: TopicId = node.device_group_topic().into();
                 if topic != device_group_topic {
                     return Err(ProjectionError::invalid(format!(
                         "device group payload on non-device-group topic {:?}",
@@ -592,6 +645,18 @@ impl OpProjection {
                     }
                     DeviceGroupPayload::AddContact { agent_id, .. } => {
                         self.ensure_agent(*agent_id).await?;
+                        None
+                    }
+                    // Our own contact request is sealed to its recipient, so
+                    // this is the record of the space we created for it.
+                    DeviceGroupPayload::PendingContactRequest(request) => {
+                        self.register_direct_chat_space(
+                            node.device_id(),
+                            author,
+                            request.device_pubkey,
+                            request.direct_chat_topic_id,
+                        )
+                        .await?;
                         None
                     }
                     DeviceGroupPayload::BlockAgent(agent_id) => {
@@ -619,21 +684,30 @@ impl OpProjection {
             // ACID: TODO: it's not correct to unconditionally save contact info here.
             //             This needs to be limited to only accepted requests.
             Payload::Inbox(sealed) => match node.0.open_sealed_payload(topic, author, sealed) {
-                Ok(
-                    InboxPlaintext::ContactRequest {
-                        agent_id, profile, ..
-                    }
-                    | InboxPlaintext::ContactRequestAccept {
-                        agent_id, profile, ..
-                    },
-                ) => {
-                    self.save_agent_mapping(author, agent_id).await?;
-                    self.save_profile(author, profile, operation_timestamp(operation))
-                        .await?;
-                    Some(SystemNotification::AgentsIntroduced {
-                        agents: BTreeMap::from([(author, agent_id)]),
-                    })
+                Ok(InboxPlaintext::ContactRequest {
+                    agent_id,
+                    profile,
+                    direct_chat_id,
+                    ..
+                }) => {
+                    self.register_direct_chat_space(
+                        node.device_id(),
+                        author,
+                        node.device_id(),
+                        direct_chat_id,
+                    )
+                    .await?;
+                    Some(
+                        self.introduce_agent(author, agent_id, &profile, operation)
+                            .await?,
+                    )
                 }
+                Ok(InboxPlaintext::ContactRequestAccept {
+                    agent_id, profile, ..
+                }) => Some(
+                    self.introduce_agent(author, agent_id, &profile, operation)
+                        .await?,
+                ),
                 Err(_) => None,
             },
 
@@ -804,7 +878,7 @@ impl OpProjection {
             }
         }
 
-        let chat_id = ChatId::from_topic_id(topic)?;
+        let chat_id = ChatId::from_topic_id(topic);
         let valid_ops = node.valid_chat_ops(chat_id).await?;
         let delete_ts: u64 = header.extensions.timestamp().into();
         if let Err(err) = (DeleteCandidate {
@@ -825,6 +899,60 @@ impl OpProjection {
     }
 
     // === setters === //
+
+    /// Record the space a contact request names for the direct chat between its
+    /// requester and recipient, when we are one of the two. A space already
+    /// known as something else is not one a request may claim.
+    async fn register_direct_chat_space(
+        &self,
+        my_device: DeviceId,
+        requester: DeviceId,
+        recipient: DeviceId,
+        space: ChatId,
+    ) -> anyhow::Result<()> {
+        let peer = if requester == my_device {
+            recipient
+        } else if recipient == my_device {
+            requester
+        } else {
+            return Ok(());
+        };
+        let claimed = self
+            .direct_chat_peer(space)
+            .await?
+            .is_some_and(|known_peer| known_peer != peer);
+        if claimed || self.is_group_chat(space).await? {
+            tracing::warn!(
+                requester = ?requester.aliased(),
+                "contact request names a space already in use; ignoring it"
+            );
+            return Ok(());
+        }
+        sqlx::query(
+            "INSERT OR IGNORE INTO direct_chat_spaces (peer_device_id, space_id, requester_device_id) VALUES (?, ?, ?)",
+        )
+        .bind(peer)
+        .bind(space.to_vec())
+        .bind(requester)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    async fn introduce_agent(
+        &self,
+        device_id: DeviceId,
+        agent_id: AgentId,
+        profile: &Profile,
+        operation: &ProcessedOperation<Payload>,
+    ) -> anyhow::Result<SystemNotification> {
+        self.save_agent_mapping(device_id, agent_id).await?;
+        self.save_profile(device_id, profile.clone(), operation_timestamp(operation))
+            .await?;
+        Ok(SystemNotification::AgentsIntroduced {
+            agents: BTreeMap::from([(device_id, agent_id)]),
+        })
+    }
 
     async fn save_agent_mapping(
         &self,
