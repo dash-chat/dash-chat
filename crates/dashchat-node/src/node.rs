@@ -297,10 +297,10 @@ pub struct Node {
     /// `None` once the node is shut down, when no task may start any more.
     direct_chat_tasks: Arc<Mutex<Option<JoinSet<()>>>>,
     /// What each running direct chat task does, and for which chat.
-    running_direct_chat_tasks: Arc<std::sync::Mutex<HashSet<(&'static str, ChatId)>>>,
+    running_direct_chat_tasks: Arc<std::sync::Mutex<HashSet<(DirectChatTask, ChatId)>>>,
     space_members_changed: Arc<tokio::sync::Notify>,
     direct_chat_admission: Arc<Mutex<()>>,
-    pub(super) profile_push: Arc<Mutex<()>>,
+    profile_push: Arc<Mutex<()>>,
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
@@ -321,13 +321,22 @@ fn ensure_blob_size(size: u64, _name: &str) -> anyhow::Result<()> {
 
 /// Marks a direct chat task as running until it ends, however it ends.
 struct RunningDirectChatTask {
-    running: Arc<std::sync::Mutex<HashSet<(&'static str, ChatId)>>>,
-    key: (&'static str, ChatId),
+    running: Arc<std::sync::Mutex<HashSet<(DirectChatTask, ChatId)>>>,
+    key: (DirectChatTask, ChatId),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum DirectChatTask {
+    Admission,
+    ProfilePush,
 }
 
 impl Drop for RunningDirectChatTask {
     fn drop(&mut self) {
-        self.running.lock().unwrap().remove(&self.key);
+        self.running
+            .lock()
+            .expect("running_direct_chat_tasks lock poisoned")
+            .remove(&self.key);
     }
 }
 
@@ -951,7 +960,7 @@ impl Node {
     /// bundle of someone whose code we scanned only arrives with their answer.
     pub(crate) async fn spawn_direct_chat_admission(&self, peer: DeviceId, chat_id: DirectChatId) {
         let node = self.clone();
-        self.spawn_direct_chat_task(("admission", chat_id), async move {
+        self.spawn_direct_chat_task((DirectChatTask::Admission, chat_id), async move {
             if let Err(err) = node.admit_to_direct_chat(peer, chat_id).await {
                 tracing::warn!(?err, peer = ?peer.aliased(), "failed to admit to direct chat");
             }
@@ -963,7 +972,7 @@ impl Node {
     /// is still running: every resync asks again, and a task can wait for good.
     async fn spawn_direct_chat_task(
         &self,
-        key: (&'static str, ChatId),
+        key: (DirectChatTask, ChatId),
         task: impl Future<Output = ()> + Send + 'static,
     ) {
         let mut tasks = self.direct_chat_tasks.lock().await;
@@ -971,7 +980,11 @@ impl Node {
             return;
         };
         let running = self.running_direct_chat_tasks.clone();
-        if !running.lock().unwrap().insert(key) {
+        let newly_running = running
+            .lock()
+            .expect("running_direct_chat_tasks lock poisoned")
+            .insert(key);
+        if !newly_running {
             return;
         }
         let running = RunningDirectChatTask { running, key };
@@ -980,6 +993,16 @@ impl Node {
             let _running = running;
             task.await;
         });
+    }
+
+    /// Whether an admission or a profile push is still running or waiting.
+    #[cfg(feature = "testing")]
+    pub fn has_running_direct_chat_tasks(&self) -> bool {
+        !self
+            .running_direct_chat_tasks
+            .lock()
+            .expect("running_direct_chat_tasks lock poisoned")
+            .is_empty()
     }
 
     /// Wait until the creator of the space `chat_id` has added us to it.
@@ -1003,7 +1026,7 @@ impl Node {
     /// creator has admitted us we cannot publish in it.
     pub(crate) async fn spawn_profile_push_once_admitted(&self, chat_id: ChatId) {
         let node = self.clone();
-        self.spawn_direct_chat_task(("profile push", chat_id), async move {
+        self.spawn_direct_chat_task((DirectChatTask::ProfilePush, chat_id), async move {
             let pushed = async {
                 node.admitted_to_space(chat_id).await?;
                 // An ack due before we could publish here was given up on.
@@ -1011,7 +1034,10 @@ impl Node {
                 node.publish_my_profile_to(chat_id).await
             };
             if let Err(err) = pushed.await {
-                tracing::warn!(?err, "failed to push my profile to the new direct chat");
+                tracing::warn!(
+                    ?err,
+                    "failed to push my profile to a chat I was admitted to"
+                );
             }
         })
         .await;

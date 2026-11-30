@@ -54,7 +54,6 @@ const MIGRATIONS: &[&str] = &[
         chat_id BLOB NOT NULL,
         device_id BLOB NOT NULL,
         digest BLOB NOT NULL,
-        timestamp INTEGER NOT NULL,
         PRIMARY KEY (chat_id, device_id)
     )",
     "CREATE TABLE IF NOT EXISTS direct_chat_spaces (
@@ -261,7 +260,7 @@ impl OpProjection {
         Ok(row.map(|(profile,)| profile))
     }
 
-    /// Whether `profile` is the newest one `device_id` published to the chat.
+    /// Whether `profile` is the last one `device_id` published to the chat.
     pub async fn is_chat_profile(
         &self,
         chat_id: ChatId,
@@ -583,8 +582,7 @@ impl OpProjection {
             }
 
             Payload::Chat(ChatPayload::SetProfile(profile)) => {
-                self.save_chat_profile(topic, author, profile, operation_timestamp(operation))
-                    .await?;
+                self.save_chat_profile(topic, author, profile).await?;
                 self.reduce_profile(author, profile, operation).await?
             }
 
@@ -898,21 +896,15 @@ impl OpProjection {
         chat: TopicId,
         device_id: DeviceId,
         profile: &Profile,
-        timestamp: u64,
     ) -> anyhow::Result<()> {
+        // The last one processed, not the newest by its author's clock: a
+        // device's own log is processed in order, and its clock can step back.
         sqlx::query(
-            "
-            INSERT INTO chat_profile_digests (chat_id, device_id, digest, timestamp) VALUES (?, ?, ?, ?)
-            ON CONFLICT(chat_id, device_id) DO UPDATE SET
-                digest = excluded.digest,
-                timestamp = excluded.timestamp
-            WHERE excluded.timestamp > chat_profile_digests.timestamp
-            ",
+            "INSERT OR REPLACE INTO chat_profile_digests (chat_id, device_id, digest) VALUES (?, ?, ?)",
         )
         .bind(chat.as_bytes().to_vec())
         .bind(device_id)
         .bind(profile_digest(profile))
-        .bind(i64::try_from(timestamp)?)
         .execute(&self.pool)
         .await?;
         Ok(())

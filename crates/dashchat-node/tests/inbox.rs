@@ -515,8 +515,16 @@ async fn test_restart_pushes_no_second_profile() {
         .add_mailbox_client(mailbox.client())
         .await;
 
-    // Anything a start pushed is in the chat before this message is.
+    // Whatever a start pushes is published by now, and synced with the
+    // messages below.
     for node in [&alice, &bobbi] {
+        poll.wait_for(|| async {
+            (!node.has_running_direct_chat_tasks())
+                .then_some(())
+                .ok_or("still pushing or admitting")
+        })
+        .await
+        .unwrap();
         node.send_message_raw(chat, "back".into()).await.unwrap();
     }
     poll.consistency([&alice, &bobbi], &[chat.into()])
@@ -527,6 +535,65 @@ async fn test_restart_pushes_no_second_profile() {
             assert_eq!(profiles_in(holder, author.device_id(), chat).await, 1);
         }
     }
+}
+
+/// Alice accepts while Bobbi is away, so she is not admitted to his space and
+/// cannot push her profile before she stops. Her next start makes up for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_start_makes_up_for_a_profile_push_that_never_ran() {
+    dashchat_node::testing::setup_tracing(&TRACING_FILTER, true);
+
+    let poll = PollConfig::seconds(20);
+    let mailbox = mailbox_client::backends::mem::MemMailbox::<mailbox::MailboxOperation>::new();
+    let alice = TestNode::new(mailbox_only_config(), "alice")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    let bobbi = TestNode::new(mailbox_only_config(), "bobbi")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+
+    let qr = alice.create_add_contact_qr_code().await.unwrap();
+    let AddContactResult::NewRequest(chat) = bobbi.add_contact(qr).await.unwrap() else {
+        panic!("bobbi's scan must send a request");
+    };
+    poll.wait_for(|| async {
+        alice
+            .direct_chat_id(bobbi.device_id())
+            .await
+            .unwrap()
+            .map(|_| ())
+            .ok_or("bobbi's request has not reached alice")
+    })
+    .await
+    .unwrap();
+    let bobbi_agent = bobbi.agent_id();
+    let bobbi_dir = bobbi.shutdown().await;
+
+    alice.accept_contact(bobbi_agent).await.unwrap();
+    // Long enough for her acceptance to reach the mailbox.
+    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    assert_eq!(profiles_in(&alice, alice.device_id(), chat).await, 0);
+    let alice_dir = alice.shutdown().await;
+
+    let bobbi = TestNode::new_at_path(mailbox_only_config(), "bobbi", bobbi_dir)
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    let alice = TestNode::new_at_path(mailbox_only_config(), "alice", alice_dir)
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+
+    poll.wait_for(|| async {
+        let published = profiles_in(&bobbi, alice.device_id(), chat).await;
+        (published == 1).then_some(()).ok_or(format!(
+            "bobbi holds {published} profiles of alice in the chat"
+        ))
+    })
+    .await
+    .unwrap();
 }
 
 /// Alice and Bobbi scan each other's codes before either request arrives, so
