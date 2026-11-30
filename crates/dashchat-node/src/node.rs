@@ -296,6 +296,8 @@ pub struct Node {
     // Items largely to do with creation of direct chat space
     space_members_changed: Arc<tokio::sync::Notify>,
     direct_chat_admission: Arc<Mutex<()>>,
+    /// The profile last pushed to each chat since this node started.
+    pub(crate) pushed_profiles: Arc<Mutex<HashMap<ChatId, crate::Profile>>>,
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
@@ -530,6 +532,7 @@ impl Node {
             message_ack_handle: Default::default(),
             space_members_changed: Default::default(),
             direct_chat_admission: Default::default(),
+            pushed_profiles: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
         };
@@ -952,7 +955,7 @@ impl Node {
 
     /// Push our profile to a space once we are a member of it: until its
     /// creator has admitted us we cannot publish in it.
-    async fn spawn_profile_push_once_admitted(&self, chat_id: ChatId) {
+    pub(crate) async fn spawn_profile_push_once_admitted(&self, chat_id: ChatId) {
         let node = self.clone();
         tokio::spawn(async move {
             let pushed = async {
@@ -2329,10 +2332,7 @@ impl Node {
                 );
             }
         }
-        // A space we created has had our profile since then.
-        if requested != Some(direct_chat_id) {
-            self.spawn_profile_push_once_admitted(direct_chat_id).await;
-        }
+        self.spawn_profile_push_once_admitted(direct_chat_id).await;
         // Messages they sent before we recorded the acceptance were processed
         // but dropped by the ack filter; now that they are a contact, cover them.
         self.mark_ack_topic_dirty(direct_chat_id);
@@ -2753,6 +2753,11 @@ impl Node {
             .await?
         {
             self.spawn_direct_chat_admission(peer, direct_chat_id).await;
+        }
+
+        if let Err(err) = self.push_my_profile_where_missing().await {
+            error!(?err, "failed to look up the chats my profile goes to");
+            failures += 1;
         }
 
         match self.chat_topics().await {
