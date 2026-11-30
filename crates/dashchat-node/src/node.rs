@@ -295,6 +295,8 @@ pub struct Node {
 
     // Items largely to do with creation of direct chat space
     direct_chat_tasks: Arc<Mutex<JoinSet<()>>>,
+    /// What each running direct chat task does, and for which chat.
+    running_direct_chat_tasks: Arc<std::sync::Mutex<HashSet<(&'static str, ChatId)>>>,
     space_members_changed: Arc<tokio::sync::Notify>,
     direct_chat_admission: Arc<Mutex<()>>,
     /// The profile last pushed to each chat since this node started.
@@ -532,6 +534,7 @@ impl Node {
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
             direct_chat_tasks: Default::default(),
+            running_direct_chat_tasks: Default::default(),
             space_members_changed: Default::default(),
             direct_chat_admission: Default::default(),
             pushed_profiles: Default::default(),
@@ -936,7 +939,7 @@ impl Node {
     /// bundle of someone whose code we scanned only arrives with their answer.
     pub(crate) async fn spawn_direct_chat_admission(&self, peer: DeviceId, chat_id: DirectChatId) {
         let node = self.clone();
-        self.spawn_direct_chat_task(async move {
+        self.spawn_direct_chat_task(("admission", chat_id), async move {
             if let Err(err) = node.admit_to_direct_chat(peer, chat_id).await {
                 tracing::warn!(?err, peer = ?peer.aliased(), "failed to admit to direct chat");
             }
@@ -944,10 +947,23 @@ impl Node {
         .await;
     }
 
-    async fn spawn_direct_chat_task(&self, task: impl Future<Output = ()> + Send + 'static) {
+    /// Run `task` in the background unless one doing the same for the chat
+    /// is still running: every resync asks again, and a task can wait for good.
+    async fn spawn_direct_chat_task(
+        &self,
+        key: (&'static str, ChatId),
+        task: impl Future<Output = ()> + Send + 'static,
+    ) {
+        let running = self.running_direct_chat_tasks.clone();
+        if !running.lock().unwrap().insert(key) {
+            return;
+        }
         let mut tasks = self.direct_chat_tasks.lock().await;
         while tasks.try_join_next().is_some() {}
-        tasks.spawn(task);
+        tasks.spawn(async move {
+            task.await;
+            running.lock().unwrap().remove(&key);
+        });
     }
 
     /// Wait until the creator of the space `chat_id` has added us to it.
@@ -971,7 +987,7 @@ impl Node {
     /// creator has admitted us we cannot publish in it.
     pub(crate) async fn spawn_profile_push_once_admitted(&self, chat_id: ChatId) {
         let node = self.clone();
-        self.spawn_direct_chat_task(async move {
+        self.spawn_direct_chat_task(("profile push", chat_id), async move {
             let pushed = async {
                 node.admitted_to_space(chat_id).await?;
                 node.publish_my_profile_to(chat_id).await
