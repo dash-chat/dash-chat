@@ -17,6 +17,7 @@ use crate::{
 const PRIVATE_KEY_KEY: &str = "private_key";
 const IDENTITY_SECRET_KEY: &str = "identity_secret";
 const AGENT_ID_KEY: &str = "agent_id";
+const DEVICE_GROUP_TOPIC_KEY: &str = "device_group_topic";
 
 /// Distinguishes the roles an inbox topic can play for this node.
 ///
@@ -26,13 +27,16 @@ const AGENT_ID_KEY: &str = "agent_id";
 /// - Alice creates a QR code for inbox X as role `Advertised`
 /// - Bob scans, then:
 ///     - Bob creates inbox Y as role `Reply`
-///     - Bob publishes ContactRequest (declaring Y) to X
+///     - Bob creates the direct chat space S, with only himself in it
+///     - Bob publishes ContactRequest (declaring Y and S) to X
 ///     - Bob registers X as role `Requested`
-/// - Alice receives ContactRequest on X and subscribes to the direct chat topic
+/// - Alice receives ContactRequest on X
 /// - Alice accepts the request (either via UI or mutual request) and:
-///     - Alice publishes ContactRequestAccept to Y
+///     - Alice publishes ContactRequestAccept to Y, with her key bundle
 ///     - Alice registers Y as role `Accepted`
-/// - Bob receives ContactRequestAccept on Y, finishing contact request flow
+///     - Alice subscribes to S
+/// - Bob receives ContactRequestAccept on Y and admits Alice to S, finishing
+///   contact request flow
 /// - Bob drops X
 ///
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
@@ -84,6 +88,10 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS extension_processed_operations (
         hash BLOB PRIMARY KEY,
         topic_id BLOB NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS created_direct_chat_spaces (
+        peer_device_id BLOB PRIMARY KEY,
+        space_id BLOB NOT NULL
     )",
 ];
 
@@ -203,9 +211,9 @@ impl LocalStore {
     /// allows. No further setup is needed for a space with a row.
     ///
     /// This store and p2panda's store are separate SQLite databases, so no transaction
-    /// spans both. The two writers (`Node::register_and_join_space`,
-    /// `Node::register_and_create_space`) are therefore ordered so that each is safe
-    /// to repeat after a failure at any step; their comments say why.
+    /// spans both. A join (`Node::register_and_join_space`) writes the row first and is
+    /// safe to repeat after a failure at any step. A create
+    /// (`Node::create_and_register_space`) writes it after p2panda made the space.
     pub async fn register_space_as_subscribed<K: AutoRegisteredTopic>(
         &self,
         topic: Topic<K>,
@@ -261,6 +269,70 @@ impl LocalStore {
         let (bytes,) = row.ok_or_else(|| anyhow::anyhow!("Agent ID field not found"))?;
         let arr: [u8; 32] = bytes32(bytes, "identity.agent_id")?;
         Ok(AgentId::from(crate::ActorId::from_bytes(&arr)?))
+    }
+
+    /// The space holding this node's private device group, once it has been created.
+    pub async fn device_group_topic(&self) -> anyhow::Result<Option<DeviceGroupId>> {
+        let row: Option<(Vec<u8>,)> = sqlx::query_as("SELECT value FROM identity WHERE key = ?")
+            .bind(DEVICE_GROUP_TOPIC_KEY)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some((bytes,)) = row else {
+            return Ok(None);
+        };
+        let arr = bytes32(bytes, "identity.device_group_topic")?;
+        Ok(Some(DeviceGroupId::new(arr)))
+    }
+
+    /// Keep `topic` as the device group's space unless one is kept already,
+    /// and return the one that is.
+    pub async fn set_device_group_topic(
+        &self,
+        topic: DeviceGroupId,
+    ) -> anyhow::Result<DeviceGroupId> {
+        sqlx::query("INSERT OR IGNORE INTO identity (key, value) VALUES (?, ?)")
+            .bind(DEVICE_GROUP_TOPIC_KEY)
+            .bind(topic.to_vec())
+            .execute(&self.pool)
+            .await?;
+        self.device_group_topic()
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("the device group topic was not stored"))
+    }
+
+    /// The space we created for a direct chat with `peer`. Kept here because
+    /// the projection only learns of it from our contact request, which may
+    /// not have been published.
+    pub async fn created_direct_chat_space(
+        &self,
+        peer: DeviceId,
+    ) -> anyhow::Result<Option<ChatId>> {
+        let row: Option<(Vec<u8>,)> = sqlx::query_as(
+            "SELECT space_id FROM created_direct_chat_spaces WHERE peer_device_id = ?",
+        )
+        .bind(peer)
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((bytes,)) = row else {
+            return Ok(None);
+        };
+        let arr = bytes32(bytes, "created_direct_chat_spaces.space_id")?;
+        Ok(Some(ChatId::from_topic_id(TopicId::from(arr))))
+    }
+
+    pub async fn set_created_direct_chat_space(
+        &self,
+        peer: DeviceId,
+        space: ChatId,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT OR REPLACE INTO created_direct_chat_spaces (peer_device_id, space_id) VALUES (?, ?)",
+        )
+        .bind(peer)
+        .bind(space.to_vec())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Inbox topics this node created and advertises via its QR code.
