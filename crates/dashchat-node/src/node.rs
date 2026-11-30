@@ -884,11 +884,16 @@ impl Node {
     pub async fn direct_chat_id(&self, peer: DeviceId) -> anyhow::Result<Option<DirectChatId>> {
         let spaces = self.projection.direct_chat_spaces(peer).await?;
         let preferred_requester = self.device_id().min(peer);
-        Ok(spaces
+        let known = spaces
             .iter()
             .find(|(_, requester)| *requester == preferred_requester)
             .or(spaces.first())
-            .map(|(space, _)| *space))
+            .map(|(space, _)| *space);
+        match known {
+            Some(space) => Ok(Some(space)),
+            // Our own request, if it has not been processed.
+            None => self.local_store.created_direct_chat_space(peer).await,
+        }
     }
 
     #[cfg(feature = "testing")]
