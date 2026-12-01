@@ -333,7 +333,6 @@ enum ChatTask {
 
 impl Drop for RunningChatTask {
     fn drop(&mut self) {
-        // Not `expect`: this also runs while a panicking task unwinds.
         self.running
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -982,20 +981,20 @@ impl Node {
         let Some(tasks) = tasks.as_mut() else {
             return;
         };
-        let running = self.running_chat_tasks.clone();
-        let newly_running = running
-            .lock()
-            .expect("running_chat_tasks lock poisoned")
-            .insert(key);
-        if !newly_running {
-            return;
-        }
-        let running = RunningChatTask { running, key };
         while let Some(ended) = tasks.try_join_next() {
             if let Err(err) = ended {
                 tracing::warn!(?err, "a chat task did not run to its end");
             }
         }
+        let running = self.running_chat_tasks.clone();
+        let newly_running = running
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(key);
+        if !newly_running {
+            return;
+        }
+        let running = RunningChatTask { running, key };
         tasks.spawn(async move {
             let _running = running;
             task.await;
@@ -1009,7 +1008,7 @@ impl Node {
         !self
             .running_chat_tasks
             .lock()
-            .expect("running_chat_tasks lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_empty()
     }
 

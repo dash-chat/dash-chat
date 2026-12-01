@@ -576,9 +576,16 @@ async fn test_start_makes_up_for_a_profile_push_that_never_ran() {
     let bobbi_agent = bobbi.agent_id();
     let bobbi_dir = bobbi.shutdown().await;
 
+    // Her acceptance is the first operation on the reply inbox Bobbi made.
+    let topics_before = mailbox.log_heights().await.len();
     alice.accept_contact(bobbi_agent).await.unwrap();
-    // Long enough for her acceptance to reach the mailbox.
-    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+    poll.wait_for(|| async {
+        (mailbox.log_heights().await.len() > topics_before)
+            .then_some(())
+            .ok_or("alice's acceptance has not reached the mailbox")
+    })
+    .await
+    .unwrap();
     assert_eq!(profiles_in(&alice, alice.device_id(), chat).await, 0);
     let alice_dir = alice.shutdown().await;
 
