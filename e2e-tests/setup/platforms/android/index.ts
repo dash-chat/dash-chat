@@ -702,6 +702,18 @@ export function pressAndroidHome(udid: string): void {
 	adbShell(udid, 'input keyevent KEYCODE_HOME');
 }
 
+/** Remove the app's task from recents, as swiping it away there does. */
+export function swipeAwayAndroidApp(udid: string): void {
+	const recents = adbShell(udid, 'dumpsys activity recents');
+	const task = recents.match(
+		new RegExp(`Task\\{[0-9a-f]+ #(\\d+)[^\\n]*A=\\d+:${APP_PACKAGE}`),
+	)?.[1];
+	if (task === undefined) {
+		throw new Error(`device ${udid}: ${APP_PACKAGE} has no task in recents`);
+	}
+	adbShell(udid, `cmd activity stack remove ${task}`);
+}
+
 /** Turn the screen off and back on, clearing the lock screen, as a phone put
  *  away and taken out again does. */
 export async function pocketAndroidDevice(
