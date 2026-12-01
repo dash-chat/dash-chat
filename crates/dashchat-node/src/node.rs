@@ -300,7 +300,7 @@ pub struct Node {
     running_chat_tasks: Arc<std::sync::Mutex<HashSet<(ChatTask, ChatId)>>>,
     space_members_changed: Arc<tokio::sync::Notify>,
     direct_chat_admission: Arc<Mutex<()>>,
-    profile_push: Arc<Mutex<()>>,
+    profile_push: Arc<std::sync::Mutex<HashMap<ChatId, Arc<Mutex<()>>>>>,
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
@@ -1013,7 +1013,7 @@ impl Node {
             .is_empty()
     }
 
-    /// Wait until the creator of the space `chat_id` has added us to it.
+    /// Wait until we are a member of the space `chat_id`.
     /// Returns whether that took any waiting.
     async fn admitted_to_space(&self, chat_id: ChatId) -> anyhow::Result<bool> {
         let mut waited = false;
@@ -1045,6 +1045,9 @@ impl Node {
         let node = self.clone();
         self.spawn_chat_task((ChatTask::ProfilePush, chat_id), async move {
             let pushed = async {
+                if node.my_profile_missing_in(chat_id).await?.is_none() {
+                    return Ok(());
+                }
                 if node.admitted_to_space(chat_id).await? {
                     // An ack due before we could publish here was given up on.
                     node.mark_ack_topic_dirty(chat_id);
@@ -2011,7 +2014,8 @@ impl Node {
             let _ = handle.await;
         }
 
-        if let Some(mut tasks) = self.chat_tasks.lock().await.take() {
+        let tasks = self.chat_tasks.lock().await.take();
+        if let Some(mut tasks) = tasks {
             tasks.shutdown().await;
         }
 

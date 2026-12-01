@@ -14,7 +14,7 @@ impl crate::Node {
         let header = self
             .publish(
                 self.device_group_topic(),
-                Payload::DeviceGroup(DeviceGroupPayload::SetProfile(profile.clone())),
+                Payload::DeviceGroup(DeviceGroupPayload::SetProfile(profile)),
                 Some(&format!("set_profile({:?})", self.device_id().aliased())),
             )
             .await
@@ -25,11 +25,7 @@ impl crate::Node {
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
         for chat_id in chats {
-            let _pushing = self.profile_push.lock().await;
-            let pushed = self
-                .publish_profile_unless_current(chat_id, profile.clone())
-                .await;
-            if let Err(err) = pushed {
+            if let Err(err) = self.publish_my_profile_to(chat_id).await {
                 warn!(chat_id = ?chat_id.aliased(), ?err, "failed to push my profile to a chat");
             }
         }
@@ -47,30 +43,38 @@ impl crate::Node {
     /// Push my current profile, if I have one, into a chat I just joined or
     /// may publish to again, unless it is the last one I published there.
     pub(crate) async fn publish_my_profile_to(&self, chat_id: ChatId) -> anyhow::Result<()> {
-        // Read under the lock, or a push that waited its turn would put back
-        // a profile I have changed meanwhile.
-        let _pushing = self.profile_push.lock().await;
-        match self.my_profile().await? {
-            Some(profile) => self.publish_profile_unless_current(chat_id, profile).await,
-            None => Ok(()),
+        // One push per chat at a time, held until it is processed, which is
+        // when the projection has it: a second one right behind it then sees
+        // it. My profile is read under the lock, or a push that waited its
+        // turn would put back one I have changed meanwhile.
+        let pushing = self
+            .profile_push
+            .lock()
+            .expect("profile_push lock poisoned")
+            .entry(chat_id)
+            .or_default()
+            .clone();
+        let _pushing = pushing.lock().await;
+        if let Some(profile) = self.my_profile_missing_in(chat_id).await? {
+            self.publish_profile_to(chat_id, profile).await?;
         }
+        Ok(())
     }
 
-    /// The caller holds `profile_push` until this returns, which is when the
-    /// projection has the push: a second one right behind it then sees it.
-    async fn publish_profile_unless_current(
+    /// My profile, unless I have none or it is the last one I published to
+    /// the chat.
+    pub(crate) async fn my_profile_missing_in(
         &self,
         chat_id: ChatId,
-        profile: Profile,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Option<Profile>> {
+        let Some(profile) = self.my_profile().await? else {
+            return Ok(None);
+        };
         let published = self
             .projection
             .is_chat_profile(chat_id, self.device_id(), &profile)
             .await?;
-        if published {
-            return Ok(());
-        }
-        self.publish_profile_to(chat_id, profile).await
+        Ok((!published).then_some(profile))
     }
 
     /// Make up for a profile push that failed or never ran, in every chat my
