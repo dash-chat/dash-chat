@@ -18,6 +18,7 @@ import {
 	photo,
 	voiceNote,
 } from 'dash-chat-mock';
+import type { LanBlocked } from 'dash-chat-stores';
 
 function connectingBackend(): MockBackend {
 	const backend = demoBackend();
@@ -47,6 +48,17 @@ function localHubBackend(): MockBackend {
 		},
 	});
 	return backend;
+}
+
+function lanBlockedBackend(
+	lanBlocked: LanBlocked,
+	localNetworkPermissionGranted = true,
+): () => MockBackend {
+	return () => {
+		const backend = isolatedBackend();
+		backend.setWorld({ lanBlocked, localNetworkPermissionGranted });
+		return backend;
+	};
 }
 
 function phoneToPhoneBackend(): MockBackend {
@@ -171,6 +183,96 @@ scene('connection-mode-phone-to-phone-help', {
 		await page.getByTestId('connection-status').first().click();
 		await page.getByTestId('connection-mode-phone-to-phone').first().click();
 	},
+});
+
+scene('connection-modes-lan-blocked', {
+	backend: lanBlockedBackend({ error: 'host_unreachable' }),
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('connection-status').first().click();
+	},
+});
+
+scene('connection-mode-local-network-off-help', {
+	backend: lanBlockedBackend({ error: 'permission_denied' }, false),
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('connection-status').first().click();
+		await page.getByTestId('connection-mode-phone-to-phone').first().click();
+	},
+});
+
+scene('ios-connection-modes-local-network-off', {
+	backend: lanBlockedBackend({ error: 'host_unreachable' }),
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('connection-status').first().click();
+	},
+	device: 'iphone',
+});
+
+scene('ios-connection-mode-local-network-off-help', {
+	backend: lanBlockedBackend({ error: 'host_unreachable' }),
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('connection-status').first().click();
+		await page.getByTestId('connection-mode-phone-to-phone').first().click();
+	},
+	device: 'iphone',
+});
+
+scene('ios-connection-modes-vpn-kill-switch', {
+	backend: lanBlockedBackend({
+		error: 'network_unreachable',
+		tunnel_active: true,
+	}),
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('connection-status').first().click();
+	},
+	device: 'iphone',
+});
+
+scene('ios-connection-mode-vpn-kill-switch-help', {
+	backend: lanBlockedBackend({
+		error: 'network_unreachable',
+		tunnel_active: true,
+	}),
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('connection-status').first().click();
+		await page.getByTestId('connection-mode-phone-to-phone').first().click();
+	},
+	device: 'iphone',
+});
+
+scene('desktop-connection-mode-local-network-off-help', {
+	backend: lanBlockedBackend({ error: 'host_unreachable' }),
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('connection-status').first().click();
+		await page.getByTestId('connection-mode-phone-to-phone').first().click();
+	},
+	device: 'desktop',
+});
+
+scene('linux-desktop-connection-mode-firewall-help', {
+	backend: lanBlockedBackend({ error: 'permission_denied' }),
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('connection-status').first().click();
+		await page.getByTestId('connection-mode-phone-to-phone').first().click();
+	},
+	device: 'linux-desktop',
+});
+
+scene('linux-desktop-connection-modes-firewall', {
+	backend: lanBlockedBackend({ error: 'permission_denied' }),
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('connection-status').first().click();
+	},
+	device: 'linux-desktop',
 });
 
 scene('desktop-updater-available', {

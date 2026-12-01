@@ -7,6 +7,7 @@ use tauri::{
     AppHandle, Manager, Runtime, WebviewWindowBuilder,
 };
 
+use lan_multicast_probe::LanBlocked;
 use tokio::sync::watch;
 use tokio_stream::wrappers::WatchStream;
 
@@ -28,7 +29,7 @@ const TRAY_WARNING_ICON_BYTES: &[u8] = include_bytes!("../icons/tray-icon-colore
 /// Build the tray icon (hidden by default). Call once during app setup.
 pub fn setup_tray<R: Runtime>(
     app_handle: &AppHandle<R>,
-    lan_blocked: watch::Receiver<bool>,
+    lan_blocked: watch::Receiver<Option<LanBlocked>>,
 ) -> anyhow::Result<()> {
     let tray = TrayIconBuilder::with_id(TRAY_ID)
         .icon(Image::from_bytes(TRAY_ICON_BYTES)?)
@@ -59,9 +60,9 @@ pub fn setup_tray<R: Runtime>(
 
 async fn warn_while_lan_blocked<R: Runtime>(
     app_handle: AppHandle<R>,
-    lan_blocked: watch::Receiver<bool>,
+    lan_blocked: watch::Receiver<Option<LanBlocked>>,
 ) {
-    let mut lan_blocked = WatchStream::new(lan_blocked);
+    let mut lan_blocked = WatchStream::new(lan_blocked).map(|blocked| blocked.is_some());
     while let Some(blocked) = lan_blocked.next().await {
         let app = app_handle.clone();
         // The tray is main-thread-only on Linux and Windows.
