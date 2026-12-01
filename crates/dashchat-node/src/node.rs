@@ -1,5 +1,6 @@
 mod app_processing;
 mod device_group;
+mod direct_chat;
 mod message_acks;
 mod profile;
 pub(crate) mod publish;
@@ -25,6 +26,7 @@ use aliased::Aliasing;
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
 use dashchat_utils::blob_sync::{BLOB_ENCRYPTION_OVERHEAD, MAX_BLOB_BYTES};
+use direct_chat::{ChatTask, DirectChats};
 use p2panda::network::MdnsDiscoveryMode;
 use p2panda::operation::{Header, LogId, Operation};
 use p2panda::{AccessLevel, Hash, NetworkId, Node as P2PandaNode, NodeId, RelayUrl, VerifyingKey};
@@ -40,7 +42,7 @@ use tokio::sync::{Mutex, mpsc};
 
 use mailbox_client::MailboxesConfig;
 use mailboxes_manager::Mailboxes;
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinHandle;
 
 use crate::NodeBlobSource;
 use crate::OnlinePeers;
@@ -294,11 +296,7 @@ pub struct Node {
     message_ack_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
 
     // Items largely to do with creation of direct chat space
-    /// `None` once the node is shut down, when no task may start any more.
-    chat_tasks: Arc<Mutex<Option<JoinSet<()>>>>,
-    /// What each running direct chat task does, and for which chat.
-    running_chat_tasks: Arc<std::sync::Mutex<HashSet<(ChatTask, ChatId)>>>,
-    space_members_changed: Arc<tokio::sync::Notify>,
+    direct_chats: DirectChats,
     direct_chat_admission: Arc<Mutex<()>>,
     profile_push: Arc<std::sync::Mutex<HashMap<ChatId, Arc<Mutex<()>>>>>,
 
@@ -317,27 +315,6 @@ fn ensure_blob_size(size: u64, _name: &str) -> anyhow::Result<()> {
         anyhow::bail!("a media item is {size} bytes, exceeds {MAX_BLOB_BYTES} byte limit");
     }
     Ok(())
-}
-
-/// Marks a direct chat task as running until it ends, however it ends.
-struct RunningChatTask {
-    running: Arc<std::sync::Mutex<HashSet<(ChatTask, ChatId)>>>,
-    key: (ChatTask, ChatId),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum ChatTask {
-    Admission,
-    ProfilePush,
-}
-
-impl Drop for RunningChatTask {
-    fn drop(&mut self) {
-        self.running
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.key);
-    }
 }
 
 impl Node {
@@ -554,9 +531,7 @@ impl Node {
             network_change_handle: Default::default(),
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
-            chat_tasks: Arc::new(Mutex::new(Some(JoinSet::new()))),
-            running_chat_tasks: Default::default(),
-            space_members_changed: Default::default(),
+            direct_chats: DirectChats::new(),
             direct_chat_admission: Default::default(),
             profile_push: Default::default(),
             device_group_topic,
@@ -962,54 +937,21 @@ impl Node {
     /// bundle of someone whose code we scanned only arrives with their answer.
     pub(crate) async fn spawn_direct_chat_admission(&self, peer: DeviceId, chat_id: DirectChatId) {
         let node = self.clone();
-        self.spawn_chat_task((ChatTask::Admission, chat_id), async move {
-            if let Err(err) = node.admit_to_direct_chat(peer, chat_id).await {
-                tracing::warn!(?err, peer = ?peer.aliased(), "failed to admit to direct chat");
-            }
-        })
-        .await;
-    }
-
-    /// Run `task` in the background unless one doing the same for the chat
-    /// is still running: every resync asks again, and a task can wait for good.
-    async fn spawn_chat_task(
-        &self,
-        key: (ChatTask, ChatId),
-        task: impl Future<Output = ()> + Send + 'static,
-    ) {
-        let mut tasks = self.chat_tasks.lock().await;
-        let Some(tasks) = tasks.as_mut() else {
-            return;
-        };
-        while let Some(ended) = tasks.try_join_next() {
-            if let Err(err) = ended {
-                tracing::warn!(?err, "a chat task did not run to its end");
-            }
-        }
-        let running = self.running_chat_tasks.clone();
-        let newly_running = running
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key);
-        if !newly_running {
-            return;
-        }
-        let running = RunningChatTask { running, key };
-        tasks.spawn(async move {
-            let _running = running;
-            task.await;
-        });
+        let task = (ChatTask::Admission, chat_id);
+        self.direct_chats
+            .spawn_task(task, async move {
+                if let Err(err) = node.admit_to_direct_chat(peer, chat_id).await {
+                    tracing::warn!(?err, peer = ?peer.aliased(), "failed to admit to direct chat");
+                }
+            })
+            .await;
     }
 
     /// Whether an admission or a profile push is still running or waiting.
     /// Only says so right after a start that did not defer its stored topics.
     #[cfg(feature = "testing")]
     pub fn has_running_chat_tasks(&self) -> bool {
-        !self
-            .running_chat_tasks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
+        self.direct_chats.has_running_tasks()
     }
 
     /// Wait until we are a member of the space `chat_id`.
@@ -1017,7 +959,7 @@ impl Node {
     async fn admitted_to_space(&self, chat_id: ChatId) -> anyhow::Result<bool> {
         let mut waited = false;
         loop {
-            let changed = self.space_members_changed.notified();
+            let changed = self.direct_chats.space_members_changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
             let members = self.space_members(chat_id.into()).await?;
@@ -1042,7 +984,8 @@ impl Node {
             return;
         }
         let node = self.clone();
-        self.spawn_chat_task((ChatTask::ProfilePush, chat_id), async move {
+        let task = (ChatTask::ProfilePush, chat_id);
+        self.direct_chats.spawn_task(task, async move {
             let pushed = async {
                 if node.my_profile_missing_in(chat_id).await?.is_none() {
                     return Ok(());
@@ -2013,10 +1956,7 @@ impl Node {
             let _ = handle.await;
         }
 
-        let tasks = self.chat_tasks.lock().await.take();
-        if let Some(mut tasks) = tasks {
-            tasks.shutdown().await;
-        }
+        self.direct_chats.shutdown().await;
 
         // While the network is still up, so peers see us leave instead of timing us out.
         self.online_peers.leave_all().await;
