@@ -73,8 +73,10 @@ export interface World {
 	operationsReachMailboxes: boolean;
 	/** What other people's devices have acknowledged receiving, per author. */
 	messageAcks: MessageAcks;
-	/** The error multicast to the LAN is refused with, if it is. */
+	/** How multicast to the LAN is refused, if it is. */
 	lanBlocked: LanBlocked | null;
+	/** Whether Android's Local Network permission is granted. */
+	localNetworkPermissionGranted: boolean;
 	/** Whether photos, files and voice notes fail to load. */
 	mediaMissing: boolean;
 	/** Whether this is a build with nowhere to send error reports to. */
@@ -141,6 +143,7 @@ export class MockBackend {
 		operationsReachMailboxes: true,
 		messageAcks: {},
 		lanBlocked: null,
+		localNetworkPermissionGranted: true,
 		mediaMissing: false,
 		reportingUnavailable: false,
 	};
@@ -489,6 +492,12 @@ export class MockBackend {
 		switch (command) {
 			case 'plugin:app|version':
 				return 'preview';
+			case 'plugin:network-interfaces|check_permissions':
+				return {
+					localNetwork: this.world.localNetworkPermissionGranted
+						? 'granted'
+						: 'denied',
+				};
 			case 'plugin:resources|close':
 				this.streams.delete(args.rid as number);
 				return undefined;

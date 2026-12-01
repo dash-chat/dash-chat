@@ -7,23 +7,32 @@ import type { LanBlocked } from 'dash-chat-stores';
 export type LanBlockedCause =
 	| 'ios_local_network_off'
 	| 'macos_local_network_off'
-	| 'android_local_network_blocked'
+	| 'android_local_network_off'
 	| 'vpn_kill_switch'
-	| 'firewall';
+	| 'firewall'
+	| 'unknown';
 
-/** What most likely keeps this device off the local network, judged from the
- * error its multicast is refused with. Android's errors aren't mapped to their
- * causes yet, so every refusal there gets the same advice. */
-export function lanBlockedCause(blocked: LanBlocked): LanBlockedCause {
-	if (isAndroid) return 'android_local_network_blocked';
-	switch (blocked) {
+/** What keeps this device off the local network, named only as far as the
+ * error and the device's state tell. Android refuses with the same error for
+ * its Local Network permission and its VPN lockdown, so there only the
+ * permission names a cause. */
+export function lanBlockedCause(
+	blocked: LanBlocked,
+	localNetworkPermissionGranted: boolean,
+): LanBlockedCause {
+	if (isAndroid) {
+		return localNetworkPermissionGranted
+			? 'unknown'
+			: 'android_local_network_off';
+	}
+	switch (blocked.error) {
 		case 'host_unreachable':
 			// iOS user agents also say "like Mac OS X", so iOS goes first.
 			if (isIos) return 'ios_local_network_off';
 			if (isMac) return 'macos_local_network_off';
 			return 'firewall';
 		case 'network_unreachable':
-			return 'vpn_kill_switch';
+			return blocked.tunnel_active ? 'vpn_kill_switch' : 'unknown';
 		case 'permission_denied':
 			return 'firewall';
 	}
@@ -35,22 +44,23 @@ export const lanBlockedCauseDescriptions: Record<
 > = {
 	ios_local_network_off: m.connectionModeLanBlockedLocalNetworkOff,
 	macos_local_network_off: m.connectionModeLanBlockedLocalNetworkOff,
-	android_local_network_blocked: m.connectionModeLanBlocked,
+	android_local_network_off: m.connectionModeLanBlockedLocalNetworkOff,
 	vpn_kill_switch: m.connectionModeLanBlockedVpnKillSwitch,
 	firewall: m.connectionModeLanBlockedFirewall,
+	unknown: m.connectionModeLanBlocked,
 };
 
-export const lanBlockedCauseHelp: Record<LanBlockedCause, () => string[]> = {
+/** Advice for the causes that have any; the rest keep the mode's own help. */
+export const lanBlockedCauseHelp: Partial<
+	Record<LanBlockedCause, () => string[]>
+> = {
 	ios_local_network_off: () => [m.connectionModeLanBlockedIosHelp()],
 	macos_local_network_off: () => [
 		m.localHubLanBlockedMacosStep1(),
 		m.localHubLanBlockedMacosStep2(),
 		m.localHubLanBlockedMacosRecurs(),
 	],
-	android_local_network_blocked: () => [
-		m.connectionModeLanBlockedAndroidHelp(),
-		m.connectionModeLanBlockedAndroidVpnHelp(),
-	],
+	android_local_network_off: () => [m.connectionModeLanBlockedAndroidHelp()],
 	vpn_kill_switch: () => [m.connectionModeLanBlockedVpnKillSwitchHelp()],
 	firewall: () => [m.connectionModeLanBlockedFirewallHelp()],
 };
@@ -59,6 +69,6 @@ export const openLanBlockedCauseSettings: Partial<
 	Record<LanBlockedCause, () => Promise<void>>
 > = {
 	ios_local_network_off: openAppSettings,
-	android_local_network_blocked: openAppSettings,
+	android_local_network_off: openAppSettings,
 	macos_local_network_off: openMacosLocalNetworkSettings,
 };

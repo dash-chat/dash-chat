@@ -5511,6 +5511,7 @@ dependencies = [
  "local-hub-discovery",
  "log",
  "serde",
+ "serde_json",
  "socket2 0.6.5",
  "tokio",
  "tokio-util",

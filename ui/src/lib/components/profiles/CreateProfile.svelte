@@ -26,14 +26,9 @@
 	import FixedActionButton from '$lib/components/FixedActionButton.svelte';
 	import { wrapPathInSvg } from '$lib/utils/icon';
 	import { ensureNotificationPermission } from '$lib/utils/notifications';
+	import { localNetworkPermission } from '$lib/utils/local-network-permission';
 	import { mdiCamera, mdiAccount } from '@mdi/js';
 	import Avatar from './Avatar.svelte';
-
-	type PermissionState =
-		| 'granted'
-		| 'denied'
-		| 'prompt'
-		| 'promptWithRationale';
 
 	let { onBack }: { onBack?: () => void } = $props();
 
@@ -62,10 +57,7 @@
 	async function requestLocalNetworkPermission() {
 		if (!isAndroid) return;
 		try {
-			const { localNetwork } = await invokeAfterSetup<{
-				localNetwork: PermissionState;
-			}>('plugin:network-interfaces|check_permissions');
-			if (localNetwork !== 'granted') {
+			if ((await localNetworkPermission()) !== 'granted') {
 				await invokeAfterSetup('plugin:network-interfaces|request_permissions');
 			}
 		} catch (e) {

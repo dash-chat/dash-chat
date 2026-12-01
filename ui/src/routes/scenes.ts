@@ -50,10 +50,13 @@ function localHubBackend(): MockBackend {
 	return backend;
 }
 
-function lanBlockedBackend(lanBlocked: LanBlocked): () => MockBackend {
+function lanBlockedBackend(
+	lanBlocked: LanBlocked,
+	localNetworkPermissionGranted = true,
+): () => MockBackend {
 	return () => {
 		const backend = isolatedBackend();
-		backend.setWorld({ lanBlocked });
+		backend.setWorld({ lanBlocked, localNetworkPermissionGranted });
 		return backend;
 	};
 }
@@ -183,15 +186,15 @@ scene('connection-mode-phone-to-phone-help', {
 });
 
 scene('connection-modes-lan-blocked', {
-	backend: lanBlockedBackend('host_unreachable'),
+	backend: lanBlockedBackend({ error: 'host_unreachable' }),
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('connection-status').first().click();
 	},
 });
 
-scene('connection-mode-lan-blocked-help', {
-	backend: lanBlockedBackend('host_unreachable'),
+scene('connection-mode-local-network-off-help', {
+	backend: lanBlockedBackend({ error: 'permission_denied' }, false),
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('connection-status').first().click();
@@ -200,7 +203,7 @@ scene('connection-mode-lan-blocked-help', {
 });
 
 scene('ios-connection-modes-local-network-off', {
-	backend: lanBlockedBackend('host_unreachable'),
+	backend: lanBlockedBackend({ error: 'host_unreachable' }),
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('connection-status').first().click();
@@ -209,7 +212,7 @@ scene('ios-connection-modes-local-network-off', {
 });
 
 scene('ios-connection-mode-local-network-off-help', {
-	backend: lanBlockedBackend('host_unreachable'),
+	backend: lanBlockedBackend({ error: 'host_unreachable' }),
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('connection-status').first().click();
@@ -219,7 +222,10 @@ scene('ios-connection-mode-local-network-off-help', {
 });
 
 scene('ios-connection-modes-vpn-kill-switch', {
-	backend: lanBlockedBackend('network_unreachable'),
+	backend: lanBlockedBackend({
+		error: 'network_unreachable',
+		tunnel_active: true,
+	}),
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('connection-status').first().click();
@@ -228,7 +234,10 @@ scene('ios-connection-modes-vpn-kill-switch', {
 });
 
 scene('ios-connection-mode-vpn-kill-switch-help', {
-	backend: lanBlockedBackend('network_unreachable'),
+	backend: lanBlockedBackend({
+		error: 'network_unreachable',
+		tunnel_active: true,
+	}),
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('connection-status').first().click();
@@ -238,7 +247,7 @@ scene('ios-connection-mode-vpn-kill-switch-help', {
 });
 
 scene('desktop-connection-mode-local-network-off-help', {
-	backend: lanBlockedBackend('host_unreachable'),
+	backend: lanBlockedBackend({ error: 'host_unreachable' }),
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('connection-status').first().click();
@@ -248,7 +257,7 @@ scene('desktop-connection-mode-local-network-off-help', {
 });
 
 scene('linux-desktop-connection-mode-firewall-help', {
-	backend: lanBlockedBackend('permission_denied'),
+	backend: lanBlockedBackend({ error: 'permission_denied' }),
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('connection-status').first().click();
@@ -258,7 +267,7 @@ scene('linux-desktop-connection-mode-firewall-help', {
 });
 
 scene('linux-desktop-connection-modes-firewall', {
-	backend: lanBlockedBackend('permission_denied'),
+	backend: lanBlockedBackend({ error: 'permission_denied' }),
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('connection-status').first().click();

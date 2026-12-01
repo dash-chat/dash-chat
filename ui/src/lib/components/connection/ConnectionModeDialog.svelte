@@ -83,11 +83,12 @@
 		return lanBlockedCause === null ? 'searching' : 'failed';
 	}
 
-	function lanModeOpenSettings(
-		status: ConnectionModeStatus,
-	): (() => Promise<void>) | undefined {
-		if (lanBlockedCause === null || status !== 'failed') return undefined;
-		return openLanBlockedCauseSettings[lanBlockedCause];
+	function failedCause(status: ConnectionModeStatus): LanBlockedCause | null {
+		return status === 'failed' ? lanBlockedCause : null;
+	}
+
+	function lanBlockedHelp(cause: LanBlockedCause | null): string[] | undefined {
+		return cause === null ? undefined : lanBlockedCauseHelp[cause]?.();
 	}
 
 	const localHubStatus = $derived(
@@ -96,6 +97,8 @@
 	const phoneToPhoneStatus = $derived(
 		lanModeStatus(modes.onlinePeersCount > 0),
 	);
+	const localHubFailedCause = $derived(failedCause(localHubStatus));
+	const phoneToPhoneFailedCause = $derived(failedCause(phoneToPhoneStatus));
 
 	const modesWithHelp: Record<ModeWithHelp, ModeWithHelpView> = $derived({
 		'local-hub': {
@@ -108,18 +111,21 @@
 			helpIcon: localHubCenteredSvg,
 			title: m.connectionModeLocalHubTitle(),
 			description:
-				localHubStatus === 'connected'
-					? m.connectionModeLocalHubConnected({
-							count: modes.reachableLocalHubsCount,
-						})
-					: lanBlockedCause !== null && localHubStatus === 'failed'
-						? lanBlockedCauseDescriptions[lanBlockedCause]()
+				localHubFailedCause !== null
+					? lanBlockedCauseDescriptions[localHubFailedCause]()
+					: localHubStatus === 'connected'
+						? m.connectionModeLocalHubConnected({
+								count: modes.reachableLocalHubsCount,
+							})
 						: m.connectionModeLocalHubNotFound(),
-			help:
-				lanBlockedCause !== null && localHubStatus === 'failed'
-					? lanBlockedCauseHelp[lanBlockedCause]()
-					: [m.connectionModeLocalHubHelp(), m.connectionModeLocalHubWifiOff()],
-			openSettings: lanModeOpenSettings(localHubStatus),
+			help: lanBlockedHelp(localHubFailedCause) ?? [
+				m.connectionModeLocalHubHelp(),
+				m.connectionModeLocalHubWifiOff(),
+			],
+			openSettings:
+				localHubFailedCause !== null
+					? openLanBlockedCauseSettings[localHubFailedCause]
+					: undefined,
 		},
 		'phone-to-phone': {
 			status: phoneToPhoneStatus,
@@ -131,21 +137,21 @@
 			helpIcon: phoneToPhoneCenteredSvg,
 			title: m.connectionModePhoneToPhoneTitle(),
 			description:
-				phoneToPhoneStatus === 'connected'
-					? m.connectionModePhoneToPhoneFound({
-							count: modes.onlinePeersCount,
-						})
-					: lanBlockedCause !== null && phoneToPhoneStatus === 'failed'
-						? lanBlockedCauseDescriptions[lanBlockedCause]()
+				phoneToPhoneFailedCause !== null
+					? lanBlockedCauseDescriptions[phoneToPhoneFailedCause]()
+					: phoneToPhoneStatus === 'connected'
+						? m.connectionModePhoneToPhoneFound({
+								count: modes.onlinePeersCount,
+							})
 						: m.connectionModePhoneToPhoneNotFound(),
-			help:
-				lanBlockedCause !== null && phoneToPhoneStatus === 'failed'
-					? lanBlockedCauseHelp[lanBlockedCause]()
-					: [
-							m.connectionModePhoneToPhoneHelp(),
-							m.connectionModePhoneToPhoneWifiOff(),
-						],
-			openSettings: lanModeOpenSettings(phoneToPhoneStatus),
+			help: lanBlockedHelp(phoneToPhoneFailedCause) ?? [
+				m.connectionModePhoneToPhoneHelp(),
+				m.connectionModePhoneToPhoneWifiOff(),
+			],
+			openSettings:
+				phoneToPhoneFailedCause !== null
+					? openLanBlockedCauseSettings[phoneToPhoneFailedCause]
+					: undefined,
 		},
 	});
 

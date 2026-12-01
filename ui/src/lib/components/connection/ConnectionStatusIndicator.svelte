@@ -18,9 +18,14 @@
 		type ConnectionStatus,
 	} from './connection-status';
 	import type { ConnectionStatusTag } from './connection-status-tags';
-	import { lanBlockedCause } from './lan-blocked-cause';
+	import {
+		lanBlockedCause,
+		lanBlockedCauseDescriptions,
+	} from './lan-blocked-cause';
 	import { m } from '$lib/paraglide/messages.js';
 	import { onActivate } from '$lib/utils/keyboard';
+	import { isAndroid } from '$lib/utils/environment';
+	import { localNetworkPermission } from '$lib/utils/local-network-permission';
 	import ConnectionModeDialog from './ConnectionModeDialog.svelte';
 	import ConnectionStatusIcon from './ConnectionStatusIcon.svelte';
 
@@ -31,10 +36,23 @@
 	const settingsStore: SettingsStore = getContext('settings-store');
 	const lanBlocked = useReactiveValue(settingsStore.lanBlocked);
 
+	let localNetworkPermissionGranted = $state(true);
+
+	// Read when the block starts, not after: a permission granted mid-session
+	// only takes effect once Dash Chat restarts, so its advice must stay.
+	$effect(() => {
+		if (!isAndroid || $lanBlocked === undefined || $lanBlocked === null) return;
+		localNetworkPermission()
+			.then(permission => {
+				localNetworkPermissionGranted = permission === 'granted';
+			})
+			.catch(e => console.error('Failed to read local network permission:', e));
+	});
+
 	const currentLanBlockedCause = $derived(
 		$lanBlocked === undefined || $lanBlocked === null
 			? null
-			: lanBlockedCause($lanBlocked),
+			: lanBlockedCause($lanBlocked, localNetworkPermissionGranted),
 	);
 
 	const inputs = useReactivePromises(() => [
@@ -51,6 +69,19 @@
 	};
 
 	let dialogOpened = $state(false);
+
+	/** While the internet carries messages, a blocked LAN costs nothing the
+	 * user would notice, so only the dialog tells. */
+	function badgedLanBlockedCause(modes: ConnectionModes) {
+		return modes.internet === 'connected' ? null : currentLanBlockedCause;
+	}
+
+	function ariaLabel(status: ConnectionStatus, modes: ConnectionModes) {
+		const label = ariaLabels[status.status]();
+		const cause = badgedLanBlockedCause(modes);
+		if (cause === null) return label;
+		return `${label}. ${lanBlockedCauseDescriptions[cause]()}`;
+	}
 </script>
 
 {#snippet chip(status: ConnectionStatus, modes: ConnectionModes)}
@@ -60,14 +91,14 @@
 		class="flex cursor-pointer"
 		role="button"
 		tabindex={0}
-		aria-label={ariaLabels[status.status]()}
+		aria-label={ariaLabel(status, modes)}
 		onclick={() => (dialogOpened = true)}
 		onkeydown={onActivate(() => (dialogOpened = true))}
 	>
 		<span class="flex w-[35px] justify-center" aria-hidden="true">
 			<ConnectionStatusIcon
 				{status}
-				withErrorBadge={currentLanBlockedCause !== null}
+				withErrorBadge={badgedLanBlockedCause(modes) !== null}
 			/>
 		</span>
 	</span>

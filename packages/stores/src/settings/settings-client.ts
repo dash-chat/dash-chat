@@ -23,9 +23,9 @@ export interface Settings {
 export type { ColorScheme, ColorSchemePreference };
 
 export type LanBlocked =
-	| 'host_unreachable'
-	| 'network_unreachable'
-	| 'permission_denied';
+	| { error: 'host_unreachable' }
+	| { error: 'network_unreachable'; tunnel_active: boolean }
+	| { error: 'permission_denied' };
 
 export interface ISettingsClient {
 	colorSchemePreference(): ReactivePromise<ColorSchemePreference>;
