@@ -296,7 +296,6 @@ pub struct Node {
     message_ack_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
 
     // Items largely to do with creation of direct chat space
-    space_members_changed: Arc<tokio::sync::Notify>,
     direct_chat_admission: Arc<Mutex<()>>,
 
     device_group_topic: DeviceGroupId,
@@ -530,7 +529,6 @@ impl Node {
             network_change_handle: Default::default(),
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
-            space_members_changed: Default::default(),
             direct_chat_admission: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
@@ -978,30 +976,13 @@ impl Node {
         });
     }
 
-    /// Wait until the creator of the space `chat_id` has added us to it.
-    async fn admitted_to_space(&self, chat_id: ChatId) -> anyhow::Result<()> {
-        loop {
-            let changed = self.space_members_changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            let members = self.space_members(chat_id.into()).await?;
-            if members
-                .iter()
-                .any(|(member, _)| *member == self.device_id())
-            {
-                return Ok(());
-            }
-            changed.await;
-        }
-    }
-
     /// Push our profile to a space once we are a member of it: until its
     /// creator has admitted us we cannot publish in it.
     async fn spawn_profile_push_once_admitted(&self, chat_id: ChatId) {
         let node = self.clone();
         tokio::spawn(async move {
             let pushed = async {
-                node.admitted_to_space(chat_id).await?;
+                node.streams.space(chat_id.into()).await?.joined().await?;
                 node.publish_my_profile_to(chat_id).await
             };
             if let Err(err) = pushed.await {
