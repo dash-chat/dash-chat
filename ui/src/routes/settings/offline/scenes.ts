@@ -5,7 +5,9 @@ import type { MockBackend } from 'dash-chat-mock';
 function backendWithBlockedHub(): MockBackend {
 	const backend = demoBackend();
 	backend.setSettings({ local_mailbox_enabled: true });
-	backend.setWorld({ localHubBlocked: true });
+	backend.setWorld({
+		lanBlocked: { error: 'host_unreachable' },
+	});
 	return backend;
 }
 

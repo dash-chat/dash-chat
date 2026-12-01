@@ -12,6 +12,7 @@ import {
 	type GroupMember,
 	type GroupsArgs,
 	type Hash,
+	type LanBlocked,
 	type MailboxConnectionHealth,
 	type MediaBundle,
 	type MessageAcks,
@@ -72,8 +73,10 @@ export interface World {
 	operationsReachMailboxes: boolean;
 	/** What other people's devices have acknowledged receiving, per author. */
 	messageAcks: MessageAcks;
-	/** Whether the local hub is kept off the LAN. */
-	localHubBlocked: boolean;
+	/** How multicast to the LAN is refused, if it is. */
+	lanBlocked: LanBlocked | null;
+	/** Whether Android's Local Network permission is granted. */
+	localNetworkPermissionGranted: boolean;
 	/** Whether photos, files and voice notes fail to load. */
 	mediaMissing: boolean;
 	/** Whether this is a build with nowhere to send error reports to. */
@@ -139,7 +142,8 @@ export class MockBackend {
 		onlinePeers: [],
 		operationsReachMailboxes: true,
 		messageAcks: {},
-		localHubBlocked: false,
+		lanBlocked: null,
+		localNetworkPermissionGranted: true,
 		mediaMissing: false,
 		reportingUnavailable: false,
 	};
@@ -488,6 +492,12 @@ export class MockBackend {
 		switch (command) {
 			case 'plugin:app|version':
 				return 'preview';
+			case 'plugin:network-interfaces|check_permissions':
+				return {
+					localNetwork: this.world.localNetworkPermissionGranted
+						? 'granted'
+						: 'denied',
+				};
 			case 'plugin:resources|close':
 				this.streams.delete(args.rid as number);
 				return undefined;
@@ -807,7 +817,7 @@ export class MockBackend {
 			case 'subscribe_to_online_peers':
 				return this.world.onlinePeers.map(agent => this.deviceOf(agent));
 			case 'subscribe_to_lan_multicast_blocked':
-				return this.world.localHubBlocked;
+				return this.world.lanBlocked;
 			default:
 				return null;
 		}
