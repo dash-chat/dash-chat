@@ -77,7 +77,6 @@ impl crate::Node {
     /// profile should reach. Once per start: a resync can come with every
     /// push notification.
     pub(crate) async fn push_my_profile_where_missing(&self) {
-        // A read-only node (the push extension) leaves publishing to the app.
         if self.config.read_only {
             return;
         }

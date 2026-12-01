@@ -519,7 +519,7 @@ async fn test_restart_pushes_no_second_profile() {
     // messages below.
     for node in [&alice, &bobbi] {
         poll.wait_for(|| async {
-            (!node.has_running_direct_chat_tasks())
+            (!node.has_running_chat_tasks())
                 .then_some(())
                 .ok_or("still pushing or admitting")
         })

@@ -521,6 +521,18 @@ impl LocalStore {
         Ok(())
     }
 
+    pub async fn remove_requested_inbox_topic(
+        &self,
+        topic: Topic<crate::topic::kind::Inbox>,
+    ) -> anyhow::Result<()> {
+        sqlx::query("DELETE FROM active_inboxes WHERE topic_id = ? AND role = ?")
+            .bind(topic.to_vec())
+            .bind(InboxRole::Requested)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
     pub async fn prune_expired_requested_inbox_topics(&self) -> anyhow::Result<()> {
         self.prune_expired_inbox_topics(InboxRole::Requested).await
     }

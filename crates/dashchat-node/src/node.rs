@@ -295,9 +295,9 @@ pub struct Node {
 
     // Items largely to do with creation of direct chat space
     /// `None` once the node is shut down, when no task may start any more.
-    direct_chat_tasks: Arc<Mutex<Option<JoinSet<()>>>>,
+    chat_tasks: Arc<Mutex<Option<JoinSet<()>>>>,
     /// What each running direct chat task does, and for which chat.
-    running_direct_chat_tasks: Arc<std::sync::Mutex<HashSet<(DirectChatTask, ChatId)>>>,
+    running_chat_tasks: Arc<std::sync::Mutex<HashSet<(ChatTask, ChatId)>>>,
     space_members_changed: Arc<tokio::sync::Notify>,
     direct_chat_admission: Arc<Mutex<()>>,
     profile_push: Arc<Mutex<()>>,
@@ -320,22 +320,23 @@ fn ensure_blob_size(size: u64, _name: &str) -> anyhow::Result<()> {
 }
 
 /// Marks a direct chat task as running until it ends, however it ends.
-struct RunningDirectChatTask {
-    running: Arc<std::sync::Mutex<HashSet<(DirectChatTask, ChatId)>>>,
-    key: (DirectChatTask, ChatId),
+struct RunningChatTask {
+    running: Arc<std::sync::Mutex<HashSet<(ChatTask, ChatId)>>>,
+    key: (ChatTask, ChatId),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum DirectChatTask {
+enum ChatTask {
     Admission,
     ProfilePush,
 }
 
-impl Drop for RunningDirectChatTask {
+impl Drop for RunningChatTask {
     fn drop(&mut self) {
+        // Not `expect`: this also runs while a panicking task unwinds.
         self.running
             .lock()
-            .expect("running_direct_chat_tasks lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.key);
     }
 }
@@ -554,8 +555,8 @@ impl Node {
             network_change_handle: Default::default(),
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
-            direct_chat_tasks: Arc::new(Mutex::new(Some(JoinSet::new()))),
-            running_direct_chat_tasks: Default::default(),
+            chat_tasks: Arc::new(Mutex::new(Some(JoinSet::new()))),
+            running_chat_tasks: Default::default(),
             space_members_changed: Default::default(),
             direct_chat_admission: Default::default(),
             profile_push: Default::default(),
@@ -962,7 +963,7 @@ impl Node {
     /// bundle of someone whose code we scanned only arrives with their answer.
     pub(crate) async fn spawn_direct_chat_admission(&self, peer: DeviceId, chat_id: DirectChatId) {
         let node = self.clone();
-        self.spawn_direct_chat_task((DirectChatTask::Admission, chat_id), async move {
+        self.spawn_chat_task((ChatTask::Admission, chat_id), async move {
             if let Err(err) = node.admit_to_direct_chat(peer, chat_id).await {
                 tracing::warn!(?err, peer = ?peer.aliased(), "failed to admit to direct chat");
             }
@@ -972,27 +973,27 @@ impl Node {
 
     /// Run `task` in the background unless one doing the same for the chat
     /// is still running: every resync asks again, and a task can wait for good.
-    async fn spawn_direct_chat_task(
+    async fn spawn_chat_task(
         &self,
-        key: (DirectChatTask, ChatId),
+        key: (ChatTask, ChatId),
         task: impl Future<Output = ()> + Send + 'static,
     ) {
-        let mut tasks = self.direct_chat_tasks.lock().await;
+        let mut tasks = self.chat_tasks.lock().await;
         let Some(tasks) = tasks.as_mut() else {
             return;
         };
-        let running = self.running_direct_chat_tasks.clone();
+        let running = self.running_chat_tasks.clone();
         let newly_running = running
             .lock()
-            .expect("running_direct_chat_tasks lock poisoned")
+            .expect("running_chat_tasks lock poisoned")
             .insert(key);
         if !newly_running {
             return;
         }
-        let running = RunningDirectChatTask { running, key };
+        let running = RunningChatTask { running, key };
         while let Some(ended) = tasks.try_join_next() {
             if let Err(err) = ended {
-                tracing::warn!(?err, "a direct chat task did not run to its end");
+                tracing::warn!(?err, "a chat task did not run to its end");
             }
         }
         tasks.spawn(async move {
@@ -1002,12 +1003,13 @@ impl Node {
     }
 
     /// Whether an admission or a profile push is still running or waiting.
+    /// Only says so right after a start that did not defer its stored topics.
     #[cfg(feature = "testing")]
-    pub fn has_running_direct_chat_tasks(&self) -> bool {
+    pub fn has_running_chat_tasks(&self) -> bool {
         !self
-            .running_direct_chat_tasks
+            .running_chat_tasks
             .lock()
-            .expect("running_direct_chat_tasks lock poisoned")
+            .expect("running_chat_tasks lock poisoned")
             .is_empty()
     }
 
@@ -1026,7 +1028,9 @@ impl Node {
             {
                 return Ok(waited);
             }
-            changed.await;
+            // Looked at again from time to time: a space that is still being
+            // loaded reads as one we are not in, and announces no change.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(60), changed).await;
             waited = true;
         }
     }
@@ -1034,8 +1038,12 @@ impl Node {
     /// Push our profile to a space once we are a member of it: until its
     /// creator has admitted us we cannot publish in it.
     pub(crate) async fn spawn_profile_push_once_admitted(&self, chat_id: ChatId) {
+        // A read-only node (the push extension) leaves publishing to the app.
+        if self.config.read_only {
+            return;
+        }
         let node = self.clone();
-        self.spawn_direct_chat_task((DirectChatTask::ProfilePush, chat_id), async move {
+        self.spawn_chat_task((ChatTask::ProfilePush, chat_id), async move {
             let pushed = async {
                 if node.admitted_to_space(chat_id).await? {
                     // An ack due before we could publish here was given up on.
@@ -1044,10 +1052,7 @@ impl Node {
                 node.publish_my_profile_to(chat_id).await
             };
             if let Err(err) = pushed.await {
-                tracing::warn!(
-                    ?err,
-                    "failed to push my profile to a chat I was admitted to"
-                );
+                tracing::warn!(chat_id = ?chat_id.aliased(), ?err, "failed to push my profile to a chat");
             }
         })
         .await;
@@ -2006,7 +2011,7 @@ impl Node {
             let _ = handle.await;
         }
 
-        if let Some(mut tasks) = self.direct_chat_tasks.lock().await.take() {
+        if let Some(mut tasks) = self.chat_tasks.lock().await.take() {
             tasks.shutdown().await;
         }
 
@@ -2293,11 +2298,13 @@ impl Node {
             )
             .await;
         if let Err(err) = published {
-            // Or the next scan would take the request as already sent. This
-            // forgets expired requests to them too, which no longer count.
+            // Or the next scan would take the request as already sent.
+            // TODO(ACID): a request that was published and then failed to be
+            // processed is forgotten too, and one cut short before this runs
+            // is kept without having been sent.
             let forgotten = self
                 .local_store
-                .remove_requested_inbox_topics_of(contact.device_pubkey)
+                .remove_requested_inbox_topic(inbox_topic.topic)
                 .await;
             if let Err(err) = forgotten {
                 tracing::warn!(?err, "failed to forget a contact request that was not sent");

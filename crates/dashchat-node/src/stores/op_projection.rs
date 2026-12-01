@@ -78,9 +78,9 @@ const MIGRATIONS: &[&str] = &[
 
 /// Stands in for a profile where only telling two apart matters: a profile
 /// carries its avatar, and one is published to every chat.
-fn profile_digest(profile: &Profile) -> Vec<u8> {
-    let bytes = p2panda_core::cbor::encode_cbor(profile).expect("a profile encodes");
-    Hash::digest(bytes).as_bytes().to_vec()
+fn profile_digest(profile: &Profile) -> anyhow::Result<Vec<u8>> {
+    let bytes = p2panda_core::cbor::encode_cbor(profile)?;
+    Ok(Hash::digest(bytes).as_bytes().to_vec())
 }
 
 fn operation_timestamp(operation: &ProcessedOperation<Payload>) -> u64 {
@@ -274,7 +274,8 @@ impl OpProjection {
         .bind(device_id)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(row.is_some_and(|(digest,)| digest == profile_digest(profile)))
+        let digest = profile_digest(profile)?;
+        Ok(row.is_some_and(|(published,)| published == digest))
     }
 
     /// The spaces a contact request between us and `peer` named for our direct
@@ -905,7 +906,7 @@ impl OpProjection {
         )
         .bind(chat.as_bytes().to_vec())
         .bind(device_id)
-        .bind(profile_digest(profile))
+        .bind(profile_digest(profile)?)
         .execute(&self.pool)
         .await?;
         Ok(())
