@@ -32,6 +32,8 @@
 
 	let uploaderRef: QrCodeUploader | null = $state(null);
 	let cameraAllowed = $state<boolean | undefined>(undefined);
+	let requestingCamera = $state(false);
+	let scanFailed = $state(false);
 	let scanError = $state({ title: '', message: '' });
 	let scanErrorOpen = $state(false);
 	let showSettingsSheet = $state(false);
@@ -76,6 +78,7 @@
 	}
 
 	async function allowCamera() {
+		requestingCamera = true;
 		try {
 			// The OS stops showing its prompt once the camera is denied for good,
 			// which is the only time the plugin reports 'denied'.
@@ -92,6 +95,8 @@
 		} catch (e) {
 			console.error(e);
 			showToast(m.errorScanningQrCode(), 'error');
+		} finally {
+			requestingCamera = false;
 		}
 	}
 
@@ -125,31 +130,38 @@
 		} catch (e) {
 			if (cancelled) return;
 			console.error(e);
-			showToast(m.errorScanningQrCode(), 'error');
+			scanFailed = true;
 			return;
 		}
 		try {
 			await addContactFromLink(contactsStore, link);
 		} catch (e) {
 			console.error(e);
-			const message = addContactErrorMessage(e as AddContactError);
-			if (message === m.errorUnexpected()) {
-				showToast(message, 'unexpected', e);
-				return;
-			}
-			scanError = {
-				title:
-					message === m.errorAddContactInvalidLink()
-						? m.scanQrInvalidCodeTitle()
-						: m.scanQrAddContactFailedTitle(),
-				message,
-			};
-			scanErrorOpen = true;
+			showScanError(e as AddContactError);
 		}
+	}
+
+	function showScanError(error: AddContactError) {
+		const message = addContactErrorMessage(error);
+		if (message === undefined)
+			showToast(m.errorUnexpected(), 'unexpected', error);
+		scanError = {
+			title:
+				error.kind === 'InvalidContactCode'
+					? m.scanQrInvalidCodeTitle()
+					: m.scanQrAddContactFailedTitle(),
+			message: message ?? m.errorAddContact(),
+		};
+		scanErrorOpen = true;
 	}
 
 	function closeScanError() {
 		scanErrorOpen = false;
+		scan();
+	}
+
+	function retryScan() {
+		scanFailed = false;
 		scan();
 	}
 </script>
@@ -175,10 +187,27 @@
 				rounded
 				tonal
 				class="w-auto"
+				disabled={requestingCamera}
 				onClick={allowCamera}
 				data-testid="qr-scanner-allow-camera"
 			>
 				{m.scanQrAllowCameraAccess()}
+			</Button>
+		</div>
+	{:else if scanFailed}
+		<div class="fixed inset-0 z-0 bg-black pointer-events-none"></div>
+		<div
+			class="z-[1] flex flex-1 flex-col items-center justify-center gap-4 px-8 text-center"
+		>
+			<span class="text-white">{m.errorScanningQrCode()}</span>
+			<Button
+				rounded
+				tonal
+				class="w-auto"
+				onClick={retryScan}
+				data-testid="qr-scanner-retry"
+			>
+				{m.retry()}
 			</Button>
 		</div>
 	{:else}

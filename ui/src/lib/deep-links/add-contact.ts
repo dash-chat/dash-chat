@@ -37,7 +37,8 @@ export async function addContactFromLink(
 	link: string,
 ): Promise<void> {
 	const code = extractCodeFromDeepLink(link.trim());
-	if (code === null) throw { kind: 'InvalidContactCode', message: link };
+	// Not `link`: whatever QR code was scanned would end up in the logs.
+	if (code === null) throw { kind: 'InvalidContactCode', message: '' };
 	await addContactAndOpenChat(contactsStore, code);
 }
 
@@ -70,14 +71,17 @@ export async function addContactFromCode(
 	} catch (e) {
 		console.error(e);
 		const message = addContactErrorMessage(e as AddContactError);
-		if (message === m.errorUnexpected()) showToast(message, 'unexpected', e);
+		if (message === undefined) showToast(m.errorUnexpected(), 'unexpected', e);
 		else showToast(message, 'error');
 	} finally {
 		inFlightCode = null;
 	}
 }
 
-export function addContactErrorMessage(error: AddContactError): string {
+/** `undefined` for an error the user can't act on, which is theirs to report. */
+export function addContactErrorMessage(
+	error: AddContactError,
+): string | undefined {
 	switch (error.kind) {
 		case 'ProfileNotCreated':
 			return m.errorAddContactProfileRequired();
@@ -92,7 +96,7 @@ export function addContactErrorMessage(error: AddContactError): string {
 		case 'StoreContact':
 			return m.errorAddContact();
 		default:
-			return m.errorUnexpected();
+			return undefined;
 	}
 }
 
