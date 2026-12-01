@@ -54,13 +54,20 @@ export const lanBlockedCauseDescriptions: Record<
 export const lanBlockedCauseHelp: Partial<
 	Record<LanBlockedCause, () => string[]>
 > = {
-	ios_local_network_off: () => [m.connectionModeLanBlockedIosHelp()],
+	ios_local_network_off: () => [
+		m.connectionModeLanBlockedLocalNetworkOffProblem(),
+		m.connectionModeLanBlockedIosHelp(),
+	],
 	macos_local_network_off: () => [
+		m.connectionModeLanBlockedLocalNetworkOffProblem(),
 		m.localHubLanBlockedMacosStep1(),
 		m.localHubLanBlockedMacosStep2(),
 		m.localHubLanBlockedMacosRecurs(),
 	],
-	android_local_network_off: () => [m.connectionModeLanBlockedAndroidHelp()],
+	android_local_network_off: () => [
+		m.connectionModeLanBlockedLocalNetworkOffProblem(),
+		m.connectionModeLanBlockedAndroidHelp(),
+	],
 	vpn_kill_switch: () => [m.connectionModeLanBlockedVpnKillSwitchHelp()],
 	firewall: () => [m.connectionModeLanBlockedFirewallHelp()],
 };

@@ -31,13 +31,15 @@
 </script>
 
 <!-- The badge sits on the glyph's own coordinates, which don't mirror in RTL,
-     so it is placed with physical offsets. -->
+     so it is placed with physical offsets. The badge's mask clips at its
+     element's edges, so that element reaches the 10px past the glyph's box
+     that the seeking dots slide in from. -->
 <span class="relative block size-6">
 	<span
 		class={[
-			'block size-full *:size-full',
+			'absolute -inset-x-2.5 inset-y-0 block px-2.5 *:size-full',
 			withErrorBadge &&
-				'[mask-image:radial-gradient(circle_at_20px_23px,transparent_7.5px,black_7.5px)]',
+				'[mask-image:radial-gradient(circle_at_30px_23px,transparent_7.5px,black_7.5px)]',
 		]}
 	>
 		{@html glyph(status)}
