@@ -915,8 +915,14 @@ impl Node {
             return Ok(());
         }
         let space = self.streams.space(chat_id.into()).await?;
+
         self.add_member_to_space(&space, *peer, AccessLevel::Write)
             .await?;
+        // TODO(ACID): Ensure the self-demotion happens ASAP if interrupted.
+        let myself = *self.device_id();
+        space
+            .run(async move |s| s.demote(myself, AccessLevel::Write).await)
+            .await??;
         Ok(())
     }
 
