@@ -13,14 +13,15 @@ ChatPayload {
 }
 ```
 
+This payload can show up in any message log for the chat (more on that later).
+
 ## Processing
 
 Anyone who processes this op subscribes to this new log and publishes new messages there.
 The node also maintains a mapping of `(ChatId, LogId) -> Option<Duration>` to keep track of the disappearing status for a given log in a space.
 TODO: how is the "active" log tracked?
 
-~~When the creator of the op processes it, the creator also re-publishes it to the new log as the first message, if that log has not already been created.~~
-This new log is governed by the time interval, and every node will prune the log accordingly. ~~**except** for the first message which defines the interval, which should never be pruned!~~
+This new log is governed by the time interval, and every node will prune the log accordingly.
 The LogId is derived from the non-disappearing LogId with interval mixed in, to deterministically produce the LogId governed by a particular setting.
 This is so that if two nodes independently choose the same disappearing setting, they will converge on the same LogId.
 
@@ -43,6 +44,7 @@ Some UX considerations:
 
 - If the change to disappearing messages is shown as an "event" in the chat, then it's not always the case that every message following that event has the same disappearing interval.
 - The "event" is something that happened retroactively from the perspective of the longer interval members, but it does not *apply* retroactively to their messages. Somehow this needs to be conveyed.
+- Therefore it might be preferable to show a little indicator of whether a message is disappearing or not, along with a color indicating the disappearing time, ranging from 1 minute up to 1 year, mapped to a color gradient on a logarithmic scale, which mapping can be referred to in the Dash Chat User Manual on page 397
 
 ## Active Log
 
@@ -53,8 +55,11 @@ Now that there can be multiple concurrent logs for chat messages, we need to def
   - if its interval is shorter than any other op already processed on the same log, then switch to that log
 - TODO
 
-
 ## Mailboxes
 
 Mailboxes must be aware of the per-log disappearing setting so it can also prune.
 
+
+# p2panda features needed (non-exhaustive)
+
+- prune-log-at-past-time, either attached to each message in the log (redundant in this scheme), or ideally attached to the log itself
