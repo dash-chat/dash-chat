@@ -1,15 +1,17 @@
+#![allow(dead_code)]
+
 //! Nodes and mailboxes on a virtual network whose links between regions can
 //! be slowed down, built on patchbay's Linux network namespaces.
 
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use dashchat_node::NodeConfig;
 use dashchat_node::mailbox::MailboxOperation;
-use dashchat_node::testing::TestNode;
+use dashchat_node::testing::{PollConfig, TestNode};
+use dashchat_node::{ChatId, NodeConfig};
 use mailbox_client::MailboxClient;
 use mailbox_client::backends::toy::ToyMailboxClient;
-use patchbay::{Device, Region, RegionLink};
+use patchbay::{Device, Region, RegionLink, Router};
 use tokio::task::JoinHandle;
 
 use crate::common;
@@ -99,6 +101,38 @@ impl Network {
         mailbox: &Mailbox,
     ) -> anyhow::Result<TestNode> {
         let device = self.device_in(region, name).await?;
+        self.start_node(&device, name, mailbox, lab_node_config())
+            .await
+    }
+
+    pub async fn lan_in(&self, region: &Region, name: &str) -> anyhow::Result<Router> {
+        self.lab.add_router(name).region(region).build().await
+    }
+
+    pub async fn device_on(&self, lan: &Router, name: &str) -> anyhow::Result<Device> {
+        self.lab.add_device(name).uplink(lan.id()).build().await
+    }
+
+    /// A node on a device of its own on `lan`, registered with `mailbox`.
+    pub async fn node_on(
+        &self,
+        lan: &Router,
+        name: &'static str,
+        mailbox: &Mailbox,
+        config: NodeConfig,
+    ) -> anyhow::Result<(TestNode, Device)> {
+        let device = self.device_on(lan, name).await?;
+        let node = self.start_node(&device, name, mailbox, config).await?;
+        Ok((node, device))
+    }
+
+    async fn start_node(
+        &self,
+        device: &Device,
+        name: &'static str,
+        mailbox: &Mailbox,
+        config: NodeConfig,
+    ) -> anyhow::Result<TestNode> {
         let (id, url, addr) = (
             mailbox.server.id.clone(),
             mailbox.server.url.clone(),
@@ -106,7 +140,7 @@ impl Network {
         );
         let (node, link) = device
             .spawn(async move |_| {
-                let node = TestNode::new(lab_node_config(), name).await;
+                let node = TestNode::new(config, name).await;
                 let link = common::MailboxLink::spawn(&url).await;
                 node.insert_peer_addr(addr).await.unwrap();
                 let client = ToyMailboxClient::<MailboxOperation>::new(
@@ -137,7 +171,7 @@ impl Network {
     }
 }
 
-fn lab_node_config() -> NodeConfig {
+pub fn lab_node_config() -> NodeConfig {
     let mut config = NodeConfig::testing();
     // The test settings give a fetch 3 s, which carries next to nothing over a
     // slow link, so lab nodes fetch as the app does.
@@ -164,4 +198,49 @@ impl Mailbox {
             }
         })?)
     }
+
+    pub async fn unplug(&self) -> anyhow::Result<()> {
+        let iface = self
+            .device
+            .default_iface()
+            .expect("a lab device has an interface");
+        iface.link_down().await
+    }
+}
+
+pub async fn run_on(device: &Device, program: &str, args: &str) -> anyhow::Result<String> {
+    let mut cmd = tokio::process::Command::new(program);
+    cmd.args(args.split_whitespace())
+        .stdout(std::process::Stdio::piped());
+    let output = device.spawn_command(cmd)?.wait_with_output().await?;
+    anyhow::ensure!(
+        output.status.success(),
+        "{program} {args} failed: {}",
+        output.status
+    );
+    Ok(String::from_utf8(output.stdout)?.trim().to_string())
+}
+
+pub async fn wait_for_message(
+    receiver: &TestNode,
+    chat: ChatId,
+    text: &str,
+    timeout: Duration,
+) -> anyhow::Result<()> {
+    PollConfig {
+        poll_interval: Duration::from_millis(100),
+        poll_timeout: timeout,
+    }
+    .wait_for(|| async {
+        receiver
+            .get_messages(chat)
+            .await
+            .unwrap()
+            .iter()
+            .any(|m| m.content.message() == text)
+            .then_some(())
+            .ok_or("not received yet")
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("{text:?} not received within {timeout:?}: {e:?}"))
 }
