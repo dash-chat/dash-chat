@@ -624,6 +624,7 @@ impl Node {
                         || async { node.initialize_stored_topics().await },
                     )
                     .await;
+                    node.push_my_profile_where_missing().await;
                     node.spawn_message_ack_writer().await;
                 }
             });
@@ -633,6 +634,7 @@ impl Node {
                 .replace(init_handle);
         } else {
             node.initialize_stored_topics().await?;
+            node.push_my_profile_where_missing().await;
             node.spawn_message_ack_writer().await;
         }
 
@@ -2862,11 +2864,6 @@ impl Node {
                 error!(?err, "failed to look up the direct chats we requested");
                 failures += 1;
             }
-        }
-
-        if let Err(err) = self.push_my_profile_where_missing().await {
-            error!(?err, "failed to look up the chats my profile goes to");
-            failures += 1;
         }
 
         match self.chat_topics().await {

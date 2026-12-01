@@ -527,9 +527,14 @@ async fn test_restart_pushes_no_second_profile() {
         .unwrap();
         node.send_message_raw(chat, "back".into()).await.unwrap();
     }
-    poll.consistency([&alice, &bobbi], &[chat.into()])
+    for holder in [&alice, &bobbi] {
+        poll.wait_for(|| async {
+            let messages = holder.get_messages(chat).await.unwrap().len();
+            (messages == 2).then_some(()).ok_or("a message is missing")
+        })
         .await
         .unwrap();
+    }
     for holder in [&alice, &bobbi] {
         for author in [&alice, &bobbi] {
             assert_eq!(profiles_in(holder, author.device_id(), chat).await, 1);

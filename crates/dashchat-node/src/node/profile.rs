@@ -74,16 +74,21 @@ impl crate::Node {
     }
 
     /// Make up for a profile push that failed or never ran, in every chat my
-    /// profile should reach.
-    pub(crate) async fn push_my_profile_where_missing(&self) -> anyhow::Result<()> {
+    /// profile should reach. Once per start: a resync can come with every
+    /// push notification.
+    pub(crate) async fn push_my_profile_where_missing(&self) {
         // A read-only node (the push extension) leaves publishing to the app.
         if self.config.read_only {
-            return Ok(());
+            return;
         }
-        for chat_id in self.profile_chats().await? {
-            self.spawn_profile_push_once_admitted(chat_id).await;
+        match self.profile_chats().await {
+            Ok(chats) => {
+                for chat_id in chats {
+                    self.spawn_profile_push_once_admitted(chat_id).await;
+                }
+            }
+            Err(err) => warn!(?err, "failed to look up the chats my profile goes to"),
         }
-        Ok(())
     }
 
     async fn publish_profile_to(&self, chat_id: ChatId, profile: Profile) -> anyhow::Result<()> {
