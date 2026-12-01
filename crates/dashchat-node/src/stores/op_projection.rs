@@ -50,6 +50,12 @@ const MIGRATIONS: &[&str] = &[
         profile BLOB NOT NULL,
         timestamp INTEGER NOT NULL
     )",
+    "CREATE TABLE IF NOT EXISTS chat_profile_digests (
+        chat_id BLOB NOT NULL,
+        device_id BLOB NOT NULL,
+        digest BLOB NOT NULL,
+        PRIMARY KEY (chat_id, device_id)
+    )",
     "CREATE TABLE IF NOT EXISTS direct_chat_spaces (
         peer_device_id BLOB NOT NULL,
         space_id BLOB NOT NULL,
@@ -69,6 +75,13 @@ const MIGRATIONS: &[&str] = &[
         lamport INTEGER NOT NULL
     )",
 ];
+
+/// Stands in for a profile where only telling two apart matters: a profile
+/// carries its avatar, and one is published to every chat.
+fn profile_digest(profile: &Profile) -> anyhow::Result<Vec<u8>> {
+    let bytes = p2panda_core::cbor::encode_cbor(profile)?;
+    Ok(Hash::digest(bytes).as_bytes().to_vec())
+}
 
 fn operation_timestamp(operation: &ProcessedOperation<Payload>) -> u64 {
     operation.processed().header().extensions.timestamp().into()
@@ -245,6 +258,24 @@ impl OpProjection {
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|(profile,)| profile))
+    }
+
+    /// Whether `profile` is the last one `device_id` published to the chat.
+    pub async fn is_chat_profile(
+        &self,
+        chat_id: ChatId,
+        device_id: DeviceId,
+        profile: &Profile,
+    ) -> anyhow::Result<bool> {
+        let row: Option<(Vec<u8>,)> = sqlx::query_as(
+            "SELECT digest FROM chat_profile_digests WHERE chat_id = ? AND device_id = ?",
+        )
+        .bind(chat_id.to_vec())
+        .bind(device_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        let digest = profile_digest(profile)?;
+        Ok(row.is_some_and(|(published,)| published == digest))
     }
 
     /// The spaces a contact request between us and `peer` named for our direct
@@ -552,6 +583,7 @@ impl OpProjection {
             }
 
             Payload::Chat(ChatPayload::SetProfile(profile)) => {
+                self.save_chat_profile(topic, author, profile).await?;
                 self.reduce_profile(author, profile, operation).await?
             }
 
@@ -857,6 +889,28 @@ impl OpProjection {
             .execute(&self.pool)
             .await?;
         }
+        Ok(())
+    }
+
+    async fn save_chat_profile(
+        &self,
+        chat: TopicId,
+        device_id: DeviceId,
+        profile: &Profile,
+    ) -> anyhow::Result<()> {
+        // The last one processed, not the newest by its author's clock: a
+        // device's own log is processed in order, and its clock can step back.
+        // Kept for every author, so the projection does not depend on who we are.
+        // TODO: forget a chat's rows once members can be removed from it, or
+        // someone added again never pushes to those who joined meanwhile.
+        sqlx::query(
+            "INSERT OR REPLACE INTO chat_profile_digests (chat_id, device_id, digest) VALUES (?, ?, ?)",
+        )
+        .bind(chat.as_bytes().to_vec())
+        .bind(device_id)
+        .bind(profile_digest(profile)?)
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 
@@ -1212,6 +1266,32 @@ mod tests {
             avatar: None,
             about: None,
         }
+    }
+
+    /// The profile a device published to a chat is told apart by chat, by
+    /// device, and from the one it published before.
+    #[tokio::test]
+    async fn test_chat_profile_is_the_last_one_published_there() {
+        let db = projection().await;
+        let (chat, other_chat) = (
+            ChatId::from_topic_id([7; 32].into()),
+            ChatId::from_topic_id([8; 32].into()),
+        );
+        let (me, peer) = (device(10), device(11));
+        let (first, second) = (profile("first"), profile("second"));
+        assert!(!db.is_chat_profile(chat, me, &first).await.unwrap());
+
+        db.save_chat_profile(chat.into(), me, &first).await.unwrap();
+        assert!(db.is_chat_profile(chat, me, &first).await.unwrap());
+        assert!(!db.is_chat_profile(chat, me, &second).await.unwrap());
+        assert!(!db.is_chat_profile(other_chat, me, &first).await.unwrap());
+        assert!(!db.is_chat_profile(chat, peer, &first).await.unwrap());
+
+        db.save_chat_profile(chat.into(), me, &second)
+            .await
+            .unwrap();
+        assert!(db.is_chat_profile(chat, me, &second).await.unwrap());
+        assert!(!db.is_chat_profile(chat, me, &first).await.unwrap());
     }
 
     #[tokio::test]

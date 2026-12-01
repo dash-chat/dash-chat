@@ -241,7 +241,7 @@ impl Node {
                             node.notify(SystemNotification::Membership { topic: topic.into(), header }.into());
                         }
                         Some(ProcessorEvent::SpaceMembersChanged { topic }) => {
-                            node.space_members_changed.notify_waiters();
+                            node.direct_chats.space_members_changed.notify_waiters();
                             if let Err(err) = node.notify_group_members_changed(topic).await {
                                 warn!(topic = ?topic.aliased(), ?err, "failed to announce a membership change");
                             }
@@ -517,16 +517,9 @@ impl Node {
                 self.join_chat_group(*chat_id)
                     .await
                     .context("failed to join group from invitation")?;
-                // Push my profile into the new space.
                 // Spawned: publishing needs this processor.
                 if !source.is_local() {
-                    let node = self.clone();
-                    let chat_id = *chat_id;
-                    tokio::spawn(async move {
-                        if let Err(err) = node.publish_my_profile_to(chat_id).await {
-                            tracing::warn!(?err, "failed to push my profile to a joined group");
-                        }
-                    });
+                    self.spawn_profile_push_once_admitted(*chat_id).await;
                 }
             }
 

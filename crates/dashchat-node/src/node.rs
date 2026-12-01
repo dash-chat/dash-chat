@@ -1,5 +1,6 @@
 mod app_processing;
 mod device_group;
+mod direct_chat;
 mod message_acks;
 mod profile;
 pub(crate) mod publish;
@@ -25,6 +26,7 @@ use aliased::Aliasing;
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
 use dashchat_utils::blob_sync::{BLOB_ENCRYPTION_OVERHEAD, MAX_BLOB_BYTES};
+use direct_chat::{ChatTask, DirectChats};
 use p2panda::network::MdnsDiscoveryMode;
 use p2panda::operation::{Header, LogId, Operation};
 use p2panda::{AccessLevel, Hash, NetworkId, Node as P2PandaNode, NodeId, RelayUrl, VerifyingKey};
@@ -294,8 +296,7 @@ pub struct Node {
     message_ack_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
 
     // Items largely to do with creation of direct chat space
-    space_members_changed: Arc<tokio::sync::Notify>,
-    direct_chat_admission: Arc<Mutex<()>>,
+    direct_chats: DirectChats,
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
@@ -528,8 +529,7 @@ impl Node {
             network_change_handle: Default::default(),
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
-            space_members_changed: Default::default(),
-            direct_chat_admission: Default::default(),
+            direct_chats: DirectChats::new(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
         };
@@ -595,6 +595,7 @@ impl Node {
                         || async { node.initialize_stored_topics().await },
                     )
                     .await;
+                    node.push_my_profile_where_missing().await;
                     node.spawn_message_ack_writer().await;
                 }
             });
@@ -604,6 +605,7 @@ impl Node {
                 .replace(init_handle);
         } else {
             node.initialize_stored_topics().await?;
+            node.push_my_profile_where_missing().await;
             node.spawn_message_ack_writer().await;
         }
 
@@ -912,7 +914,7 @@ impl Node {
             return Ok(());
         }
         self.keybundle_of(peer).await?;
-        let _admitting = self.direct_chat_admission.lock().await;
+        let _admitting = self.direct_chats.admitting().await;
         let is_member = self
             .space_members(chat_id.into())
             .await?
@@ -931,17 +933,29 @@ impl Node {
     /// bundle of someone whose code we scanned only arrives with their answer.
     pub(crate) async fn spawn_direct_chat_admission(&self, peer: DeviceId, chat_id: DirectChatId) {
         let node = self.clone();
-        tokio::spawn(async move {
-            if let Err(err) = node.admit_to_direct_chat(peer, chat_id).await {
-                tracing::warn!(?err, peer = ?peer.aliased(), "failed to admit to direct chat");
-            }
-        });
+        let task = (ChatTask::Admission, chat_id);
+        self.direct_chats
+            .spawn_task(task, async move {
+                if let Err(err) = node.admit_to_direct_chat(peer, chat_id).await {
+                    tracing::warn!(?err, peer = ?peer.aliased(), "failed to admit to direct chat");
+                }
+            })
+            .await;
     }
 
-    /// Wait until the creator of the space `chat_id` has added us to it.
-    async fn admitted_to_space(&self, chat_id: ChatId) -> anyhow::Result<()> {
+    /// Whether an admission or a profile push is still running or waiting.
+    /// Only says so right after a start that did not defer its stored topics.
+    #[cfg(feature = "testing")]
+    pub fn has_running_chat_tasks(&self) -> bool {
+        self.direct_chats.has_running_tasks()
+    }
+
+    /// Wait until we are a member of the space `chat_id`.
+    /// Returns whether that took any waiting.
+    async fn admitted_to_space(&self, chat_id: ChatId) -> anyhow::Result<bool> {
+        let mut waited = false;
         loop {
-            let changed = self.space_members_changed.notified();
+            let changed = self.direct_chats.space_members_changed.notified();
             tokio::pin!(changed);
             changed.as_mut().enable();
             let members = self.space_members(chat_id.into()).await?;
@@ -949,25 +963,40 @@ impl Node {
                 .iter()
                 .any(|(member, _)| *member == self.device_id())
             {
-                return Ok(());
+                return Ok(waited);
             }
-            changed.await;
+            // Looked at again from time to time: a space that is still being
+            // loaded reads as one we are not in, and announces no change.
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(60), changed).await;
+            waited = true;
         }
     }
 
     /// Push our profile to a space once we are a member of it: until its
     /// creator has admitted us we cannot publish in it.
-    async fn spawn_profile_push_once_admitted(&self, chat_id: ChatId) {
+    pub(crate) async fn spawn_profile_push_once_admitted(&self, chat_id: ChatId) {
+        // A read-only node (the push extension) leaves publishing to the app.
+        if self.config.read_only {
+            return;
+        }
         let node = self.clone();
-        tokio::spawn(async move {
+        let task = (ChatTask::ProfilePush, chat_id);
+        self.direct_chats.spawn_task(task, async move {
             let pushed = async {
-                node.admitted_to_space(chat_id).await?;
+                if node.my_profile_missing_in(chat_id).await?.is_none() {
+                    return Ok(());
+                }
+                if node.admitted_to_space(chat_id).await? {
+                    // An ack due before we could publish here was given up on.
+                    node.mark_ack_topic_dirty(chat_id);
+                }
                 node.publish_my_profile_to(chat_id).await
             };
             if let Err(err) = pushed.await {
-                tracing::warn!(?err, "failed to push my profile to the new direct chat");
+                tracing::warn!(chat_id = ?chat_id.aliased(), ?err, "failed to push my profile to a chat");
             }
-        });
+        })
+        .await;
     }
 
     pub async fn create_chat_group(
@@ -1923,6 +1952,8 @@ impl Node {
             let _ = handle.await;
         }
 
+        self.direct_chats.shutdown().await;
+
         // While the network is still up, so peers see us leave instead of timing us out.
         self.online_peers.leave_all().await;
 
@@ -2334,10 +2365,7 @@ impl Node {
                 );
             }
         }
-        // A space we created has had our profile since then.
-        if requested != Some(direct_chat_id) {
-            self.spawn_profile_push_once_admitted(direct_chat_id).await;
-        }
+        self.spawn_profile_push_once_admitted(direct_chat_id).await;
         // Messages they sent before we recorded the acceptance were processed
         // but dropped by the ack filter; now that they are a contact, cover them.
         self.mark_ack_topic_dirty(direct_chat_id);
@@ -2752,12 +2780,20 @@ impl Node {
 
         // Whoever we requested contact with and have not admitted yet, whether
         // or not they answered meanwhile.
-        for (peer, direct_chat_id) in self
+        match self
             .projection
             .requested_direct_chat_spaces(self.device_id())
-            .await?
+            .await
         {
-            self.spawn_direct_chat_admission(peer, direct_chat_id).await;
+            Ok(requested) => {
+                for (peer, direct_chat_id) in requested {
+                    self.spawn_direct_chat_admission(peer, direct_chat_id).await;
+                }
+            }
+            Err(err) => {
+                error!(?err, "failed to look up the direct chats we requested");
+                failures += 1;
+            }
         }
 
         match self.chat_topics().await {

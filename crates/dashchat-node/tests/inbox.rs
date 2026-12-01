@@ -468,6 +468,220 @@ async fn test_acceptor_profile_reaches_the_requesters_space() {
     .unwrap();
 }
 
+/// Every start pushes my profile where it is missing. A chat that has it
+/// gets no second one.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_restart_pushes_no_second_profile() {
+    dashchat_node::testing::setup_tracing(&TRACING_FILTER, true);
+
+    let poll = PollConfig::seconds(20);
+    let mailbox = mailbox_client::backends::mem::MemMailbox::<mailbox::MailboxOperation>::new();
+    let alice = TestNode::new(mailbox_only_config(), "alice")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    let bobbi = TestNode::new(mailbox_only_config(), "bobbi")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+
+    let qr = alice.create_add_contact_qr_code().await.unwrap();
+    let AddContactResult::NewRequest(chat) = bobbi.add_contact(qr).await.unwrap() else {
+        panic!("bobbi's scan must send a request");
+    };
+    poll.wait_for(|| async {
+        alice
+            .accept_contact(bobbi.agent_id())
+            .await
+            .map_err(|err| format!("alice cannot accept yet: {err}"))
+    })
+    .await
+    .unwrap();
+    poll.wait_for(|| async {
+        let published = profiles_in(&bobbi, alice.device_id(), chat).await;
+        (published == 1)
+            .then_some(())
+            .ok_or("alice's profile has not arrived")
+    })
+    .await
+    .unwrap();
+
+    let alice = TestNode::new_at_path(mailbox_only_config(), "alice", alice.shutdown().await)
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    let bobbi = TestNode::new_at_path(mailbox_only_config(), "bobbi", bobbi.shutdown().await)
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+
+    // Whatever a start pushes is published by now, and synced with the
+    // messages below.
+    for node in [&alice, &bobbi] {
+        poll.wait_for(|| async {
+            (!node.has_running_chat_tasks())
+                .then_some(())
+                .ok_or("still pushing or admitting")
+        })
+        .await
+        .unwrap();
+        node.send_message_raw(chat, "back".into()).await.unwrap();
+    }
+    for holder in [&alice, &bobbi] {
+        poll.wait_for(|| async {
+            let messages = holder.get_messages(chat).await.unwrap().len();
+            (messages == 2).then_some(()).ok_or("a message is missing")
+        })
+        .await
+        .unwrap();
+    }
+    for holder in [&alice, &bobbi] {
+        for author in [&alice, &bobbi] {
+            assert_eq!(profiles_in(holder, author.device_id(), chat).await, 1);
+        }
+    }
+}
+
+/// Alice accepts while Bobbi is away, so she is not admitted to his space and
+/// cannot push her profile before she stops. Her next start makes up for it.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_start_makes_up_for_a_profile_push_that_never_ran() {
+    dashchat_node::testing::setup_tracing(&TRACING_FILTER, true);
+
+    let poll = PollConfig::seconds(20);
+    let mailbox = mailbox_client::backends::mem::MemMailbox::<mailbox::MailboxOperation>::new();
+    let alice = TestNode::new(mailbox_only_config(), "alice")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    let bobbi = TestNode::new(mailbox_only_config(), "bobbi")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+
+    let qr = alice.create_add_contact_qr_code().await.unwrap();
+    let AddContactResult::NewRequest(chat) = bobbi.add_contact(qr).await.unwrap() else {
+        panic!("bobbi's scan must send a request");
+    };
+    poll.wait_for(|| async {
+        alice
+            .direct_chat_id(bobbi.device_id())
+            .await
+            .unwrap()
+            .map(|_| ())
+            .ok_or("bobbi's request has not reached alice")
+    })
+    .await
+    .unwrap();
+    let bobbi_agent = bobbi.agent_id();
+    let bobbi_dir = bobbi.shutdown().await;
+
+    // Her acceptance is the first operation on the reply inbox Bobbi made.
+    let topics_before = mailbox.log_heights().await.len();
+    alice.accept_contact(bobbi_agent).await.unwrap();
+    poll.wait_for(|| async {
+        (mailbox.log_heights().await.len() > topics_before)
+            .then_some(())
+            .ok_or("alice's acceptance has not reached the mailbox")
+    })
+    .await
+    .unwrap();
+    assert_eq!(profiles_in(&alice, alice.device_id(), chat).await, 0);
+    let alice_dir = alice.shutdown().await;
+
+    let bobbi = TestNode::new_at_path(mailbox_only_config(), "bobbi", bobbi_dir)
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    let alice = TestNode::new_at_path(mailbox_only_config(), "alice", alice_dir)
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+
+    poll.wait_for(|| async {
+        let published = profiles_in(&bobbi, alice.device_id(), chat).await;
+        (published == 1).then_some(()).ok_or(format!(
+            "bobbi holds {published} profiles of alice in the chat"
+        ))
+    })
+    .await
+    .unwrap();
+}
+
+/// A read-only node (the push extension) leaves a missing profile push to
+/// the app, also once it is admitted to the chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_read_only_node_pushes_no_profile() {
+    dashchat_node::testing::setup_tracing(&TRACING_FILTER, true);
+
+    let poll = PollConfig::seconds(20);
+    let mailbox = mailbox_client::backends::mem::MemMailbox::<mailbox::MailboxOperation>::new();
+    let alice = TestNode::new(mailbox_only_config(), "alice")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    let bobbi = TestNode::new(mailbox_only_config(), "bobbi")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+
+    let qr = alice.create_add_contact_qr_code().await.unwrap();
+    let AddContactResult::NewRequest(chat) = bobbi.add_contact(qr).await.unwrap() else {
+        panic!("bobbi's scan must send a request");
+    };
+    poll.wait_for(|| async {
+        alice
+            .direct_chat_id(bobbi.device_id())
+            .await
+            .unwrap()
+            .map(|_| ())
+            .ok_or("bobbi's request has not reached alice")
+    })
+    .await
+    .unwrap();
+    let bobbi_agent = bobbi.agent_id();
+    let bobbi_dir = bobbi.shutdown().await;
+
+    let topics_before = mailbox.log_heights().await.len();
+    alice.accept_contact(bobbi_agent).await.unwrap();
+    poll.wait_for(|| async {
+        (mailbox.log_heights().await.len() > topics_before)
+            .then_some(())
+            .ok_or("alice's acceptance has not reached the mailbox")
+    })
+    .await
+    .unwrap();
+    let alice_dir = alice.shutdown().await;
+
+    let _bobbi = TestNode::new_at_path(mailbox_only_config(), "bobbi", bobbi_dir)
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    let mut read_only = mailbox_only_config();
+    read_only.read_only = true;
+    read_only.enable_message_acks = false;
+    let extension = TestNode::new_at_path(read_only, "alice-extension", alice_dir)
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+
+    poll.wait_for(|| async {
+        let members = extension.space_members(chat.into()).await.unwrap();
+        members
+            .iter()
+            .any(|(member, _)| *member == extension.device_id())
+            .then_some(())
+            .ok_or("alice is not admitted to the chat yet")
+    })
+    .await
+    .unwrap();
+    assert!(!extension.has_running_chat_tasks());
+    assert_eq!(
+        profiles_in(&extension, extension.device_id(), chat).await,
+        0
+    );
+}
+
 /// Alice and Bobbi scan each other's codes before either request arrives, so
 /// each created a space for the chat. Both must end up talking in the same one.
 #[tokio::test(flavor = "multi_thread")]
@@ -543,4 +757,10 @@ async fn test_crossed_requests_settle_on_one_direct_chat_space() {
         .await
         .unwrap();
     assert_eq!(alice.get_messages(chat).await.unwrap().len(), 2);
+    // Whoever created the space accepted in it too, and pushed one profile.
+    for holder in [&alice, &bobbi] {
+        for author in [&alice, &bobbi] {
+            assert_eq!(profiles_in(holder, author.device_id(), chat).await, 1);
+        }
+    }
 }

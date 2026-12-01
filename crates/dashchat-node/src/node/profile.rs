@@ -14,7 +14,7 @@ impl crate::Node {
         let header = self
             .publish(
                 self.device_group_topic(),
-                Payload::DeviceGroup(DeviceGroupPayload::SetProfile(profile.clone())),
+                Payload::DeviceGroup(DeviceGroupPayload::SetProfile(profile)),
                 Some(&format!("set_profile({:?})", self.device_id().aliased())),
             )
             .await
@@ -25,7 +25,7 @@ impl crate::Node {
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
         for chat_id in chats {
-            if let Err(err) = self.publish_profile_to(chat_id, profile.clone()).await {
+            if let Err(err) = self.publish_my_profile_to(chat_id).await {
                 warn!(chat_id = ?chat_id.aliased(), ?err, "failed to push my profile to a chat");
             }
         }
@@ -41,12 +41,50 @@ impl crate::Node {
     }
 
     /// Push my current profile, if I have one, into a chat I just joined or
-    /// may publish to again.
+    /// may publish to again, unless it is the last one I published there.
     pub(crate) async fn publish_my_profile_to(&self, chat_id: ChatId) -> anyhow::Result<()> {
-        if let Some(profile) = self.my_profile().await? {
+        // Held until the push is processed, which is when the projection has
+        // it: a second one right behind it then sees it. My profile is read
+        // under the lock, or a push that waited its turn would put back one
+        // I have changed meanwhile.
+        let _pushing = self.direct_chats.pushing_profile_to(chat_id).await;
+        if let Some(profile) = self.my_profile_missing_in(chat_id).await? {
             self.publish_profile_to(chat_id, profile).await?;
         }
         Ok(())
+    }
+
+    /// My profile, unless I have none or it is the last one I published to
+    /// the chat.
+    pub(crate) async fn my_profile_missing_in(
+        &self,
+        chat_id: ChatId,
+    ) -> anyhow::Result<Option<Profile>> {
+        let Some(profile) = self.my_profile().await? else {
+            return Ok(None);
+        };
+        let published = self
+            .projection
+            .is_chat_profile(chat_id, self.device_id(), &profile)
+            .await?;
+        Ok((!published).then_some(profile))
+    }
+
+    /// Make up for a profile push that failed or never ran, in every chat my
+    /// profile should reach. Once per start: a resync can come with every
+    /// push notification.
+    pub(crate) async fn push_my_profile_where_missing(&self) {
+        if self.config.read_only {
+            return;
+        }
+        match self.profile_chats().await {
+            Ok(chats) => {
+                for chat_id in chats {
+                    self.spawn_profile_push_once_admitted(chat_id).await;
+                }
+            }
+            Err(err) => warn!(?err, "failed to look up the chats my profile goes to"),
+        }
     }
 
     async fn publish_profile_to(&self, chat_id: ChatId, profile: Profile) -> anyhow::Result<()> {
