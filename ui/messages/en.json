@@ -360,7 +360,7 @@
 	"connectionModeLanBlockedLocalNetworkOff": "Local network access is off",
 	"connectionModeLanBlockedVpnKillSwitch": "Blocked by a VPN kill switch",
 	"connectionModeLanBlockedFirewall": "Blocked by a firewall",
-	"connectionModeLanBlockedIosHelp": "Open Settings › Privacy & Security › Local Network and turn on Dash Chat.",
+	"connectionModeLanBlockedIosHelp": "Tap Settings and turn on the Local Network permission.",
 	"connectionModeLanBlockedVpnKillSwitchHelp": "Your VPN's kill switch is keeping Dash Chat off the local network. Turn off the kill switch in your VPN app, or allow local network (LAN) access in its settings.",
 	"connectionModeLanBlockedFirewallHelp": "Check that your firewall lets Dash Chat use the local network.",
 	"connectionModeLanBlockedAndroidHelp": "Open Settings › Apps › Dash Chat › Permissions and allow access to the local network, then restart Dash Chat.",
