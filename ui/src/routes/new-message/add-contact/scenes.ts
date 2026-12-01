@@ -82,7 +82,7 @@ scene('add-contact-link-copied', {
 });
 
 scene('add-contact-scan', {
-	backend: demoBackend,
+	backend: () => backendWhereTheCameraIs('granted'),
 	route: addContact,
 	prepare: async page => {
 		await page.getByTestId('add-contact-scan-tab').first().click();
@@ -136,4 +136,105 @@ scene('desktop-saved-qr-code-picture', {
 	},
 	device: 'desktop',
 	drawn: ['shareQrCodeSubtitle'],
+});
+
+function backendWhereTheCameraIs(
+	camera: 'granted' | 'prompt' | 'denied',
+): MockBackend {
+	const backend = demoBackend();
+	backend.answers('plugin:barcode-scanner|check_permissions', { camera });
+	backend.answers('plugin:barcode-scanner|request_permissions', {
+		camera: camera === 'granted' ? 'granted' : 'denied',
+	});
+	return backend;
+}
+
+async function openTheScanTab(page: Page): Promise<void> {
+	await page.getByTestId('add-contact-scan-tab').first().click();
+}
+
+scene('scan-camera-not-allowed', {
+	backend: () => backendWhereTheCameraIs('prompt'),
+	route: addContact,
+	prepare: openTheScanTab,
+});
+
+scene('error-camera-refused', {
+	backend: () => backendWhereTheCameraIs('prompt'),
+	route: addContact,
+	prepare: async page => {
+		await openTheScanTab(page);
+		await page.getByTestId('qr-scanner-allow-camera').first().click();
+		await untilAToastShows(page);
+	},
+});
+
+scene('scan-camera-allow-in-settings', {
+	backend: () => backendWhereTheCameraIs('denied'),
+	route: addContact,
+	prepare: async page => {
+		await openTheScanTab(page);
+		await page.getByTestId('qr-scanner-allow-camera').first().click();
+		await page.getByTestId('permission-settings-sheet').first().waitFor();
+	},
+});
+
+scene('error-scanned-unrecognized-code', {
+	backend: () => {
+		const backend = backendWhereTheCameraIs('granted');
+		backend.answers('plugin:barcode-scanner|scan', {
+			content: 'https://dashchat.org/nowhere',
+		});
+		return backend;
+	},
+	route: addContact,
+	prepare: async page => {
+		await openTheScanTab(page);
+		await page.getByTestId('qr-scan-error').first().waitFor();
+	},
+});
+
+scene('error-scanned-own-code', {
+	backend: () => {
+		const backend = backendWhereTheCameraIs('granted');
+		backend.answers('plugin:barcode-scanner|scan', {
+			content: 'https://dashchat.org/add-contact/my-own-code',
+		});
+		backend.fails('add_contact', 'CannotAddSelf');
+		return backend;
+	},
+	route: addContact,
+	prepare: async page => {
+		await openTheScanTab(page);
+		await page.getByTestId('qr-scan-error').first().waitFor();
+	},
+});
+
+scene('error-scanned-code-unexpected', {
+	backend: () => {
+		const backend = backendWhereTheCameraIs('granted');
+		backend.answers('plugin:barcode-scanner|scan', {
+			content: 'https://dashchat.org/add-contact/some-code',
+		});
+		backend.fails('add_contact');
+		return backend;
+	},
+	route: addContact,
+	prepare: async page => {
+		await openTheScanTab(page);
+		await page.getByTestId('qr-scan-error').first().waitFor();
+	},
+});
+
+scene('error-camera-scan-failed', {
+	backend: () => {
+		const backend = backendWhereTheCameraIs('granted');
+		backend.fails('plugin:barcode-scanner|scan');
+		return backend;
+	},
+	route: addContact,
+	prepare: async page => {
+		await openTheScanTab(page);
+		await page.getByTestId('qr-scanner-retry').first().waitFor();
+	},
 });

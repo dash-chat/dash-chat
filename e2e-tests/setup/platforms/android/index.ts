@@ -679,6 +679,28 @@ export async function denyAndroidNotificationPermission(
 	);
 }
 
+/** Deny the camera for good, as two refusals in the system dialog do: the
+ *  app's next request is refused without showing a dialog. Android kills the
+ *  app when it loses a permission. */
+export function denyAndroidCameraPermission(udid: string): void {
+	const permission = 'android.permission.CAMERA';
+	adbShell(udid, `pm revoke ${APP_PACKAGE} ${permission}`);
+	adbShell(
+		udid,
+		`pm set-permission-flags ${APP_PACKAGE} ${permission} user-set user-fixed`,
+	);
+}
+
+/** Grant the camera, as turning it on in the app's system settings does. */
+export function grantAndroidCameraPermission(udid: string): void {
+	const permission = 'android.permission.CAMERA';
+	adbShell(
+		udid,
+		`pm clear-permission-flags ${APP_PACKAGE} ${permission} user-set user-fixed`,
+	);
+	adbShell(udid, `pm grant ${APP_PACKAGE} ${permission}`);
+}
+
 /** Whether the app's main process is running. Appium's queryAppState
  *  pgrep-matches any process whose name contains the package, and webview
  *  renderer processes can linger for minutes after the main process exits, so
