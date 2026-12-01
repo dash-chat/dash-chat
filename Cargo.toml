@@ -54,14 +54,16 @@ reporting = { path = "crates/reporting" }
 # neighbour changes. It also moves p2panda-net to iroh-gossip 0.102.
 # The `dashchat-071` branch holds all of it, plus: a group change the orderer
 # held back for a missing dependency keeps its groups args when it is released,
-# so it gets applied.
-p2panda = { git = "https://github.com/dash-chat/p2panda", rev = "dd804b232e1404f755932fb4095ed358511a5cb0" }
-p2panda-auth = { git = "https://github.com/dash-chat/p2panda", rev = "dd804b232e1404f755932fb4095ed358511a5cb0", features = [
+# so it gets applied. On top (branch `fix/address-book-merges-hints`): the address
+# book keeps a trusted address next to the ones a node announces itself, and
+# dials both.
+p2panda = { git = "https://github.com/dash-chat/p2panda", rev = "5ba0bbcc62a419e2053d8518c96c54503d98a326" }
+p2panda-auth = { git = "https://github.com/dash-chat/p2panda", rev = "5ba0bbcc62a419e2053d8518c96c54503d98a326", features = [
   "serde",
 ] }
-p2panda-core = { git = "https://github.com/dash-chat/p2panda", rev = "dd804b232e1404f755932fb4095ed358511a5cb0" }
-p2panda-net = { git = "https://github.com/dash-chat/p2panda", rev = "dd804b232e1404f755932fb4095ed358511a5cb0" }
-p2panda-store = { git = "https://github.com/dash-chat/p2panda", rev = "dd804b232e1404f755932fb4095ed358511a5cb0", features = [
+p2panda-core = { git = "https://github.com/dash-chat/p2panda", rev = "5ba0bbcc62a419e2053d8518c96c54503d98a326" }
+p2panda-net = { git = "https://github.com/dash-chat/p2panda", rev = "5ba0bbcc62a419e2053d8518c96c54503d98a326" }
+p2panda-store = { git = "https://github.com/dash-chat/p2panda", rev = "5ba0bbcc62a419e2053d8518c96c54503d98a326", features = [
   "sqlite",
 ] }
 # Do NOT enable `test_utils` here: it chains through p2panda-auth to
@@ -69,9 +71,9 @@ p2panda-store = { git = "https://github.com/dash-chat/p2panda", rev = "dd804b232
 # mock_instant clock — in normal builds, not just tests. Every operation then
 # carries the same timestamp and timestamp-ordered validation (replies, edits,
 # deletes) collapses.
-p2panda-spaces = { git = "https://github.com/dash-chat/p2panda", rev = "dd804b232e1404f755932fb4095ed358511a5cb0" }
-p2panda-encryption = { git = "https://github.com/dash-chat/p2panda", rev = "dd804b232e1404f755932fb4095ed358511a5cb0" }
-p2panda-stream = { git = "https://github.com/dash-chat/p2panda", rev = "dd804b232e1404f755932fb4095ed358511a5cb0" }
+p2panda-spaces = { git = "https://github.com/dash-chat/p2panda", rev = "5ba0bbcc62a419e2053d8518c96c54503d98a326" }
+p2panda-encryption = { git = "https://github.com/dash-chat/p2panda", rev = "5ba0bbcc62a419e2053d8518c96c54503d98a326" }
+p2panda-stream = { git = "https://github.com/dash-chat/p2panda", rev = "5ba0bbcc62a419e2053d8518c96c54503d98a326" }
 
 # iroh imports must match p2panda iroh dep version
 iroh = { version = "1.4.1", default-features = false, features = [
