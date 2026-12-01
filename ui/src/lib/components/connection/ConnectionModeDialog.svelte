@@ -10,7 +10,7 @@
 	import phoneToPhoneFailedSvg from '$lib/assets/connection-mode/phone-to-phone-failed.svg?raw';
 	import phoneToPhoneConnectedSvg from '$lib/assets/connection-mode/phone-to-phone-connected.svg?raw';
 	import phoneToPhoneNotFoundSvg from '$lib/assets/connection-mode/phone-to-phone-not-found.svg?raw';
-	import isolationSvg from '$lib/assets/connection-status/isolation.svg?raw';
+	import isolationSvg from '$lib/assets/connection-mode/isolation.svg?raw';
 	import '@awesome.me/webawesome/dist/components/icon/icon.js';
 	import Modal from '$lib/components/Modal.svelte';
 	import { m } from '$lib/paraglide/messages.js';
@@ -186,7 +186,6 @@
 	icon: string,
 	name: string,
 	description: string,
-	iconSizeClass?: string,
 	onClick?: () => void,
 )}
 	<!-- Both lines go in the title: Konsta centres its chevron on the title,
@@ -204,7 +203,7 @@
 		data-status={status}
 	>
 		{#snippet media()}
-			{@render modeIcon(icon, iconSizeClass)}
+			{@render modeIcon(icon)}
 		{/snippet}
 	</ListItem>
 {/snippet}
@@ -217,7 +216,6 @@
 		view.icon,
 		view.title,
 		view.description,
-		undefined,
 		() => (helpFor = id),
 	)}
 {/snippet}
@@ -291,7 +289,6 @@
 							isolationSvg,
 							m.connectionModeIsolationTitle(),
 							m.connectionModeIsolationDescription(),
-							'size-6',
 						)}
 					{/if}
 					{@render mode(

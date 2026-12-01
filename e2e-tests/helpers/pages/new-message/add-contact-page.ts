@@ -22,6 +22,7 @@ export class AddContactPage extends TestHelper {
 	saveButton = this.el(tid('add-contact-save-btn'));
 	uploadButton = this.el(tid('add-contact-upload-btn'));
 	selectImageButton = this.el(tid('add-contact-select-image-btn'));
+	allowCameraButton = this.el(tid('qr-scanner-allow-camera'));
 	fileInput = this.el(tid(FILE_INPUT_TESTID));
 	colorButton = this.el(tid('add-contact-color-btn'));
 
