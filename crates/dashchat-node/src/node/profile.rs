@@ -50,7 +50,7 @@ impl crate::Node {
         let pushing = self
             .profile_push
             .lock()
-            .expect("profile_push lock poisoned")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .entry(chat_id)
             .or_default()
             .clone();

@@ -901,6 +901,8 @@ impl OpProjection {
         // The last one processed, not the newest by its author's clock: a
         // device's own log is processed in order, and its clock can step back.
         // Kept for every author, so the projection does not depend on who we are.
+        // TODO: forget a chat's rows once members can be removed from it, or
+        // someone added again never pushes to those who joined meanwhile.
         sqlx::query(
             "INSERT OR REPLACE INTO chat_profile_digests (chat_id, device_id, digest) VALUES (?, ?, ?)",
         )
@@ -1264,6 +1266,32 @@ mod tests {
             avatar: None,
             about: None,
         }
+    }
+
+    /// The profile a device published to a chat is told apart by chat, by
+    /// device, and from the one it published before.
+    #[tokio::test]
+    async fn test_chat_profile_is_the_last_one_published_there() {
+        let db = projection().await;
+        let (chat, other_chat) = (
+            ChatId::from_topic_id([7; 32].into()),
+            ChatId::from_topic_id([8; 32].into()),
+        );
+        let (me, peer) = (device(10), device(11));
+        let (first, second) = (profile("first"), profile("second"));
+        assert!(!db.is_chat_profile(chat, me, &first).await.unwrap());
+
+        db.save_chat_profile(chat.into(), me, &first).await.unwrap();
+        assert!(db.is_chat_profile(chat, me, &first).await.unwrap());
+        assert!(!db.is_chat_profile(chat, me, &second).await.unwrap());
+        assert!(!db.is_chat_profile(other_chat, me, &first).await.unwrap());
+        assert!(!db.is_chat_profile(chat, peer, &first).await.unwrap());
+
+        db.save_chat_profile(chat.into(), me, &second)
+            .await
+            .unwrap();
+        assert!(db.is_chat_profile(chat, me, &second).await.unwrap());
+        assert!(!db.is_chat_profile(chat, me, &first).await.unwrap());
     }
 
     #[tokio::test]
