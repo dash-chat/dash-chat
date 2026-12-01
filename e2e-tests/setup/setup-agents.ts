@@ -52,7 +52,9 @@ import {
 	androidAsksNotificationPermission,
 	androidHasInternet,
 	assertAndroidReachesBakedHost,
+	denyAndroidCameraPermission,
 	denyAndroidNotificationPermission,
+	grantAndroidCameraPermission,
 	isAndroidAppRunning,
 	pocketAndroidDevice,
 	pressAndroidBack,
@@ -278,6 +280,11 @@ export type Agent = WebdriverIO.Browser & {
 	 *  refused without a dialog. Call it between [`stopApp`] and
 	 *  [`startApp`]. Android only. */
 	denyNotificationPermission(): Promise<void>;
+	/** Deny the camera for good, so the app's requests are refused without a
+	 *  dialog. Call it between [`stopApp`] and [`startApp`]. Android only. */
+	denyCameraPermission(): void;
+	/** Grant the camera, as the app's system settings do. Android only. */
+	grantCameraPermission(): void;
 	/** What this agent's device has logged so far in the run, as the harness
 	 *  captured it. */
 	readLog(): string;
@@ -583,6 +590,22 @@ export function makeAgent(b: WebdriverIO.Browser, slot: number): Agent {
 			);
 		}
 		await denyAndroidNotificationPermission(b, deviceUdid(b));
+	};
+	agent.denyCameraPermission = () => {
+		if (agent.platform !== 'android' && agent.platform !== 'android-emulator') {
+			throw new Error(
+				`denyCameraPermission needs android, got ${agent.platform}`,
+			);
+		}
+		denyAndroidCameraPermission(deviceUdid(b));
+	};
+	agent.grantCameraPermission = () => {
+		if (agent.platform !== 'android' && agent.platform !== 'android-emulator') {
+			throw new Error(
+				`grantCameraPermission needs android, got ${agent.platform}`,
+			);
+		}
+		grantAndroidCameraPermission(deviceUdid(b));
 	};
 
 	return agent;
