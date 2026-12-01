@@ -25,7 +25,10 @@ impl crate::Node {
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
         for chat_id in chats {
-            if let Err(err) = self.publish_my_profile_to(chat_id).await {
+            let pushed = self
+                .publish_profile_unless_current(chat_id, profile.clone())
+                .await;
+            if let Err(err) = pushed {
                 warn!(chat_id = ?chat_id.aliased(), ?err, "failed to push my profile to a chat");
             }
         }
@@ -43,12 +46,20 @@ impl crate::Node {
     /// Push my current profile, if I have one, into a chat I just joined or
     /// may publish to again, unless it is the last one I published there.
     pub(crate) async fn publish_my_profile_to(&self, chat_id: ChatId) -> anyhow::Result<()> {
+        match self.my_profile().await? {
+            Some(profile) => self.publish_profile_unless_current(chat_id, profile).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn publish_profile_unless_current(
+        &self,
+        chat_id: ChatId,
+        profile: Profile,
+    ) -> anyhow::Result<()> {
         // Held until the push is processed, which is when the projection
         // learns of it: a second push right behind the first then sees it.
         let _pushing = self.profile_push.lock().await;
-        let Some(profile) = self.my_profile().await? else {
-            return Ok(());
-        };
         let published = self
             .projection
             .is_chat_profile(chat_id, self.device_id(), &profile)

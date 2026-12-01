@@ -672,7 +672,9 @@ async fn test_crossed_requests_settle_on_one_direct_chat_space() {
         .unwrap();
     assert_eq!(alice.get_messages(chat).await.unwrap().len(), 2);
     // Whoever created the space accepted in it too, and pushed one profile.
-    for author in [&alice, &bobbi] {
-        assert_eq!(profiles_in(&alice, author.device_id(), chat).await, 1);
+    for holder in [&alice, &bobbi] {
+        for author in [&alice, &bobbi] {
+            assert_eq!(profiles_in(holder, author.device_id(), chat).await, 1);
+        }
     }
 }

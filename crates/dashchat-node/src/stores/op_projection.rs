@@ -899,6 +899,7 @@ impl OpProjection {
     ) -> anyhow::Result<()> {
         // The last one processed, not the newest by its author's clock: a
         // device's own log is processed in order, and its clock can step back.
+        // Kept for every author, so the projection does not depend on who we are.
         sqlx::query(
             "INSERT OR REPLACE INTO chat_profile_digests (chat_id, device_id, digest) VALUES (?, ?, ?)",
         )

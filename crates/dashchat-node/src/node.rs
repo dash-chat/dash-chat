@@ -988,7 +988,11 @@ impl Node {
             return;
         }
         let running = RunningDirectChatTask { running, key };
-        while tasks.try_join_next().is_some() {}
+        while let Some(ended) = tasks.try_join_next() {
+            if let Err(err) = ended {
+                tracing::warn!(?err, "a direct chat task did not run to its end");
+            }
+        }
         tasks.spawn(async move {
             let _running = running;
             task.await;
@@ -1006,7 +1010,9 @@ impl Node {
     }
 
     /// Wait until the creator of the space `chat_id` has added us to it.
-    async fn admitted_to_space(&self, chat_id: ChatId) -> anyhow::Result<()> {
+    /// Returns whether that took any waiting.
+    async fn admitted_to_space(&self, chat_id: ChatId) -> anyhow::Result<bool> {
+        let mut waited = false;
         loop {
             let changed = self.space_members_changed.notified();
             tokio::pin!(changed);
@@ -1016,9 +1022,10 @@ impl Node {
                 .iter()
                 .any(|(member, _)| *member == self.device_id())
             {
-                return Ok(());
+                return Ok(waited);
             }
             changed.await;
+            waited = true;
         }
     }
 
@@ -1028,9 +1035,10 @@ impl Node {
         let node = self.clone();
         self.spawn_direct_chat_task((DirectChatTask::ProfilePush, chat_id), async move {
             let pushed = async {
-                node.admitted_to_space(chat_id).await?;
-                // An ack due before we could publish here was given up on.
-                node.mark_ack_topic_dirty(chat_id);
+                if node.admitted_to_space(chat_id).await? {
+                    // An ack due before we could publish here was given up on.
+                    node.mark_ack_topic_dirty(chat_id);
+                }
                 node.publish_my_profile_to(chat_id).await
             };
             if let Err(err) = pushed.await {
