@@ -46,7 +46,7 @@ use crate::NodeBlobSource;
 use crate::OnlinePeers;
 use crate::chat::{
     ChatMessageContent, ChatOp, ChatOpKind, EditCandidate, ReplyCandidate, ValidChatOps,
-    collect_deletable_edit_chain, resolve_message_root,
+    collect_deletable_edit_chain, preferred_direct_chat_id, resolve_message_root,
 };
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
@@ -835,16 +835,11 @@ impl Node {
     /// has requested contact.
     ///
     /// When both did, each created a space. Until the two get reconciled, both
-    /// sides settle on the one requested by the lower device id.
+    /// sides settle on the [`preferred_direct_chat_id`] of them.
     pub async fn direct_chat_id(&self, peer: DeviceId) -> anyhow::Result<Option<DirectChatId>> {
         let spaces = self.projection.direct_chat_spaces(peer).await?;
-        let preferred_requester = self.device_id().min(peer);
-        let known = spaces
-            .iter()
-            .find(|(_, requester)| *requester == preferred_requester)
-            .or(spaces.first())
-            .map(|(space, _)| *space);
-        match known {
+        let space_ids: Vec<DirectChatId> = spaces.iter().map(|(space, _)| *space).collect();
+        match preferred_direct_chat_id(&space_ids) {
             Some(space) => Ok(Some(space)),
             // Our own request, if it has not been processed.
             None => self.local_store.created_direct_chat_space(peer).await,
@@ -928,7 +923,7 @@ impl Node {
     }
 
     /// Run [`Self::admit_to_direct_chat`] in the background, since the key
-    /// bundle of someone whose code we scanned only arrives with their answer.
+    /// bundle of someone whose code we scanned arrives via sync at a later time.
     pub(crate) async fn spawn_direct_chat_admission(&self, peer: DeviceId, chat_id: DirectChatId) {
         let node = self.clone();
         tokio::spawn(async move {
