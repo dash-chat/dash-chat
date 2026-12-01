@@ -209,3 +209,32 @@ scene('error-scanned-own-code', {
 		await page.getByTestId('qr-scan-error').first().waitFor();
 	},
 });
+
+scene('error-scanned-code-unexpected', {
+	backend: () => {
+		const backend = backendWhereTheCameraIs('granted');
+		backend.answers('plugin:barcode-scanner|scan', {
+			content: 'https://dashchat.org/add-contact/some-code',
+		});
+		backend.fails('add_contact');
+		return backend;
+	},
+	route: addContact,
+	prepare: async page => {
+		await openTheScanTab(page);
+		await page.getByTestId('qr-scan-error').first().waitFor();
+	},
+});
+
+scene('error-camera-scan-failed', {
+	backend: () => {
+		const backend = backendWhereTheCameraIs('granted');
+		backend.fails('plugin:barcode-scanner|scan');
+		return backend;
+	},
+	route: addContact,
+	prepare: async page => {
+		await openTheScanTab(page);
+		await page.getByTestId('qr-scanner-retry').first().waitFor();
+	},
+});
