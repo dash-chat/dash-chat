@@ -22,6 +22,11 @@ export interface Settings {
 
 export type { ColorScheme, ColorSchemePreference };
 
+export type LanBlocked =
+	| 'host_unreachable'
+	| 'network_unreachable'
+	| 'permission_denied';
+
 export interface ISettingsClient {
 	colorSchemePreference(): ReactivePromise<ColorSchemePreference>;
 	colorScheme(): ColorScheme;

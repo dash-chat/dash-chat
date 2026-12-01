@@ -10,6 +10,7 @@ import type {
 	ColorScheme,
 	ColorSchemePreference,
 	ISettingsClient,
+	LanBlocked,
 	Settings,
 } from './settings-client.js';
 
@@ -47,10 +48,15 @@ export class SettingsStore {
 		return settings.local_mailbox_enabled;
 	});
 
+	lanBlocked: ReactiveFn<ReactivePromise<LanBlocked | null>, []> = reactive(
+		async () =>
+			await subscribe<LanBlocked | null>('subscribe_to_lan_multicast_blocked'),
+	);
+
 	localHubBlocked: ReactiveFn<ReactivePromise<boolean>, []> = reactive(
 		async () => {
 			if (!(await this.localMailboxEnabled())) return false;
-			return await subscribe<boolean>('subscribe_to_lan_multicast_blocked');
+			return (await this.lanBlocked()) !== null;
 		},
 	);
 

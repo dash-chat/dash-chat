@@ -3,9 +3,11 @@
 	import internetFailedSvg from '$lib/assets/connection-mode/internet-failed.svg?raw';
 	import internetSearchingSvg from '$lib/assets/connection-mode/internet-searching.svg?raw';
 	import localHubCenteredSvg from '$lib/assets/connection-mode/local-hub-centered.svg?raw';
+	import localHubFailedSvg from '$lib/assets/connection-mode/local-hub-failed.svg?raw';
 	import localHubConnectedSvg from '$lib/assets/connection-mode/local-hub-connected.svg?raw';
 	import localHubNotFoundSvg from '$lib/assets/connection-mode/local-hub-not-found.svg?raw';
 	import phoneToPhoneCenteredSvg from '$lib/assets/connection-mode/phone-to-phone-centered.svg?raw';
+	import phoneToPhoneFailedSvg from '$lib/assets/connection-mode/phone-to-phone-failed.svg?raw';
 	import phoneToPhoneConnectedSvg from '$lib/assets/connection-mode/phone-to-phone-connected.svg?raw';
 	import phoneToPhoneNotFoundSvg from '$lib/assets/connection-mode/phone-to-phone-not-found.svg?raw';
 	import isolationSvg from '$lib/assets/connection-status/isolation.svg?raw';
@@ -14,15 +16,28 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import { wrapPathInSvg } from '$lib/utils/icon';
 	import { mdiArrowLeft } from '@mdi/js';
-	import { Dialog, Link, List, ListItem } from 'konsta/svelte';
+	import { Button, Dialog, Link, List, ListItem } from 'konsta/svelte';
+	import { showToast } from '$lib/utils/toasts';
 	import type { ConnectionModes, InternetStatus } from './connection-status';
 	import type { ConnectionModeStatus } from './connection-status-tags';
+	import {
+		lanBlockedCauseDescriptions,
+		lanBlockedCauseHelp,
+		openLanBlockedCauseSettings,
+		type LanBlockedCause,
+	} from './lan-blocked-cause';
 
 	let {
 		opened = $bindable(false),
 		isolated,
 		modes,
-	}: { opened: boolean; isolated: boolean; modes: ConnectionModes } = $props();
+		lanBlockedCause,
+	}: {
+		opened: boolean;
+		isolated: boolean;
+		modes: ConnectionModes;
+		lanBlockedCause: LanBlockedCause | null;
+	} = $props();
 
 	const internetModeStatuses: Record<InternetStatus, ConnectionModeStatus> = {
 		connected: 'connected',
@@ -54,6 +69,7 @@
 		title: string;
 		description: string;
 		help: string[];
+		openSettings: (() => Promise<void>) | undefined;
 	}
 
 	let helpFor: ModeWithHelp | undefined = $state();
@@ -62,38 +78,88 @@
 		if (opened) helpFor = undefined;
 	});
 
-	const localHubConnected = $derived(modes.reachableLocalHubsCount > 0);
-	const phoneToPhoneConnected = $derived(modes.onlinePeersCount > 0);
+	function lanModeStatus(connected: boolean): ConnectionModeStatus {
+		if (connected) return 'connected';
+		return lanBlockedCause === null ? 'searching' : 'failed';
+	}
+
+	function lanModeOpenSettings(
+		status: ConnectionModeStatus,
+	): (() => Promise<void>) | undefined {
+		if (lanBlockedCause === null || status !== 'failed') return undefined;
+		return openLanBlockedCauseSettings[lanBlockedCause];
+	}
+
+	const localHubStatus = $derived(
+		lanModeStatus(modes.reachableLocalHubsCount > 0),
+	);
+	const phoneToPhoneStatus = $derived(
+		lanModeStatus(modes.onlinePeersCount > 0),
+	);
 
 	const modesWithHelp: Record<ModeWithHelp, ModeWithHelpView> = $derived({
 		'local-hub': {
-			status: localHubConnected ? 'connected' : 'searching',
-			icon: localHubConnected ? localHubConnectedSvg : localHubNotFoundSvg,
+			status: localHubStatus,
+			icon: {
+				connected: localHubConnectedSvg,
+				searching: localHubNotFoundSvg,
+				failed: localHubFailedSvg,
+			}[localHubStatus],
 			helpIcon: localHubCenteredSvg,
 			title: m.connectionModeLocalHubTitle(),
-			description: localHubConnected
-				? m.connectionModeLocalHubConnected({
-						count: modes.reachableLocalHubsCount,
-					})
-				: m.connectionModeLocalHubNotFound(),
-			help: [m.connectionModeLocalHubHelp(), m.connectionModeLocalHubWifiOff()],
+			description:
+				localHubStatus === 'connected'
+					? m.connectionModeLocalHubConnected({
+							count: modes.reachableLocalHubsCount,
+						})
+					: lanBlockedCause !== null && localHubStatus === 'failed'
+						? lanBlockedCauseDescriptions[lanBlockedCause]()
+						: m.connectionModeLocalHubNotFound(),
+			help:
+				lanBlockedCause !== null && localHubStatus === 'failed'
+					? lanBlockedCauseHelp[lanBlockedCause]()
+					: [m.connectionModeLocalHubHelp(), m.connectionModeLocalHubWifiOff()],
+			openSettings: lanModeOpenSettings(localHubStatus),
 		},
 		'phone-to-phone': {
-			status: phoneToPhoneConnected ? 'connected' : 'searching',
-			icon: phoneToPhoneConnected
-				? phoneToPhoneConnectedSvg
-				: phoneToPhoneNotFoundSvg,
+			status: phoneToPhoneStatus,
+			icon: {
+				connected: phoneToPhoneConnectedSvg,
+				searching: phoneToPhoneNotFoundSvg,
+				failed: phoneToPhoneFailedSvg,
+			}[phoneToPhoneStatus],
 			helpIcon: phoneToPhoneCenteredSvg,
 			title: m.connectionModePhoneToPhoneTitle(),
-			description: phoneToPhoneConnected
-				? m.connectionModePhoneToPhoneFound({ count: modes.onlinePeersCount })
-				: m.connectionModePhoneToPhoneNotFound(),
-			help: [
-				m.connectionModePhoneToPhoneHelp(),
-				m.connectionModePhoneToPhoneWifiOff(),
-			],
+			description:
+				phoneToPhoneStatus === 'connected'
+					? m.connectionModePhoneToPhoneFound({
+							count: modes.onlinePeersCount,
+						})
+					: lanBlockedCause !== null && phoneToPhoneStatus === 'failed'
+						? lanBlockedCauseDescriptions[lanBlockedCause]()
+						: m.connectionModePhoneToPhoneNotFound(),
+			help:
+				lanBlockedCause !== null && phoneToPhoneStatus === 'failed'
+					? lanBlockedCauseHelp[lanBlockedCause]()
+					: [
+							m.connectionModePhoneToPhoneHelp(),
+							m.connectionModePhoneToPhoneWifiOff(),
+						],
+			openSettings: lanModeOpenSettings(phoneToPhoneStatus),
 		},
 	});
+
+	const helpOpenSettings = $derived(
+		helpFor === undefined ? undefined : modesWithHelp[helpFor].openSettings,
+	);
+
+	async function openSettings(open: () => Promise<void>) {
+		try {
+			await open();
+		} catch (e) {
+			showToast(m.errorUnexpected(), 'unexpected', e);
+		}
+	}
 
 	function closeOnEscape(event: KeyboardEvent) {
 		if (opened && event.key === 'Escape') opened = false;
@@ -195,6 +261,17 @@
 					{#each modesWithHelp[helpFor].help as paragraph}
 						<p class="text-wrap">{paragraph}</p>
 					{/each}
+					{#if helpOpenSettings !== undefined}
+						{@const open = helpOpenSettings}
+						<Button
+							rounded
+							tonal
+							onClick={() => openSettings(open)}
+							data-testid="connection-mode-open-settings"
+						>
+							{m.settings()}
+						</Button>
+					{/if}
 				</div>
 			{:else}
 				<!-- Bleeds into the dialog's padding by the items' own inset, so
