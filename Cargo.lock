@@ -2123,7 +2123,7 @@ dependencies = [
 
 [[package]]
 name = "dash-chat"
-version = "0.23.1"
+version = "0.22.6"
 dependencies = [
  "android_logger",
  "anyhow",
