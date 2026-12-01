@@ -43,18 +43,11 @@ impl crate::Node {
     /// Push my current profile, if I have one, into a chat I just joined or
     /// may publish to again, unless it is the last one I published there.
     pub(crate) async fn publish_my_profile_to(&self, chat_id: ChatId) -> anyhow::Result<()> {
-        // One push per chat at a time, held until it is processed, which is
-        // when the projection has it: a second one right behind it then sees
-        // it. My profile is read under the lock, or a push that waited its
-        // turn would put back one I have changed meanwhile.
-        let pushing = self
-            .profile_push
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(chat_id)
-            .or_default()
-            .clone();
-        let _pushing = pushing.lock().await;
+        // Held until the push is processed, which is when the projection has
+        // it: a second one right behind it then sees it. My profile is read
+        // under the lock, or a push that waited its turn would put back one
+        // I have changed meanwhile.
+        let _pushing = self.direct_chats.pushing_profile_to(chat_id).await;
         if let Some(profile) = self.my_profile_missing_in(chat_id).await? {
             self.publish_profile_to(chat_id, profile).await?;
         }

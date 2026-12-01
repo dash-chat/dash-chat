@@ -297,8 +297,6 @@ pub struct Node {
 
     // Items largely to do with creation of direct chat space
     direct_chats: DirectChats,
-    direct_chat_admission: Arc<Mutex<()>>,
-    profile_push: Arc<std::sync::Mutex<HashMap<ChatId, Arc<Mutex<()>>>>>,
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
@@ -532,8 +530,6 @@ impl Node {
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
             direct_chats: DirectChats::new(),
-            direct_chat_admission: Default::default(),
-            profile_push: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
         };
@@ -918,7 +914,7 @@ impl Node {
             return Ok(());
         }
         self.keybundle_of(peer).await?;
-        let _admitting = self.direct_chat_admission.lock().await;
+        let _admitting = self.direct_chats.admitting().await;
         let is_member = self
             .space_members(chat_id.into())
             .await?

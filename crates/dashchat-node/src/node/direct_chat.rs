@@ -1,7 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{Mutex, Notify, OwnedMutexGuard};
 use tokio::task::JoinSet;
 
 use crate::ChatId;
@@ -14,6 +14,8 @@ pub(super) struct DirectChats {
     tasks: Arc<Mutex<Option<JoinSet<()>>>>,
     running: Arc<std::sync::Mutex<HashSet<(ChatTask, ChatId)>>>,
     pub(super) space_members_changed: Arc<Notify>,
+    admission: Arc<Mutex<()>>,
+    profile_pushes: Arc<std::sync::Mutex<HashMap<ChatId, Arc<Mutex<()>>>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -43,7 +45,27 @@ impl DirectChats {
             tasks: Arc::new(Mutex::new(Some(JoinSet::new()))),
             running: Default::default(),
             space_members_changed: Default::default(),
+            admission: Default::default(),
+            profile_pushes: Default::default(),
         }
+    }
+
+    /// Held while admitting someone to a direct chat space, so two
+    /// admissions of the same peer do not both add them.
+    pub(super) async fn admitting(&self) -> OwnedMutexGuard<()> {
+        self.admission.clone().lock_owned().await
+    }
+
+    /// Held while pushing a profile to the chat: one push per chat at a time.
+    pub(super) async fn pushing_profile_to(&self, chat_id: ChatId) -> OwnedMutexGuard<()> {
+        let pushing = self
+            .profile_pushes
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entry(chat_id)
+            .or_default()
+            .clone();
+        pushing.lock_owned().await
     }
 
     /// Run `task` in the background unless one doing the same for the chat
