@@ -2269,11 +2269,27 @@ impl Node {
                 .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?,
         };
 
+        self.publish(
+            inbox_topic.topic,
+            Payload::Inbox(InboxPayload::ContactRequest {
+                profile,
+                keybundle,
+                agent_id: self.agent_id(),
+                reply_topic: reply_inbox.topic.clone(),
+                recipient: contact.device_pubkey,
+                direct_chat_id: direct_chat_topic_id,
+            }),
+            Some(&format!(
+                "add_contact/contact_request({:?})",
+                contact.device_pubkey.aliased()
+            )),
+        )
+        .await
+        .map_err(|e| Error::AuthorOperation(e.to_string()))?;
+
         // Our request lives only on this (possibly shared) inbox, so we keep
         // serving it across restarts — but only until the owner accepts or the
         // first restart after the code expires, not for good like the owner does.
-        // Recorded before publishing, so a request that went out is never
-        // taken as unsent.
         // TODO: make this more private. Rejoining the inbox's gossip overlay
         // shows us to (and syncs us the requests of) everyone else who scanned
         // the same QR; sync the topic only with its owner's node instead, and
@@ -2282,38 +2298,6 @@ impl Node {
             .add_requested_inbox_topic(inbox_topic.clone(), contact.device_pubkey)
             .await
             .map_err(|e| Error::AddActiveInbox(format!("{e}")))?;
-
-        let published = self
-            .publish(
-                inbox_topic.topic,
-                Payload::Inbox(InboxPayload::ContactRequest {
-                    profile,
-                    keybundle,
-                    agent_id: self.agent_id(),
-                    reply_topic: reply_inbox.topic.clone(),
-                    recipient: contact.device_pubkey,
-                    direct_chat_id: direct_chat_topic_id,
-                }),
-                Some(&format!(
-                    "add_contact/contact_request({:?})",
-                    contact.device_pubkey.aliased()
-                )),
-            )
-            .await;
-        if let Err(err) = published {
-            // Or the next scan would take the request as already sent.
-            // TODO(ACID): a request that was published and then failed to be
-            // processed is forgotten too, and one cut short before this runs
-            // is kept without having been sent.
-            let forgotten = self
-                .local_store
-                .remove_requested_inbox_topic(inbox_topic.topic)
-                .await;
-            if let Err(err) = forgotten {
-                tracing::warn!(?err, "failed to forget a contact request that was not sent");
-            }
-            return Err(Error::AuthorOperation(err.to_string()).into());
-        }
 
         // Record a pending request in our own device group so the UI can show a
         // placeholder chat until the owner's ack arrives. Keyed on the owner's

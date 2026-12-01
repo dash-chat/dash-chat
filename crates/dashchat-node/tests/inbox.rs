@@ -608,6 +608,80 @@ async fn test_start_makes_up_for_a_profile_push_that_never_ran() {
     .unwrap();
 }
 
+/// A read-only node (the push extension) leaves a missing profile push to
+/// the app, also once it is admitted to the chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_read_only_node_pushes_no_profile() {
+    dashchat_node::testing::setup_tracing(&TRACING_FILTER, true);
+
+    let poll = PollConfig::seconds(20);
+    let mailbox = mailbox_client::backends::mem::MemMailbox::<mailbox::MailboxOperation>::new();
+    let alice = TestNode::new(mailbox_only_config(), "alice")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    let bobbi = TestNode::new(mailbox_only_config(), "bobbi")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+
+    let qr = alice.create_add_contact_qr_code().await.unwrap();
+    let AddContactResult::NewRequest(chat) = bobbi.add_contact(qr).await.unwrap() else {
+        panic!("bobbi's scan must send a request");
+    };
+    poll.wait_for(|| async {
+        alice
+            .direct_chat_id(bobbi.device_id())
+            .await
+            .unwrap()
+            .map(|_| ())
+            .ok_or("bobbi's request has not reached alice")
+    })
+    .await
+    .unwrap();
+    let bobbi_agent = bobbi.agent_id();
+    let bobbi_dir = bobbi.shutdown().await;
+
+    let topics_before = mailbox.log_heights().await.len();
+    alice.accept_contact(bobbi_agent).await.unwrap();
+    poll.wait_for(|| async {
+        (mailbox.log_heights().await.len() > topics_before)
+            .then_some(())
+            .ok_or("alice's acceptance has not reached the mailbox")
+    })
+    .await
+    .unwrap();
+    let alice_dir = alice.shutdown().await;
+
+    let _bobbi = TestNode::new_at_path(mailbox_only_config(), "bobbi", bobbi_dir)
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    let mut read_only = mailbox_only_config();
+    read_only.read_only = true;
+    read_only.enable_message_acks = false;
+    let extension = TestNode::new_at_path(read_only, "alice-extension", alice_dir)
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+
+    poll.wait_for(|| async {
+        let members = extension.space_members(chat.into()).await.unwrap();
+        members
+            .iter()
+            .any(|(member, _)| *member == extension.device_id())
+            .then_some(())
+            .ok_or("alice is not admitted to the chat yet")
+    })
+    .await
+    .unwrap();
+    assert!(!extension.has_running_chat_tasks());
+    assert_eq!(
+        profiles_in(&extension, extension.device_id(), chat).await,
+        0
+    );
+}
+
 /// Alice and Bobbi scan each other's codes before either request arrives, so
 /// each created a space for the chat. Both must end up talking in the same one.
 #[tokio::test(flavor = "multi_thread")]
