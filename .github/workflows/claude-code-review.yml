@@ -10,16 +10,30 @@ on:
     #   - "src/**/*.js"
     #   - "src/**/*.jsx"
 
-concurrency:
-  group: claude-review-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
-
 jobs:
-  claude-review:
+  gate:
+    # A review request only counts when it is the first one pending, so adding
+    # more reviewers to a PR that already has one does not start another review.
     if: |
       github.event.pull_request.draft == false &&
       (github.event.pull_request.requested_reviewers[0] != null ||
-       github.event.pull_request.requested_teams[0] != null)
+       github.event.pull_request.requested_teams[0] != null) &&
+      (github.event.action != 'review_requested' ||
+       (github.event.requested_reviewer != null &&
+        github.event.requested_reviewer.id == github.event.pull_request.requested_reviewers[0].id) ||
+       (github.event.requested_team != null &&
+        github.event.pull_request.requested_reviewers[0] == null &&
+        github.event.requested_team.id == github.event.pull_request.requested_teams[0].id))
+    runs-on: ubuntu-latest
+    steps:
+      - run: 'true'
+
+  claude-review:
+    needs: gate
+    # Gated-out runs get a group of their own so they never cancel a review in progress.
+    concurrency:
+      group: claude-review-${{ github.event.pull_request.number }}-${{ needs.gate.result == 'success' && 'gated-in' || github.run_id }}
+      cancel-in-progress: true
 
     # Optional: Filter by PR author
     # if: |
