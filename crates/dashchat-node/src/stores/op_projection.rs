@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use crate::{AckedOp, ChatId, ChatPayload, DeviceGroupPayload, InboxPayload, Payload, Topic};
+use crate::{AckedOp, ChatId, ChatPayload, DeviceGroupPayload, InboxPlaintext, Payload, Topic};
 use crate::{
     AgentId, DeleteCandidate, DeviceId, Profile, SystemNotification, TopicId, forward_edit_closure,
 };
@@ -559,19 +559,24 @@ impl OpProjection {
 
             // ACID: TODO: it's not correct to unconditionally save contact info here.
             //             This needs to be limited to only accepted requests.
-            Payload::Inbox(InboxPayload::ContactRequest {
-                agent_id, profile, ..
-            })
-            | Payload::Inbox(InboxPayload::ContactRequestAccept {
-                agent_id, profile, ..
-            }) => {
-                self.save_agent_mapping(author, *agent_id).await?;
-                self.save_profile(author, profile.clone(), operation_timestamp(operation))
-                    .await?;
-                Some(SystemNotification::AgentsIntroduced {
-                    agents: BTreeMap::from([(author, *agent_id)]),
-                })
-            }
+            Payload::Inbox(sealed) => match node.0.open_inbox(topic, author, sealed) {
+                Ok(
+                    InboxPlaintext::ContactRequest {
+                        agent_id, profile, ..
+                    }
+                    | InboxPlaintext::ContactRequestAccept {
+                        agent_id, profile, ..
+                    },
+                ) => {
+                    self.save_agent_mapping(author, agent_id).await?;
+                    self.save_profile(author, profile, operation_timestamp(operation))
+                        .await?;
+                    Some(SystemNotification::AgentsIntroduced {
+                        agents: BTreeMap::from([(author, agent_id)]),
+                    })
+                }
+                Err(_) => None,
+            },
 
             _ => {
                 // Nothing to do.

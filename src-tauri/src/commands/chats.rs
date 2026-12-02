@@ -202,7 +202,7 @@ pub async fn get_group_control_log(
         .await
         .map_err(|e| format!("Failed to get group control log: {e:?}"))?;
     ops.into_iter()
-        .map(|op| simplify(chat_id.into(), op.hash, op.header, op.body))
+        .map(|op| simplify(&node, chat_id.into(), op.hash, op.header, op.body))
         .collect::<anyhow::Result<Vec<SimplifiedOperation>>>()
         .map_err(|e| format!("{e:?}"))
 }

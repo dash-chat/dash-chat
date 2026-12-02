@@ -181,7 +181,12 @@ pub async fn build_notification_data(
         Payload::Chat(dashchat_node::ChatPayload::Message(content)) => {
             chat_message_notification(node, topic, sender_device_id, content, id).await
         }
-        Payload::Inbox(dashchat_node::InboxPayload::ContactRequest { profile, .. }) => {
+        Payload::Inbox(sealed) => {
+            let Ok(dashchat_node::InboxPlaintext::ContactRequest { profile, .. }) =
+                node.open_inbox(topic, sender_device_id, sealed)
+            else {
+                return None;
+            };
             // Entering someone's link publishes into the inbox their QR code
             // advertises, which subscribes us to it — so the requests other
             // people send them arrive on our device too. Only the inbox's

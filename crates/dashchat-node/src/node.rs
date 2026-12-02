@@ -50,13 +50,14 @@ use crate::chat::{
 };
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
-use crate::payload::{ChatPayload, InboxPayload, Payload};
+use crate::payload::{ChatPayload, InboxPayload, InboxPlaintext, Payload};
 use crate::stores::{LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation};
 use crate::topic::{Topic, TopicId, kind};
 use crate::{
     AgentId, AsBody, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupId,
     DeviceGroupPayload, DeviceId, DirectChatId, EditMessageError, FakeAgentId, MediaBundle,
-    MediaMetadata, OutgoingFile, OutgoingMedia, PendingContactRequest, SendMessageError,
+    MediaMetadata, OutgoingFile, OutgoingMedia, PendingContactRequest, SealContext, SealError,
+    Sealed, SendMessageError,
 };
 use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
 use tracing::error;
@@ -643,6 +644,45 @@ impl Node {
 
     pub fn device_id(&self) -> DeviceId {
         self.node_keys.device_id()
+    }
+
+    /// Encrypt an inbox message this device publishes on `topic`, so that
+    /// only `recipient` can read it.
+    fn seal_inbox(
+        &self,
+        topic: Topic<kind::Inbox>,
+        recipient: DeviceId,
+        plaintext: &InboxPlaintext,
+    ) -> Result<Payload, SealError> {
+        let context = SealContext {
+            topic: topic.into(),
+            sender: self.device_id(),
+            recipient,
+        };
+        Ok(Payload::Inbox(InboxPayload(Sealed::seal(
+            plaintext, &context,
+        )?)))
+    }
+
+    /// Decrypt an inbox message that `author` published on `topic`. Fails for
+    /// every message not addressed to this device, our own included.
+    pub fn open_inbox(
+        &self,
+        topic: TopicId,
+        author: DeviceId,
+        payload: &InboxPayload,
+    ) -> Result<InboxPlaintext, SealError> {
+        payload.0.decode(&self.node_keys.private_key, topic, author)
+    }
+
+    /// The inbox message a notification carries, when it is addressed to
+    /// this device.
+    pub fn inbox_message(&self, notification: &OpNotification) -> Option<InboxPlaintext> {
+        let Some(Payload::Inbox(sealed)) = &notification.payload else {
+            return None;
+        };
+        let author = DeviceId::from(notification.header.verifying_key);
+        self.open_inbox(notification.topic, author, sealed).ok()
     }
 
     pub fn fake_agent_id(&self) -> FakeAgentId {
@@ -2038,14 +2078,21 @@ impl Node {
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
 
+        let request = self
+            .seal_inbox(
+                inbox_topic.topic,
+                contact.device_pubkey,
+                &InboxPlaintext::ContactRequest {
+                    profile,
+                    keybundle,
+                    agent_id: self.agent_id(),
+                    reply_topic: reply_inbox.topic.clone(),
+                },
+            )
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
         self.publish(
             inbox_topic.topic,
-            Payload::Inbox(InboxPayload::ContactRequest {
-                profile,
-                keybundle,
-                agent_id: self.agent_id(),
-                reply_topic: reply_inbox.topic.clone(),
-            }),
+            request,
             Some(&format!(
                 "add_contact/contact_request({:?})",
                 contact.device_pubkey.aliased()
@@ -2174,7 +2221,7 @@ impl Node {
             .await
     }
 
-    /// Scan our advertised inbox logs for a pending [`InboxPayload::ContactRequest`]
+    /// Scan our advertised inbox logs for a pending [`InboxPlaintext::ContactRequest`]
     /// from `agent_id`'s `device_id` and return its private reply topic, so [`Self::accept_contact`]
     /// can send our acceptance there. Returns `None` if no matching request is stored.
     async fn find_contact_request_reply_topic(
@@ -2192,11 +2239,14 @@ impl Node {
             let log_id = LogId::from_topic(*inbox.topic);
             for op in self.op_store.get_log(&device_id, &log_id, None).await? {
                 let Ok(Some(body)) = op.body else { continue };
-                let Ok(Payload::Inbox(InboxPayload::ContactRequest {
+                let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(&body) else {
+                    continue;
+                };
+                let Ok(InboxPlaintext::ContactRequest {
                     agent_id: req_agent,
                     reply_topic,
                     ..
-                })) = Payload::try_from_body(&body)
+                }) = self.open_inbox(*inbox.topic, device_id, &sealed)
                 else {
                     continue;
                 };
@@ -2237,17 +2287,20 @@ impl Node {
             .keybundle()
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-        self.publish(
-            reply_topic,
-            Payload::Inbox(InboxPayload::ContactRequestAccept {
-                profile,
-                keybundle,
-                agent_id: self.agent_id(),
-            }),
-            Some("reply_to_contact_request"),
-        )
-        .await
-        .map_err(|e| Error::AuthorOperation(e.to_string()))?;
+        let accept = self
+            .seal_inbox(
+                reply_topic,
+                requester,
+                &InboxPlaintext::ContactRequestAccept {
+                    profile,
+                    keybundle,
+                    agent_id: self.agent_id(),
+                },
+            )
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
+        self.publish(reply_topic, accept, Some("reply_to_contact_request"))
+            .await
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
         // Only once published: a saved reply topic is no longer answered, so
         // saving it first would leave a retry after a failed publish silent.
         if let Err(err) = self
@@ -3080,12 +3133,18 @@ mod forged_contact_request_tests {
         mallory
             .publish(
                 alice_inbox.topic,
-                Payload::Inbox(InboxPayload::ContactRequest {
-                    profile: mallory.my_profile().await.unwrap().unwrap(),
-                    keybundle: mallory.keybundle().await.unwrap(),
-                    agent_id: bobbi.agent_id(),
-                    reply_topic: Topic::inbox(),
-                }),
+                mallory
+                    .seal_inbox(
+                        alice_inbox.topic,
+                        qr.device_pubkey,
+                        &InboxPlaintext::ContactRequest {
+                            profile: mallory.my_profile().await.unwrap().unwrap(),
+                            keybundle: mallory.keybundle().await.unwrap(),
+                            agent_id: bobbi.agent_id(),
+                            reply_topic: Topic::inbox(),
+                        },
+                    )
+                    .unwrap(),
                 None,
             )
             .await
@@ -3135,12 +3194,18 @@ mod forged_contact_request_tests {
         mallory
             .publish(
                 alice_inbox.topic,
-                Payload::Inbox(InboxPayload::ContactRequest {
-                    profile: mallory.my_profile().await.unwrap().unwrap(),
-                    keybundle: mallory.keybundle().await.unwrap(),
-                    agent_id: mallory.agent_id(),
-                    reply_topic: alice_inbox.topic,
-                }),
+                mallory
+                    .seal_inbox(
+                        alice_inbox.topic,
+                        qr.device_pubkey,
+                        &InboxPlaintext::ContactRequest {
+                            profile: mallory.my_profile().await.unwrap().unwrap(),
+                            keybundle: mallory.keybundle().await.unwrap(),
+                            agent_id: mallory.agent_id(),
+                            reply_topic: alice_inbox.topic,
+                        },
+                    )
+                    .unwrap(),
                 None,
             )
             .await

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::chat::ChatId;
 use crate::topic::{Topic, kind};
-use crate::{AgentId, AsBody, Cbor, ChatMessageContent, ChatReaction, DeviceId};
+use crate::{AgentId, AsBody, Cbor, ChatMessageContent, ChatReaction, DeviceId, Sealed};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
@@ -33,9 +33,15 @@ impl Profile {
     }
 }
 
+/// What travels on an inbox topic: an [`InboxPlaintext`] only the device it
+/// is addressed to can read. Inboxes are not spaces, so nothing else
+/// encrypts them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxPayload(pub Sealed<InboxPlaintext>);
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
-pub enum InboxPayload {
+pub enum InboxPlaintext {
     /// Invites the recipient to add the sender as a contact. `reply_topic` is a
     /// private inbox the sender created for this exchange; the recipient sends
     /// its `ContactRequestAccept` there rather than on the (possibly shared)
@@ -62,6 +68,8 @@ pub enum InboxPayload {
         agent_id: AgentId,
     },
 }
+
+impl Cbor for InboxPlaintext {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupInfo {
