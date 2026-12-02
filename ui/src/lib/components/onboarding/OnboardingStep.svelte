@@ -3,7 +3,7 @@
 	import { Navbar, NavbarBackLink, Page } from 'konsta/svelte';
 	import FixedActionButton from '$lib/components/FixedActionButton.svelte';
 	import { m } from '$lib/paraglide/messages.js';
-	import { scrollToEndAboveKeyboard } from '$lib/actions/scroll-to-end-above-keyboard';
+	import FormAboveKeyboard from '$lib/components/FormAboveKeyboard.svelte';
 
 	interface Props {
 		illustration: string;
@@ -27,24 +27,17 @@
 		children,
 	}: Props = $props();
 
-	let scroller: HTMLDivElement | null = $state(null);
+	let scrolledUnder = $state(false);
 </script>
 
 <Page class="pb-keyboard-safe flex flex-col">
-	<!-- Konsta only attaches its scroll listener on mount. -->
-	{#if scroller}
-		<Navbar scrollEl={scroller} transparent={true}>
-			{#snippet left()}
-				<NavbarBackLink onClick={onBack} data-testid="{testId}-back" />
-			{/snippet}
-		</Navbar>
-	{/if}
+	<Navbar transparent={!scrolledUnder}>
+		{#snippet left()}
+			<NavbarBackLink onClick={onBack} data-testid="{testId}-back" />
+		{/snippet}
+	</Navbar>
 
-	<div
-		class="column min-h-0 flex-1 overflow-y-auto"
-		bind:this={scroller}
-		use:scrollToEndAboveKeyboard
-	>
+	<FormAboveKeyboard bind:scrolledUnder>
 		<div
 			class="center-in-desktop column gap-2 p-2 {aboveContinue === undefined
 				? 'pb-24'
@@ -59,7 +52,7 @@
 			</h1>
 			{@render children()}
 		</div>
-	</div>
+	</FormAboveKeyboard>
 
 	<FixedActionButton
 		wide

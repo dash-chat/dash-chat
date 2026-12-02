@@ -10,7 +10,7 @@
 	import AvatarPicker from './AvatarPicker.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { showToast } from '$lib/utils/toasts';
-	import { scrollToEndAboveKeyboard } from '$lib/actions/scroll-to-end-above-keyboard';
+	import FormAboveKeyboard from '$lib/components/FormAboveKeyboard.svelte';
 	import { isAndroid, isMobile } from '$lib/utils/environment';
 	import {
 		Page,
@@ -105,7 +105,7 @@
 
 	const NAME_INPUT_ID = 'create-profile-name-input';
 
-	let scroller: HTMLDivElement | null = $state(null);
+	let scrolledUnder = $state(false);
 
 	// Focus name input when rendering the page
 	$effect(() => {
@@ -123,32 +123,21 @@
 			saveDisabled={!pickerHasChanges}
 		/>
 	{:else}
-		<!-- Konsta only attaches its scroll listener on mount. -->
-		{#if scroller}
-			<Navbar
-				scrollEl={scroller}
-				title={m.setProfile()}
-				titleClass="opacity1"
-				transparent={true}
-			>
-				{#snippet left()}
-					{#if onBack}
-						<NavbarBackLink
-							onClick={onBack}
-							data-testid="create-profile-back"
-						/>
-					{/if}
-				{/snippet}
-
-				{#snippet subtitle()}{/snippet}
-			</Navbar>
-		{/if}
-
-		<div
-			class="column min-h-0 flex-1 overflow-y-auto"
-			bind:this={scroller}
-			use:scrollToEndAboveKeyboard
+		<Navbar
+			title={m.setProfile()}
+			titleClass="opacity1"
+			transparent={!scrolledUnder}
 		>
+			{#snippet left()}
+				{#if onBack}
+					<NavbarBackLink onClick={onBack} data-testid="create-profile-back" />
+				{/if}
+			{/snippet}
+
+			{#snippet subtitle()}{/snippet}
+		</Navbar>
+
+		<FormAboveKeyboard bind:scrolledUnder>
 			<div class="center-in-desktop column gap-2 p-2 pb-24">
 				<span class="quiet px-4 py-2" class:pt-4={theme === 'ios'}>
 					{m.setProfileExplanation()}
@@ -201,7 +190,7 @@
 					></ListInput>
 				</List>
 			</div>
-		</div>
+		</FormAboveKeyboard>
 
 		<FixedActionButton
 			wide
