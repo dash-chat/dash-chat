@@ -340,7 +340,7 @@ async function readWifiInfo(b: WebdriverIO.Browser): Promise<WifiInfo> {
 					r: Reply<{ ssid: string; address: string; prefixLength: number }>,
 				) => void,
 			) => {
-				window.__test.wifi.current().then(
+				window.__test.wifi.network().then(
 					ok => done({ ok }),
 					e => done({ err: String(e) }),
 				);

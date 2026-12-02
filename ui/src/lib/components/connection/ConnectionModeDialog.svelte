@@ -18,8 +18,13 @@
 	import { mdiArrowLeft } from '@mdi/js';
 	import { Button, Dialog, Link, List, ListItem } from 'konsta/svelte';
 	import { showToast } from '$lib/utils/toasts';
-	import type { ConnectionModes, InternetStatus } from './connection-status';
+	import {
+		isWifiWithoutInternet,
+		type ConnectionModes,
+		type InternetStatus,
+	} from './connection-status';
 	import type { ConnectionModeStatus } from './connection-status-tags';
+	import type { WifiNetwork } from 'tauri-plugin-wifi-api';
 	import {
 		lanBlockedCauseDescriptions,
 		lanBlockedCauseHelp,
@@ -30,11 +35,13 @@
 	let {
 		opened = $bindable(false),
 		isolated,
+		wifiNetwork,
 		modes,
 		lanBlockedCause,
 	}: {
 		opened: boolean;
 		isolated: boolean;
+		wifiNetwork: WifiNetwork | undefined;
 		modes: ConnectionModes;
 		lanBlockedCause: LanBlockedCause | null;
 	} = $props();
@@ -59,15 +66,15 @@
 	type DialogTitle = InstanceType<typeof Dialog>['$$prop_def']['title'];
 	type ListItemTitle = InstanceType<typeof ListItem>['$$prop_def']['title'];
 
-	type ModeWithHelp = 'local-hub' | 'phone-to-phone';
+	type ModeWithHelp = 'wifi-without-internet' | 'local-hub' | 'phone-to-phone';
 	interface ModeWithHelpView {
-		status: ConnectionModeStatus;
+		status: ConnectionModeStatus | undefined;
 		icon: string;
 		/** The list's icons leave room for a status badge; the help view's
 		 * circle needs the glyph in the middle. */
 		helpIcon: string;
 		title: string;
-		description: string;
+		description: string | undefined;
 		help: string[];
 		openSettings: (() => Promise<void>) | undefined;
 	}
@@ -100,7 +107,20 @@
 	const localHubFailedCause = $derived(failedCause(localHubStatus));
 	const phoneToPhoneFailedCause = $derived(failedCause(phoneToPhoneStatus));
 
+	const wifiWithoutInternet = $derived(
+		isWifiWithoutInternet(isolated, wifiNetwork, lanBlockedCause !== null),
+	);
+
 	const modesWithHelp: Record<ModeWithHelp, ModeWithHelpView> = $derived({
+		'wifi-without-internet': {
+			status: undefined,
+			icon: isolationSvg,
+			helpIcon: isolationSvg,
+			title: m.connectionModeWifiWithoutInternetTitle(),
+			description: undefined,
+			help: [m.connectionModeWifiWithoutInternetHelp()],
+			openSettings: undefined,
+		},
 		'local-hub': {
 			status: localHubStatus,
 			icon: {
@@ -175,7 +195,7 @@
 <svelte:window onkeydown={closeOnEscape} />
 
 {#snippet modeIcon(icon: string, sizeClass = 'size-11')}
-	<span class="block {sizeClass} *:size-full" aria-hidden="true">
+	<span class="block shrink-0 {sizeClass} *:size-full" aria-hidden="true">
 		{@html icon}
 	</span>
 {/snippet}
@@ -185,14 +205,16 @@
 	status: ConnectionModeStatus | undefined,
 	icon: string,
 	name: string,
-	description: string,
+	description: string | undefined,
 	onClick?: () => void,
 )}
 	<!-- Both lines go in the title: Konsta centres its chevron on the title,
 	     and would leave it level with the first line of a subtitled item. -->
 	{#snippet nameAndDescription()}
 		<div>{name}</div>
-		<div class="text-sm opacity-70">{description}</div>
+		{#if description !== undefined}
+			<div class="text-sm opacity-70">{description}</div>
+		{/if}
 	{/snippet}
 	<ListItem
 		link={onClick !== undefined}
@@ -282,7 +304,9 @@
 				     their content lines up with the title and the press highlight
 				     reaches past the chevron. -->
 				<List nested dividers={false} class="-mx-4">
-					{#if isolated}
+					{#if wifiWithoutInternet}
+						{@render modeWithHelp('wifi-without-internet')}
+					{:else if isolated}
 						{@render mode(
 							'isolation',
 							undefined,

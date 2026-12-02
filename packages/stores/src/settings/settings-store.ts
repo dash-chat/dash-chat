@@ -5,6 +5,7 @@ import {
 	relay,
 } from 'signalium';
 import { subscribe } from 'tauri-plugin-subscriptions';
+import type { WifiNetwork } from 'tauri-plugin-wifi-api';
 
 import type {
 	ColorScheme,
@@ -51,6 +52,11 @@ export class SettingsStore {
 	lanBlocked: ReactiveFn<ReactivePromise<LanBlocked | null>, []> = reactive(
 		async () =>
 			await subscribe<LanBlocked | null>('subscribe_to_lan_multicast_blocked'),
+	);
+
+	wifiNetwork: ReactiveFn<ReactivePromise<WifiNetwork>, []> = reactive(
+		async () =>
+			await subscribe<WifiNetwork>('plugin:wifi|subscribe_to_network'),
 	);
 
 	localHubBlocked: ReactiveFn<ReactivePromise<boolean>, []> = reactive(

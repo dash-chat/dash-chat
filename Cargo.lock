@@ -12281,12 +12281,17 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-wifi"
 version = "0.1.0"
-source = "git+https://github.com/dash-chat/tauri-plugin-wifi?rev=54b4cad0efdb41be5d508413c3fd14fec085dbff#54b4cad0efdb41be5d508413c3fd14fec085dbff"
+source = "git+https://github.com/dash-chat/tauri-plugin-wifi?rev=181e190f6f69936a57a1eb27f55af8dcde52a3b4#181e190f6f69936a57a1eb27f55af8dcde52a3b4"
 dependencies = [
+ "if-watch",
+ "netdev 0.43.0",
  "serde",
  "tauri",
  "tauri-plugin",
+ "tauri-plugin-subscriptions",
  "thiserror 2.0.20",
+ "tokio",
+ "tokio-stream",
 ]
 
 [[package]]

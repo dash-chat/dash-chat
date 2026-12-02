@@ -151,12 +151,18 @@ describe('Offline UX', () => {
 				{ timeout: 90_000, interval: 1_000 },
 			);
 
+			// Which of the two the dialog says is down to the host: a Wi-Fi
+			// network without internet when it is on one, isolation on a wire.
+			const wifiNetwork = await indicator.wifiNetwork();
+			const wifiWithoutInternet = wifiNetwork.address !== '';
 			await indicator.expectModes({
-				isolated: true,
+				isolated: !wifiWithoutInternet,
+				wifiWithoutInternet,
 				internet: 'failed',
 				localHub: 'searching',
 				phoneToPhone: 'searching',
 			});
+			if (wifiWithoutInternet) await indicator.expectWifiWithoutInternetHelp();
 			await agent1.homePage.openChat('Bob');
 		});
 

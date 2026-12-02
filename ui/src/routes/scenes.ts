@@ -15,6 +15,7 @@ import {
 	MOCK_MAILBOX_DOWN,
 	MOCK_MAILBOX_UNCONFIRMED,
 	MOCK_MAILBOX_UP,
+	MOCK_WIFI_NETWORK,
 	type MockBackend,
 	chatIdForDevices,
 	minutesAgo,
@@ -39,6 +40,12 @@ function isolatedBackend(): MockBackend {
 	backend.setWorld({
 		mailboxes: { ...backend.world.mailboxes, cloudMailbox: MOCK_MAILBOX_DOWN },
 	});
+	return backend;
+}
+
+function wifiWithoutInternetBackend(): MockBackend {
+	const backend = isolatedBackend();
+	backend.setWorld({ wifiNetwork: MOCK_WIFI_NETWORK });
 	return backend;
 }
 
@@ -180,6 +187,26 @@ scene('connection-modes-isolated', {
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('connection-status').first().click();
+	},
+});
+
+scene('connection-modes-wifi-without-internet', {
+	backend: wifiWithoutInternetBackend,
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('connection-status').first().click();
+	},
+});
+
+scene('connection-mode-wifi-without-internet-help', {
+	backend: wifiWithoutInternetBackend,
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('connection-status').first().click();
+		await page
+			.getByTestId('connection-mode-wifi-without-internet')
+			.first()
+			.click();
 	},
 });
 

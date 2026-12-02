@@ -360,6 +360,8 @@
 	"connectionModeTryingToConnect": "Trying to connect…",
 	"connectionModeIsolationTitle": "Isolation",
 	"connectionModeIsolationDescription": "You can't talk to anyone now",
+	"connectionModeWifiWithoutInternetTitle": "Connected to a Wi-Fi network without internet",
+	"connectionModeWifiWithoutInternetHelp": "There are no contacts currently on the network. Add a contact on the network, go to a different network or run a hub.",
 	"connectionModeInternetTitle": "Internet",
 	"connectionModeInternetNoAccess": "No internet access",
 	"connectionModeLocalHubTitle": "Local hub",
