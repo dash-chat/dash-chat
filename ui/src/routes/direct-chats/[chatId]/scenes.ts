@@ -68,6 +68,18 @@ function backendWithMediaMessages(): MockBackend {
 
 scene('direct-chat', { backend: demoBackend, route: chat });
 
+scene('ipad-direct-chat-drafting', {
+	backend: demoBackend,
+	route: chat,
+	device: 'ipad',
+	prepare: async page => {
+		await page
+			.getByTestId('message-input-textarea')
+			.first()
+			.fill('See you there!');
+	},
+});
+
 scene('direct-chat-edited-deleted-reacted', {
 	backend: () => {
 		const backend = demoBackend();
