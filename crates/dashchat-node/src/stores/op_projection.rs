@@ -11,7 +11,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::{AckedOp, ChatId, ChatPayload, DeviceGroupPayload, InboxPlaintext, Payload, Topic};
 use crate::{
-    AgentId, DeleteCandidate, DeviceId, Profile, SystemNotification, TopicId, forward_edit_closure,
+    AgentId, DeleteCandidate, DeviceId, HashFnId, OpReference, Profile, SystemNotification,
+    TopicId, forward_edit_closure,
 };
 
 // TODO: rework this not as migrations, but as a single schema that, when changed,
@@ -62,6 +63,15 @@ const MIGRATIONS: &[&str] = &[
         topic_id BLOB NOT NULL PRIMARY KEY,
         lamport INTEGER NOT NULL
     )",
+    "CREATE TABLE IF NOT EXISTS op_references (
+        topic_id BLOB NOT NULL,
+        op_hash BLOB NOT NULL,
+        hash_fn INTEGER NOT NULL,
+        digest BLOB NOT NULL,
+        PRIMARY KEY (topic_id, op_hash, hash_fn)
+    )",
+    "CREATE INDEX IF NOT EXISTS op_references_by_digest
+        ON op_references (topic_id, hash_fn, digest)",
 ];
 
 fn operation_timestamp(operation: &ProcessedOperation<Payload>) -> u64 {
@@ -409,6 +419,49 @@ impl OpProjection {
             .collect()
     }
 
+    /// The reference `hash_fn` produces for an operation processed in `topic`.
+    pub async fn op_reference(
+        &self,
+        topic: TopicId,
+        op_hash: Hash,
+        hash_fn: HashFnId,
+    ) -> anyhow::Result<Option<OpReference>> {
+        let row: Option<(Vec<u8>,)> = sqlx::query_as(
+            "SELECT digest FROM op_references WHERE topic_id = ? AND op_hash = ? AND hash_fn = ?",
+        )
+        .bind(topic.as_bytes().to_vec())
+        .bind(op_hash.as_bytes().to_vec())
+        .bind(hash_fn as u8)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(digest,)| OpReference { hash_fn, digest }))
+    }
+
+    /// Every operation processed in `topic` that `reference` names. More than
+    /// one when the same operation was published into the topic repeatedly.
+    pub async fn resolve_op_reference(
+        &self,
+        topic: TopicId,
+        reference: &OpReference,
+    ) -> anyhow::Result<BTreeSet<Hash>> {
+        let rows: Vec<(Vec<u8>,)> = sqlx::query_as(
+            "SELECT op_hash FROM op_references WHERE topic_id = ? AND hash_fn = ? AND digest = ?",
+        )
+        .bind(topic.as_bytes().to_vec())
+        .bind(reference.hash_fn as u8)
+        .bind(reference.digest.clone())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|(bytes,)| {
+                let arr: [u8; 32] = bytes
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("referenced op_hash is not 32 bytes"))?;
+                Ok(Hash::from_bytes(arr))
+            })
+            .collect()
+    }
+
     pub async fn reduce(
         &self,
         me: AgentId,
@@ -423,6 +476,7 @@ impl OpProjection {
 
         self.enforce_blocklist(operation).await?;
         Self::enforce_lamport_bound(operation.message())?;
+        self.record_op_references(operation, &node).await?;
 
         let mut events = Vec::new();
         let event = match &payload {
@@ -846,6 +900,37 @@ impl OpProjection {
                 .await?;
         }
         Ok(hashes)
+    }
+
+    /// Idempotent, so replays are harmless.
+    async fn record_op_references(
+        &self,
+        operation: &ProcessedOperation<Payload>,
+        node: &BadUseOfNode,
+    ) -> anyhow::Result<()> {
+        let Some(plaintext) = node
+            .op_store
+            .plaintext(operation.processed().operation.clone())
+            .await?
+        else {
+            return Ok(());
+        };
+        let reference = OpReference::content_v1(
+            DeviceId::from(operation.author()),
+            operation_timestamp(operation),
+            &plaintext.to_bytes(),
+        );
+        sqlx::query(
+            "INSERT OR IGNORE INTO op_references (topic_id, op_hash, hash_fn, digest)
+             VALUES (?, ?, ?, ?)",
+        )
+        .bind(operation.topic().as_bytes().to_vec())
+        .bind(operation.id().as_bytes().to_vec())
+        .bind(reference.hash_fn as u8)
+        .bind(reference.digest)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// Record the latest processed non-ack chat operation per (topic, author).
