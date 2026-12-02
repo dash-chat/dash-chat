@@ -110,6 +110,7 @@
 	"scanQrAddContactFailedTitle": "Couldn't add contact",
 	"ok": "OK",
 	"messageRequest": "Message request.",
+	"contactRequestSent": "Contact request sent.",
 	"accept": "Accept",
 	"cantAddYourselfAsContact": "Can't add yourself as contact.",
 	"copy": "Copy",
