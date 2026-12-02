@@ -107,7 +107,7 @@ function deletedForMeTombstones(
 		if (body.payload.payload.chat_id !== chatId) continue;
 		for (const hash of forwardEditClosure(
 			editChildren,
-			body.payload.payload.message_hash,
+			hashOfMockOpReference(body.payload.payload.message),
 		)) {
 			tombstones.push({ hash, reason: 'DeletedForMe' });
 		}

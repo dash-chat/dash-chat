@@ -106,7 +106,10 @@ export class MockMessagesClient implements IMessagesClient {
 			type: 'DeviceGroupPayload',
 			payload: {
 				type: 'DeleteForMe',
-				payload: { chat_id: chatId, message_hash: messageHash },
+				payload: {
+					chat_id: chatId,
+					message: mockOpReference(messageHash),
+				},
 			},
 		});
 	}

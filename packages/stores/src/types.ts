@@ -248,7 +248,7 @@ export type ChatPayload =
  * acker has processed. Covers everything at or below `seq` in that author's
  * log. */
 export interface AckedOp {
-	hash: Hash;
+	reference: OpReference;
 	seq: number;
 }
 
@@ -269,7 +269,7 @@ export type MessageDeliveryStatus = 'sending' | 'mailbox' | 'delivered';
 
 export interface ReadMessagesPayload {
 	chat_id: ChatId;
-	message_hashes: Hash[];
+	messages: OpReference[];
 }
 
 export interface DeleteForMePayload {
@@ -277,7 +277,7 @@ export interface DeleteForMePayload {
 	/** The original message being deleted. Its edit chain (present and future)
 	 * is tombstoned transitively by the backend, so only the root is named
 	 * here — unlike `DeleteMessagePayload`, which lists the whole chain. */
-	message_hash: Hash;
+	message: OpReference;
 }
 
 /** Why an operation was tombstoned, mirroring the backend `TombstoneReason`. A

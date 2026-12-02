@@ -464,7 +464,7 @@ async fn an_ack_the_extension_recorded_first_is_still_announced() {
     assert_eq!(
         acked,
         AckedOp {
-            hash: header.hash(),
+            reference: alice.op_reference(header.hash()).await.unwrap(),
             seq: header.seq_num,
         }
     );

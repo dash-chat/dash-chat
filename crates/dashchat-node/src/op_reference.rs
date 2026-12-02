@@ -14,6 +14,17 @@ pub enum HashFnId {
     ContentV1 = 1,
 }
 
+impl TryFrom<u8> for HashFnId {
+    type Error = anyhow::Error;
+
+    fn try_from(id: u8) -> anyhow::Result<Self> {
+        match id {
+            1 => Ok(Self::ContentV1),
+            _ => Err(anyhow::anyhow!("unknown hash function id {id}")),
+        }
+    }
+}
+
 /// A reference to an operation which, unlike the operation's hash, still
 /// names it after it is republished into another log: the digest covers
 /// nothing that depends on the log an operation sits in.
