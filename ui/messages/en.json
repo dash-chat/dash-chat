@@ -347,7 +347,7 @@
 	"connectedPeersCount_other": "{{count}} members active",
 	"connectionStatusCloudAriaLabel": "Connection status: connected to the Internet. Tap for details.",
 	"connectionStatusPendingAriaLabel": "Connection status: connecting. Tap for details.",
-	"connectionModeTitle": "Connection Mode",
+	"connectionModeTitle": "Connection Status",
 	"connectionModeConnected": "Connected",
 	"connectionModeTryingToConnect": "Trying to connect…",
 	"connectionModeIsolationTitle": "Isolation",
