@@ -419,21 +419,18 @@ impl OpProjection {
             .collect()
     }
 
-    /// The reference `hash_fn` produces for an operation processed in `topic`.
+    /// The reference `hash_fn` produces for a processed operation.
     pub async fn op_reference(
         &self,
-        topic: TopicId,
         op_hash: Hash,
         hash_fn: HashFnId,
     ) -> anyhow::Result<Option<OpReference>> {
-        let row: Option<(Vec<u8>,)> = sqlx::query_as(
-            "SELECT digest FROM op_references WHERE topic_id = ? AND op_hash = ? AND hash_fn = ?",
-        )
-        .bind(topic.as_bytes().to_vec())
-        .bind(op_hash.as_bytes().to_vec())
-        .bind(hash_fn as u8)
-        .fetch_optional(&self.pool)
-        .await?;
+        let row: Option<(Vec<u8>,)> =
+            sqlx::query_as("SELECT digest FROM op_references WHERE op_hash = ? AND hash_fn = ?")
+                .bind(op_hash.as_bytes().to_vec())
+                .bind(hash_fn as u8)
+                .fetch_optional(&self.pool)
+                .await?;
         Ok(row.map(|(digest,)| OpReference { hash_fn, digest }))
     }
 
@@ -518,33 +515,34 @@ impl OpProjection {
                 })
             }
 
-            Payload::Chat(ChatPayload::DeleteMessage { hashes }) => {
-                self.validate_delete(topic, &operation.processed().header(), hashes, node)
+            Payload::Chat(ChatPayload::DeleteMessage { targets }) => {
+                let (canonical, copies) = self.resolve_delete_targets(topic, targets).await?;
+                self.validate_delete(topic, &operation.processed().header(), &canonical, node)
                     .await?;
-                for hash in hashes {
+                for hash in &copies {
                     self.add_tombstone(topic.into(), *hash, TombstoneReason::DeletedForEveryone)
                         .await?;
                 }
                 Some(SystemNotification::Tombstones {
                     topic: topic.into(),
-                    hashes: hashes.clone(),
+                    hashes: copies,
                     reason: TombstoneReason::DeletedForEveryone,
                 })
             }
 
-            Payload::Chat(ChatPayload::EditMessage { edit_hash, .. }) => {
+            Payload::Chat(ChatPayload::EditMessage { target, .. }) => {
                 // An edit of an already-tombstoned message is itself tombstoned,
                 // inheriting the referent's reason. This is how a delete-for-me
                 // (which only names the original message) reaches edits that
                 // arrive after the delete, and it keeps a delete-for-everyone's
                 // late edits from lingering too. Edits of live messages are
                 // validated later in `process_app`.
-                if let Some(reason) = self.tombstone_reason(topic.into(), *edit_hash).await? {
+                if let Some((edit_hash, reason)) = self.tombstoned_copy(topic, target).await? {
                     let self_hash = operation.processed().header().hash();
                     self.add_tombstone(topic.into(), self_hash, reason).await?;
                     Some(SystemNotification::Tombstones {
                         topic: topic.into(),
-                        hashes: BTreeSet::from_iter([*edit_hash]),
+                        hashes: BTreeSet::from_iter([edit_hash]),
                         reason,
                     })
                 } else {
@@ -707,6 +705,42 @@ impl OpProjection {
             )));
         }
         Ok(())
+    }
+
+    /// The operations a delete names: one per target for validating the edit
+    /// chain, and every copy of them for tombstoning.
+    async fn resolve_delete_targets(
+        &self,
+        topic: TopicId,
+        targets: &BTreeSet<OpReference>,
+    ) -> Result<(BTreeSet<Hash>, BTreeSet<Hash>), ProjectionError> {
+        let mut canonical = BTreeSet::new();
+        let mut copies = BTreeSet::new();
+        for target in targets {
+            let resolved = self.resolve_op_reference(topic, target).await?;
+            let Some(first) = resolved.first() else {
+                return Err(ProjectionError::invalid(format!(
+                    "delete references an unknown operation: {target:?}"
+                )));
+            };
+            canonical.insert(*first);
+            copies.extend(resolved);
+        }
+        Ok((canonical, copies))
+    }
+
+    /// The first tombstoned operation `reference` names in `topic`, if any.
+    async fn tombstoned_copy(
+        &self,
+        topic: TopicId,
+        reference: &OpReference,
+    ) -> anyhow::Result<Option<(Hash, TombstoneReason)>> {
+        for hash in self.resolve_op_reference(topic, reference).await? {
+            if let Some(reason) = self.tombstone_reason(topic, hash).await? {
+                return Ok(Some((hash, reason)));
+            }
+        }
+        Ok(None)
     }
 
     async fn validate_delete(

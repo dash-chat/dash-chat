@@ -411,8 +411,9 @@ async fn invalid_deletes_are_rejected() {
 
     // Receiver-side: bobbi injects the delete anyway, bypassing author-side
     // validation. It must be ignored everywhere.
+    let reference = alice.op_reference(msg.hash()).await.unwrap();
     bobbi
-        .delete_message_raw(chat, std::iter::once(msg.hash()).collect())
+        .delete_message_raw(chat, std::iter::once(reference).collect())
         .await
         .unwrap();
 
@@ -490,9 +491,13 @@ async fn mixed_hash_delete_cannot_censor_another_author() {
     // hash that is not a valid chat op, so the chain can't be reconstructed and
     // full validation is skipped. The per-target authorship check must still
     // reject it.
-    let not_a_chat_op = Hash::from_bytes([0xAB; 32]);
+    let not_a_chat_op = OpReference {
+        hash_fn: HashFnId::ContentV1,
+        digest: vec![0xAB; 32],
+    };
+    let reference = alice.op_reference(msg.hash()).await.unwrap();
     bobbi
-        .delete_message_raw(chat, [msg.hash(), not_a_chat_op].into_iter().collect())
+        .delete_message_raw(chat, [reference, not_a_chat_op].into_iter().collect())
         .await
         .unwrap();
 
@@ -573,8 +578,9 @@ async fn delete_cannot_censor_unsynced_message_from_another_author() {
         .await
         .unwrap();
 
+    let reference = alice.op_reference(msg.hash()).await.unwrap();
     mallory
-        .delete_message_raw(chat, std::iter::once(msg.hash()).collect())
+        .delete_message_raw(chat, std::iter::once(reference).collect())
         .await
         .unwrap();
 
@@ -691,8 +697,9 @@ async fn junk_hash_in_payload_cannot_disable_delete_chain_validation() {
 
     // Control: deleting the tip edit alone is a partial chain, and every hash
     // resolves, so full validation runs and rejects it.
+    let edit_reference = alice.op_reference(edit.hash()).await.unwrap();
     alice
-        .delete_message_raw(chat, maplit::btreeset![edit.hash()])
+        .delete_message_raw(chat, maplit::btreeset![edit_reference.clone()])
         .await
         .unwrap();
     alice.send_message_raw(chat, "after".into()).await.unwrap();
@@ -710,9 +717,12 @@ async fn junk_hash_in_payload_cannot_disable_delete_chain_validation() {
 
     // The same partial chain, plus one hash that is not a chat op. Nothing else
     // about the delete changes.
-    let not_a_chat_op = Hash::from_bytes([0xCD; 32]);
+    let not_a_chat_op = OpReference {
+        hash_fn: HashFnId::ContentV1,
+        digest: vec![0xCD; 32],
+    };
     alice
-        .delete_message_raw(chat, [edit.hash(), not_a_chat_op].into_iter().collect())
+        .delete_message_raw(chat, [edit_reference, not_a_chat_op].into_iter().collect())
         .await
         .unwrap();
     alice

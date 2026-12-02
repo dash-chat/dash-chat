@@ -15,9 +15,9 @@ async fn make_node(mailbox: &MemMailbox<MailboxOperation>, name: &str) -> TestNo
         .await
 }
 
-async fn reference(node: &TestNode, chat_id: ChatId, hash: p2panda::Hash) -> Option<OpReference> {
+async fn reference(node: &TestNode, hash: p2panda::Hash) -> Option<OpReference> {
     node.projection
-        .op_reference(chat_id.into(), hash, HashFnId::ContentV1)
+        .op_reference(hash, HashFnId::ContentV1)
         .await
         .unwrap()
 }
@@ -62,13 +62,10 @@ async fn author_and_recipient_record_the_same_reference() {
         &plaintext.to_bytes(),
     );
 
-    assert_eq!(
-        reference(&alice, chat_id, hash).await,
-        Some(expected.clone())
-    );
+    assert_eq!(reference(&alice, hash).await, Some(expected.clone()));
 
     poll.wait_for(|| async {
-        let found = reference(&bobbi, chat_id, hash).await;
+        let found = reference(&bobbi, hash).await;
         (found.as_ref() == Some(&expected))
             .then_some(())
             .ok_or(found)
