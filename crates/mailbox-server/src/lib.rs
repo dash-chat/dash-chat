@@ -57,9 +57,7 @@ pub const DEFAULT_REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(30);
 /// instant.
 pub const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// How long aborted connections get to close out before the serve loop is
-/// dropped on them; only a response write stuck on a dead link should ever
-/// outlast it.
+/// How long aborted connections get to close out before the serve loop is forcibly terminated.
 const FORCE_CLOSE_COMPLETION_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub use blip::Blip;
@@ -297,6 +295,9 @@ async fn bounded_shutdown(
                     Ok(joined) => joined,
                     Err(_) => {
                         tracing::warn!("Connections still open after abort; force-closing");
+
+                        serving.abort();
+                        let _ = serving.await;
                         return Ok(());
                     }
                 }
@@ -411,8 +412,7 @@ pub fn create_app(
 
 /// 503 once the server is force-closing. Dropping the in-flight handler future
 /// releases its store and db handles at force-close, instead of whenever the
-/// dead connection's socket eventually dies — a hub restart can then reopen
-/// the db.
+/// dead connection's socket eventually dies.
 async fn abort_on_force_close(
     State(force_close): State<CancellationToken>,
     request: Request,
