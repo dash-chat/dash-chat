@@ -3,7 +3,6 @@
 
 #![cfg(test)]
 
-
 use dashchat_node::{mailbox::MailboxOperation, testing::*, *};
 use mailbox_client::backends::mem::MemMailbox;
 
