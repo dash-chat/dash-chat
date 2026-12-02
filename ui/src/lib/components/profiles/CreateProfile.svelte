@@ -10,27 +10,25 @@
 	import AvatarPicker from './AvatarPicker.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { showToast } from '$lib/utils/toasts';
-	import { isAndroid, isIos, isMobile } from '$lib/utils/environment';
+	import { isAndroid, isMobile } from '$lib/utils/environment';
 	import {
 		Page,
 		Button,
 		ListInput,
 		List,
 		useTheme,
-		Link,
 		Navbar,
 		NavbarBackLink,
 		Card,
 	} from 'konsta/svelte';
 	import { isWideScreen } from '$lib/stores/screen.svelte';
 	import FixedActionButton from '$lib/components/FixedActionButton.svelte';
+	import ReverseScrollPage from '$lib/components/ReverseScrollPage.svelte';
 	import { wrapPathInSvg } from '$lib/utils/icon';
 	import { ensureNotificationPermission } from '$lib/utils/notifications';
 	import { localNetworkPermission } from '$lib/utils/local-network-permission';
 	import { mdiCamera, mdiAccount } from '@mdi/js';
 	import Avatar from './Avatar.svelte';
-
-	let { onBack }: { onBack?: () => void } = $props();
 
 	const contactsStore: ContactsStore = getContext('contacts-store');
 	const settingsStore: SettingsStore = getContext('settings-store');
@@ -111,8 +109,8 @@
 	});
 </script>
 
-<Page class="pb-keyboard-safe">
-	{#if showPicker}
+{#if showPicker}
+	<Page class="pb-keyboard-safe">
 		<AvatarPicker
 			bind:avatar={pickerAvatar}
 			onClose={closePicker}
@@ -120,39 +118,37 @@
 			saveLabel={m.save()}
 			saveDisabled={!pickerHasChanges}
 		/>
-	{:else}
-		<Navbar
-			title={m.setProfile()}
-			titleClass="opacity1"
-			transparent={true}
-			rightClass={name === undefined || name === '' ? 'ios-right-disabled' : ''}
-		>
-			{#snippet left()}
-				{#if onBack}
-					<NavbarBackLink onClick={onBack} data-testid="create-profile-back" />
-				{/if}
+	</Page>
+{:else}
+	<!-- ReverseScrollPage fills its parent, which the mobile shell sizes for the
+	     chats; onboarding is outside that shell. -->
+	<div class="relative h-[calc(100vh-var(--keyboard-safe-bottom))]">
+		<ReverseScrollPage>
+			{#snippet navbar()}
+				<Navbar title={m.setProfile()} titleClass="opacity1" transparent={true}>
+					{#snippet left()}
+						<NavbarBackLink
+							onClick={() => history.back()}
+							data-testid="create-profile-back"
+						/>
+					{/snippet}
+
+					{#snippet subtitle()}{/snippet}
+				</Navbar>
 			{/snippet}
 
-			{#snippet right()}
-				{#if isIos}
-					<Link onClick={setProfile} data-testid="create-profile-create-btn">
-						{m.create()}
-					</Link>
-				{/if}
-			{/snippet}
-			{#snippet subtitle()}{/snippet}
-		</Navbar>
-
-		<div class="column" style="flex: 1; overflow-y: auto">
-			<div class="center-in-desktop column gap-2 p-2">
-				<span class="quiet px-4 py-2" class:pt-4={theme === 'ios'}>
+			<div class="center-in-desktop column gap-2 p-2 pb-20">
+				<span
+					class="quiet px-4 text-center text-balance"
+					class:pt-4={theme === 'ios'}
+				>
 					{m.setProfileExplanation()}
 				</span>
 
 				<button
 					type="button"
 					class="avatar-btn"
-					style="height: 100%; position: relative; align-self: center; cursor: pointer"
+					style="height: {avatarSize}px; position: relative; align-self: center; cursor: pointer"
 					onclick={openPicker}
 				>
 					{#if avatar}
@@ -178,7 +174,11 @@
 					</Card>
 				</button>
 
-				<List inset={isWideScreen.value || theme === 'ios'} strongIos>
+				<List
+					inset={isWideScreen.value || theme === 'ios'}
+					strongIos
+					class="!my-0"
+				>
 					<ListInput
 						type="text"
 						value={name ?? ''}
@@ -196,19 +196,18 @@
 					></ListInput>
 				</List>
 			</div>
-		</div>
+		</ReverseScrollPage>
+	</div>
 
-		{#if !isIos}
-			<FixedActionButton
-				onClick={setProfile}
-				disabled={name === undefined || name === ''}
-				testId="create-profile-create-btn"
-			>
-				{m.create()}
-			</FixedActionButton>
-		{/if}
-	{/if}
-</Page>
+	<FixedActionButton
+		wide
+		onClick={setProfile}
+		disabled={name === undefined || name === ''}
+		testId="create-profile-create-btn"
+	>
+		{m.create()}
+	</FixedActionButton>
+{/if}
 
 <style>
 	.avatar-btn {
