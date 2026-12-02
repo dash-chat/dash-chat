@@ -1,8 +1,7 @@
-use p2panda_core::cbor::EncodeError;
 use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 
-use crate::{Cbor, DeviceId, Payload};
+use crate::DeviceId;
 
 /// Identifies the function that produced the digest of an [`OpReference`].
 #[derive(
@@ -33,22 +32,17 @@ impl std::fmt::Debug for OpReference {
 }
 
 impl OpReference {
-    /// `timestamp` is the operation's header timestamp. The payload is hashed
-    /// in its CBOR encoding, which author and recipients both derive from the
-    /// decoded payload: a recipient never holds the author's own bytes.
-    pub fn content_v1(
-        author: DeviceId,
-        timestamp: u64,
-        payload: &Payload,
-    ) -> Result<Self, EncodeError> {
+    /// `timestamp` is the operation's header timestamp, and `plaintext` its
+    /// payload exactly as the author encoded it, before any encryption.
+    pub fn content_v1(author: DeviceId, timestamp: u64, plaintext: &[u8]) -> Self {
         let mut hasher = blake3::Hasher::new_derive_key("dashchat op reference content v1");
         hasher.update(author.as_bytes());
         hasher.update(&timestamp.to_be_bytes());
-        hasher.update(&payload.as_bytes()?);
-        Ok(Self {
+        hasher.update(plaintext);
+        Self {
             hash_fn: HashFnId::ContentV1,
             digest: hasher.finalize().as_bytes().to_vec(),
-        })
+        }
     }
 }
 
@@ -57,40 +51,39 @@ mod tests {
     use p2panda_core::cbor::{decode_cbor, encode_cbor};
 
     use super::*;
-    use crate::{ChatPayload, Profile};
 
     fn device(n: u8) -> DeviceId {
         DeviceId::from(p2panda::SigningKey::from_bytes(&[n; 32]).verifying_key())
     }
 
-    fn payload(name: &str) -> Payload {
-        Payload::Chat(ChatPayload::SetProfile(Profile {
-            name: name.to_string(),
-            surname: None,
-            avatar: None,
-            about: None,
-        }))
-    }
-
-    fn reference(author: u8, timestamp: u64, name: &str) -> OpReference {
-        OpReference::content_v1(device(author), timestamp, &payload(name)).unwrap()
-    }
-
     #[test]
     fn content_v1_is_deterministic() {
-        assert_eq!(reference(1, 1000, "hello"), reference(1, 1000, "hello"));
+        assert_eq!(
+            OpReference::content_v1(device(1), 1000, b"hello"),
+            OpReference::content_v1(device(1), 1000, b"hello"),
+        );
     }
 
     #[test]
-    fn content_v1_covers_author_timestamp_and_payload() {
-        assert_ne!(reference(1, 1000, "hello"), reference(2, 1000, "hello"));
-        assert_ne!(reference(1, 1000, "hello"), reference(1, 1001, "hello"));
-        assert_ne!(reference(1, 1000, "hello"), reference(1, 1000, "hullo"));
+    fn content_v1_covers_author_timestamp_and_plaintext() {
+        let reference = OpReference::content_v1(device(1), 1000, b"hello");
+        assert_ne!(
+            reference,
+            OpReference::content_v1(device(2), 1000, b"hello")
+        );
+        assert_ne!(
+            reference,
+            OpReference::content_v1(device(1), 1001, b"hello")
+        );
+        assert_ne!(
+            reference,
+            OpReference::content_v1(device(1), 1000, b"hullo")
+        );
     }
 
     #[test]
     fn survives_a_cbor_round_trip() {
-        let reference = reference(1, 1000, "hello");
+        let reference = OpReference::content_v1(device(1), 1000, b"hello");
         let bytes = encode_cbor(&reference).unwrap();
         let decoded: OpReference = decode_cbor(bytes.as_slice()).unwrap();
         assert_eq!(decoded, reference);
