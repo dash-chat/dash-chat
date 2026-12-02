@@ -13,7 +13,7 @@ struct TestServer {
     _dir: tempfile::TempDir,
 }
 
-async fn spawn_test_server() -> TestServer {
+async fn spawn_test_server(blob_sync: Option<mailbox_server::BlobSync>) -> TestServer {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("mailbox.redb");
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -27,7 +27,7 @@ async fn spawn_test_server() -> TestServer {
             db_path,
             listener,
             None,
-            None,
+            blob_sync,
             None,
             *dashchat_utils::NETWORK_ID,
             None,
@@ -92,32 +92,88 @@ fn hanged_post(addr: SocketAddr, path: &str, content_type: &str) -> TcpStream {
 
 /// Trigger the shutdown and assert it completes: the hanged request must not
 /// hold it hostage.
-async fn assert_shutdown_completes(server: TestServer, hanged: TcpStream) {
+async fn assert_shutdown_completes(server: TestServer, failure_message: &str) {
+    server.stop.send(()).unwrap();
+
+    tokio::time::timeout(Duration::from_secs(10), server.task)
+        .await
+        .expect(failure_message)
+        .expect("server task panicked");
+}
+
+#[tokio::test]
+async fn graceful_shutdown_completes_when_an_upload_hangs() {
+    let server = spawn_test_server(None).await;
+    let hanged = hanged_post(server.addr, "/blobs/upload", "application/octet-stream");
+
     // The connection must be mid-request when the shutdown starts: hyper
     // treats a connection whose bytes it hasn't read yet as idle and closes
     // it instantly, which is not the hang being reproduced.
     tokio::time::sleep(Duration::from_millis(500)).await;
 
-    server.stop.send(()).unwrap();
-
-    tokio::time::timeout(Duration::from_secs(10), server.task)
-        .await
-        .expect("graceful shutdown never completed: a hanged connection blocks it (#830)")
-        .expect("server task panicked");
-
+    assert_shutdown_completes(
+        server,
+        "graceful shutdown never completed: a hanged upload connection blocks it (#830)",
+    )
+    .await;
     drop(hanged);
 }
 
 #[tokio::test]
-async fn graceful_shutdown_completes_when_an_upload_hangs() {
-    let server = spawn_test_server().await;
-    let hanged = hanged_post(server.addr, "/blobs/upload", "application/octet-stream");
-    assert_shutdown_completes(server, hanged).await;
+async fn graceful_shutdown_completes_when_a_blip_store_hangs() {
+    let server = spawn_test_server(None).await;
+    let hanged = hanged_post(server.addr, "/blips/store", "application/json");
+
+    // See graceful_shutdown_completes_when_an_upload_hangs for why the sleep.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    assert_shutdown_completes(
+        server,
+        "graceful shutdown never completed: a hanged blip store connection blocks it (#830)",
+    )
+    .await;
+    drop(hanged);
 }
 
+/// Blob pushes arrive over the mailbox's iroh endpoint (QUIC) — a different
+/// socket, protocol and task tree from the axum listener, which shutdown
+/// never waits on. A push stream stalled mid-request must not affect it.
 #[tokio::test]
-async fn graceful_shutdown_completes_when_a_blip_store_hangs() {
-    let server = spawn_test_server().await;
-    let hanged = hanged_post(server.addr, "/blips/store", "application/json");
-    assert_shutdown_completes(server, hanged).await;
+async fn graceful_shutdown_completes_when_an_iroh_push_hangs() {
+    let blobs_dir = tempfile::tempdir().unwrap();
+    let blob_sync = mailbox_server::BlobSync::new(
+        iroh::SecretKey::generate(),
+        blobs_dir.path().to_path_buf(),
+        None,
+        *dashchat_utils::NETWORK_ID,
+    )
+    .await
+    .unwrap();
+    let push_addr = blob_sync.endpoint().addr();
+    let server = spawn_test_server(Some(blob_sync)).await;
+
+    // A client that opens a stream to the mailbox's blob push port and stalls
+    // mid-request: two bytes of what the handler reads as a length-prefixed
+    // request, then nothing, the connection held open.
+    let client = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
+        .bind()
+        .await
+        .unwrap();
+    let alpn = p2panda_net::hash_protocol_id_with_network_id(
+        iroh_blobs::ALPN,
+        *dashchat_utils::NETWORK_ID,
+    );
+    let conn = client.connect(push_addr, &alpn).await.unwrap();
+    let (mut send, _recv) = conn.open_bi().await.unwrap();
+    send.write_all(&[7u8; 2]).await.unwrap();
+
+    // Let the accept reach the blobs handler before the shutdown starts.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    assert_shutdown_completes(
+        server,
+        "graceful shutdown blocked on a hanged iroh push stream",
+    )
+    .await;
+    drop((send, conn, client, blobs_dir));
 }
