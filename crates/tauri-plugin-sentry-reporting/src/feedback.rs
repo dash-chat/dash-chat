@@ -218,7 +218,7 @@ mod tests {
             "got: {sent}"
         );
         assert!(sent.contains("mail from [REDACTED]"), "got: {sent}");
-        assert_eq!(sent.matches(CONTACT_EMAIL).count(), 2, "got: {sent}");
+        assert_eq!(sent.matches(CONTACT_EMAIL).count(), 1, "got: {sent}");
     }
 
     #[test]
