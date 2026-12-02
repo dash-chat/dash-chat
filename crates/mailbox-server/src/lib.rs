@@ -19,6 +19,7 @@ use std::{
 };
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::AbortOnDropHandle;
 use tower_http::{cors::CorsLayer, timeout::RequestBodyTimeoutLayer, trace::TraceLayer};
 
 mod blip;
@@ -229,11 +230,13 @@ pub async fn spawn_server(
         signal.await;
         let _ = stop_observed_tx.send(());
     };
-    let serving = tokio::spawn(
+    // AbortOnDropHandle: aborting the caller (e.g. test teardown aborting the
+    // task running spawn_server) must take the accept loop down with it.
+    let serving = AbortOnDropHandle::new(tokio::spawn(
         axum::serve(listener, app)
             .with_graceful_shutdown(signal)
             .into_future(),
-    );
+    ));
     bounded_shutdown(
         serving,
         stop_observed,
@@ -266,7 +269,7 @@ pub async fn spawn_server(
 /// via `force_close` so a hanged connection can't hold the stop (or the db it
 /// keeps open) hostage.
 async fn bounded_shutdown(
-    mut serving: tokio::task::JoinHandle<std::io::Result<()>>,
+    mut serving: AbortOnDropHandle<std::io::Result<()>>,
     mut stop_observed: tokio::sync::oneshot::Receiver<()>,
     force_close: CancellationToken,
     shutdown_drain_timeout: Duration,
