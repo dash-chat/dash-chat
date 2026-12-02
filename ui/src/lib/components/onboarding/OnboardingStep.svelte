@@ -3,6 +3,8 @@
 	import { Navbar, NavbarBackLink, Page } from 'konsta/svelte';
 	import FixedActionButton from '$lib/components/FixedActionButton.svelte';
 	import { m } from '$lib/paraglide/messages.js';
+	import { useSignal } from '$lib/stores/use-signal';
+	import { keyboard } from 'tauri-plugin-virtual-keyboard';
 
 	interface Props {
 		illustration: string;
@@ -25,6 +27,11 @@
 		aboveContinue,
 		children,
 	}: Props = $props();
+
+	// A phone screen has no room for the illustration, or for anything but
+	// Continue above the keyboard, once the keyboard is up.
+	const keyboardHeight = useSignal(() => keyboard.height.value);
+	const keyboardOpen = $derived($keyboardHeight > 0);
 </script>
 
 <Page class="pb-keyboard-safe">
@@ -40,7 +47,13 @@
 				? 'pb-24'
 				: 'pb-40'}"
 		>
-			<img src={illustration} alt="" class="w-[245px] self-center pt-7 pb-4" />
+			{#if !keyboardOpen}
+				<img
+					src={illustration}
+					alt=""
+					class="w-[245px] self-center pt-7 pb-4"
+				/>
+			{/if}
 			<h1
 				class="px-4 text-center font-[inherit] text-2xl font-semibold"
 				data-testid="{testId}-title"
@@ -53,7 +66,7 @@
 
 	<FixedActionButton
 		wide
-		above={aboveContinue}
+		above={keyboardOpen ? undefined : aboveContinue}
 		onClick={onContinue}
 		disabled={continueDisabled}
 		testId="{testId}-continue-btn"
