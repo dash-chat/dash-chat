@@ -17,6 +17,7 @@ import {
 	type ConnectionStatusTag,
 } from '../src/lib/components/connection/connection-status-tags';
 import type { m } from '../src/lib/paraglide/messages.js';
+import { isMobile } from '../src/lib/utils/environment';
 import { discardPendingCrashReport } from '../src/lib/utils/error-report';
 
 const requestJoinOutcomes = new Map<string, string>();
@@ -767,6 +768,8 @@ async function longPress(selector: string): Promise<void> {
 }
 
 export const testUtils = {
+	/** The app's own `isMobile`, so specs branch on the UI it actually mounts. */
+	isMobile,
 	longPress,
 	simulateUpdate,
 	hasText,

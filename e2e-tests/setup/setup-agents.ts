@@ -381,7 +381,7 @@ export function makeAgent(b: WebdriverIO.Browser, slot: number): Agent {
 	};
 	agent.supportsWideScreen = async () =>
 		b.execute(() => {
-			const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+			const mobile = window.__test.isMobile;
 			return (
 				!mobile ||
 				window.matchMedia('(min-width: 768px) and (min-height: 500px)').matches
