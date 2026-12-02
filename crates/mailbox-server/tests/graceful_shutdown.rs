@@ -1,15 +1,14 @@
-//! Reproduction for <https://github.com/dash-chat/dash-chat/issues/830>: a
-//! client that vanishes mid-request (dead Wi-Fi: no FIN/RST ever arrives) must
-//! not hold the server's graceful shutdown hostage forever.
-
 use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use mailbox_server::{spawn_server, BlobSync, ServerConfig};
+use mailbox_server::{init_db, spawn_server, BlobSync, ServerConfig};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 struct TestServer {
     addr: SocketAddr,
+    db_path: PathBuf,
     stop: tokio::sync::oneshot::Sender<()>,
     task: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
@@ -24,9 +23,10 @@ async fn spawn_test_server(blob_sync: Option<BlobSync>) -> TestServer {
     let addr = listener.local_addr().unwrap();
 
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let task_db_path = db_path.clone();
     let task = tokio::spawn(async move {
         if let Err(err) = spawn_server(
-            db_path,
+            task_db_path,
             listener,
             *dashchat_utils::NETWORK_ID,
             Some(ServerConfig {
@@ -47,6 +47,7 @@ async fn spawn_test_server(blob_sync: Option<BlobSync>) -> TestServer {
 
     TestServer {
         addr,
+        db_path,
         stop: stop_tx,
         task,
         _dir: dir,
@@ -178,4 +179,138 @@ async fn graceful_shutdown_completes_when_an_iroh_push_hangs() {
     )
     .await;
     drop((send, conn, client, blobs_dir));
+}
+
+/// Stop the server and assert the bounded shutdown completes. Returns the
+/// tempdir so the db path outlives the stopped server.
+async fn stop_server(server: TestServer, failure_message: &str) -> tempfile::TempDir {
+    server.stop.send(()).unwrap();
+    tokio::time::timeout(Duration::from_secs(15), server.task)
+        .await
+        .expect(failure_message)
+        .expect("server task panicked");
+    server._dir
+}
+
+/// A client that stops reading a large response
+/// leaves hyper blocked mid-write — past the abort middleware, which only
+/// reaches in-flight handlers. The shutdown completes, but the connection task
+/// keeps the db open, so a hub restart cannot reopen it.
+#[tokio::test]
+async fn restart_reopens_db_when_a_response_write_is_stuck() {
+    let server = spawn_test_server(None).await;
+    let addr = server.addr;
+    let db_path = server.db_path.clone();
+
+    // A response far bigger than the kernel's socket buffers, so a client
+    // that stops reading leaves hyper blocked mid-write.
+    let blob = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        vec![7u8; 16 * 1024 * 1024],
+    );
+    reqwest::Client::new()
+        .post(format!("http://{addr}/blips/store"))
+        .json(&serde_json::json!({ "blips": { "topic": { "author": { "0": blob } } } }))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+
+    // Async stream: a blocking read on the current-thread test runtime would
+    // starve the server that is meant to answer.
+    let mut stuck = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let body = serde_json::json!({ "topics": { "topic": {} } }).to_string();
+    stuck
+        .write_all(
+            format!(
+                "POST /blips/get HTTP/1.1\r\n\
+                 Host: localhost\r\n\
+                 Content-Type: application/json\r\n\
+                 Content-Length: {}\r\n\
+                 \r\n\
+                 {body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    stuck.read_exact(&mut [0u8; 8192]).await.unwrap();
+
+    // Let the server fill its send buffer and block on the write.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let _dir = stop_server(
+        server,
+        "shutdown never completed: a write-stuck connection blocked it",
+    )
+    .await;
+
+    init_db(db_path)
+        .expect("db still held by the write-stuck connection: a hub restart cannot reopen it");
+    drop(stuck);
+}
+
+/// A client that stalls partway through its request
+/// headers is never dispatched, so neither the abort middleware nor the body
+/// timeout ever sees it; its connection task keeps the db open past shutdown.
+#[tokio::test]
+async fn restart_reopens_db_when_a_client_stalls_mid_headers() {
+    let server = spawn_test_server(None).await;
+    let addr = server.addr;
+    let db_path = server.db_path.clone();
+
+    let mut stuck = TcpStream::connect(addr).unwrap();
+    stuck
+        .write_all(b"POST /blips/get HTTP/1.1\r\nHost: localhost")
+        .unwrap();
+    // The head never completes; the socket stays open.
+
+    // Let hyper read the partial head before the shutdown starts.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let _dir = stop_server(
+        server,
+        "shutdown never completed: a header-stalled connection blocked it",
+    )
+    .await;
+
+    init_db(db_path)
+        .expect("db still held by the header-stalled connection: a hub restart cannot reopen it");
+    drop(stuck);
+}
+
+/// Control for the residual repros: once the stalled client's socket dies, the
+/// kernel errors the connection, its task ends, and the db is released.
+#[tokio::test]
+async fn restart_reopens_db_once_the_stalled_client_disconnects() {
+    let server = spawn_test_server(None).await;
+    let addr = server.addr;
+    let db_path = server.db_path.clone();
+
+    let mut stuck = TcpStream::connect(addr).unwrap();
+    stuck
+        .write_all(b"POST /blips/get HTTP/1.1\r\nHost: localhost")
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let _dir = stop_server(
+        server,
+        "shutdown never completed: a header-stalled connection blocked it",
+    )
+    .await;
+    drop(stuck);
+
+    // The stuck connection is reaped asynchronously once its socket dies.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        match init_db(db_path.clone()) {
+            Ok(_) => break,
+            Err(_) if Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(50)).await
+            }
+            Err(err) => panic!("db never released after the stalled client disconnected: {err}"),
+        }
+    }
 }
