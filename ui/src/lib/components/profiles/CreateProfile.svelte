@@ -10,14 +10,14 @@
 	import AvatarPicker from './AvatarPicker.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { showToast } from '$lib/utils/toasts';
-	import { isAndroid, isIos, isMobile } from '$lib/utils/environment';
+	import { scrollToEndAboveKeyboard } from '$lib/actions/scroll-to-end-above-keyboard';
+	import { isAndroid, isMobile } from '$lib/utils/environment';
 	import {
 		Page,
 		Button,
 		ListInput,
 		List,
 		useTheme,
-		Link,
 		Navbar,
 		NavbarBackLink,
 		Card,
@@ -121,30 +121,22 @@
 			saveDisabled={!pickerHasChanges}
 		/>
 	{:else}
-		<Navbar
-			title={m.setProfile()}
-			titleClass="opacity1"
-			transparent={true}
-			rightClass={name === undefined || name === '' ? 'ios-right-disabled' : ''}
-		>
+		<Navbar title={m.setProfile()} titleClass="opacity1" transparent={true}>
 			{#snippet left()}
 				{#if onBack}
 					<NavbarBackLink onClick={onBack} data-testid="create-profile-back" />
 				{/if}
 			{/snippet}
 
-			{#snippet right()}
-				{#if isIos}
-					<Link onClick={setProfile} data-testid="create-profile-create-btn">
-						{m.create()}
-					</Link>
-				{/if}
-			{/snippet}
 			{#snippet subtitle()}{/snippet}
 		</Navbar>
 
-		<div class="column" style="flex: 1; overflow-y: auto">
-			<div class="center-in-desktop column gap-2 p-2">
+		<div
+			class="column"
+			style="flex: 1; overflow-y: auto"
+			use:scrollToEndAboveKeyboard
+		>
+			<div class="center-in-desktop column gap-2 p-2 pb-24">
 				<span class="quiet px-4 py-2" class:pt-4={theme === 'ios'}>
 					{m.setProfileExplanation()}
 				</span>
@@ -198,15 +190,14 @@
 			</div>
 		</div>
 
-		{#if !isIos}
-			<FixedActionButton
-				onClick={setProfile}
-				disabled={name === undefined || name === ''}
-				testId="create-profile-create-btn"
-			>
-				{m.create()}
-			</FixedActionButton>
-		{/if}
+		<FixedActionButton
+			wide
+			onClick={setProfile}
+			disabled={name === undefined || name === ''}
+			testId="create-profile-create-btn"
+		>
+			{m.create()}
+		</FixedActionButton>
 	{/if}
 </Page>
 

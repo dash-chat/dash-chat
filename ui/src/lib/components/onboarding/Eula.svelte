@@ -1,10 +1,7 @@
-<script lang="ts">
-	import { Navbar, NavbarBackLink, Page } from 'konsta/svelte';
-	import { m } from '$lib/paraglide/messages.js';
+<script lang="ts" module>
 	import { getLocale } from '$lib/paraglide/runtime';
 
-	let { onBack }: { onBack: () => void } = $props();
-
+	// Started with onboarding, so the text is there by the time the page opens.
 	const agreements = import.meta.glob<string>('$messages/eula/*.md', {
 		query: '?raw',
 		import: 'default',
@@ -20,6 +17,13 @@
 				.use({ breaks: true, renderer: { link: ({ text }) => text } })
 				.parse(source),
 	);
+</script>
+
+<script lang="ts">
+	import { Navbar, NavbarBackLink, Page } from 'konsta/svelte';
+	import { m } from '$lib/paraglide/messages.js';
+
+	let { onBack }: { onBack: () => void } = $props();
 </script>
 
 <Page>
