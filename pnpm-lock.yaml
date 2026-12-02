@@ -6,7 +6,7 @@ settings:
 
 patchedDependencies:
   emoji-picker-element@1.29.0: 0caf2f5b07fd483c809d7592b323c7f42075a842d46a7f2386ab42a593b18031
-  konsta@5.0.6: 1e038298da6b55fe1f7ffd625b171603997dbdc355849796317ad1087f5dc569
+  konsta@5.0.6: 1c681aecdb46be2ea6e80697d3aa7bdf30f1daf5ab2e8b8381d7475b8c1f154a
   signalium@3.0.1: 808ef432df9e2754631f72ae80c4712f77bd513bb9e8adf12ce1b1fd4feb2421
 
 importers:
@@ -285,7 +285,7 @@ importers:
         version: 1.4.0
       konsta:
         specifier: ^5.0.6
-        version: 5.0.6(patch_hash=1e038298da6b55fe1f7ffd625b171603997dbdc355849796317ad1087f5dc569)
+        version: 5.0.6(patch_hash=1c681aecdb46be2ea6e80697d3aa7bdf30f1daf5ab2e8b8381d7475b8c1f154a)
       linkifyjs:
         specifier: ^4.3.3
         version: 4.3.3
@@ -9732,7 +9732,7 @@ snapshots:
 
   kleur@4.1.5: {}
 
-  konsta@5.0.6(patch_hash=1e038298da6b55fe1f7ffd625b171603997dbdc355849796317ad1087f5dc569):
+  konsta@5.0.6(patch_hash=1c681aecdb46be2ea6e80697d3aa7bdf30f1daf5ab2e8b8381d7475b8c1f154a):
     dependencies:
       tailwind-merge: 3.4.0
 
