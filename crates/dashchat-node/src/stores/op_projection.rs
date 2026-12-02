@@ -476,7 +476,7 @@ impl OpProjection {
 
         self.enforce_blocklist(operation).await?;
         Self::enforce_lamport_bound(operation.message())?;
-        self.record_op_references(operation, &node).await?;
+        self.record_op_references(operation).await?;
 
         let mut events = Vec::new();
         let event = match &payload {
@@ -906,20 +906,12 @@ impl OpProjection {
     async fn record_op_references(
         &self,
         operation: &ProcessedOperation<Payload>,
-        node: &BadUseOfNode,
     ) -> anyhow::Result<()> {
-        let Some(plaintext) = node
-            .op_store
-            .plaintext(operation.processed().operation.clone())
-            .await?
-        else {
-            return Ok(());
-        };
         let reference = OpReference::content_v1(
             DeviceId::from(operation.author()),
             operation_timestamp(operation),
-            &plaintext.to_bytes(),
-        );
+            operation.message(),
+        )?;
         sqlx::query(
             "INSERT OR IGNORE INTO op_references (topic_id, op_hash, hash_fn, digest)
              VALUES (?, ?, ?, ?)",

@@ -51,16 +51,21 @@ async fn author_and_recipient_record_the_same_reference() {
         .get_log(&alice.device_id(), &log_id, None)
         .await
         .unwrap();
-    let plaintext = log
+    let published = log
         .into_iter()
         .find(|op| op.hash == hash)
         .and_then(|op| op.body.unwrap())
         .expect("the message has a payload");
+    let payload = Payload::try_from_body(&published).unwrap();
+    // Recipients hash their own encoding of the payload, so it has to match
+    // the bytes the author published.
+    assert_eq!(payload.as_bytes().unwrap(), published.to_bytes());
     let expected = OpReference::content_v1(
         alice.device_id(),
         header.extensions.timestamp().into(),
-        &plaintext.to_bytes(),
-    );
+        &payload,
+    )
+    .unwrap();
 
     assert_eq!(
         reference(&alice, chat_id, hash).await,
