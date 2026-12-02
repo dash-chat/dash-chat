@@ -160,4 +160,5 @@ e2e-tests = [
 dashchat-node = { path = "../crates/dashchat-node", features = ["testing"] }
 tokio = { version = "1", features = ["full"] }
 tempfile = "3"
+tauri = { version = "2.12.4", features = ["test"] }
 push-notifications-server = { path = "../crates/push-notifications-server", features = ["test-utils"] }
