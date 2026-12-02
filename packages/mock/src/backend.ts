@@ -667,7 +667,7 @@ export class MockBackend {
 				).at(-1) as Hash;
 				return this.deviceGroupOperation({
 					type: 'DeleteForMe',
-					payload: { chat_id: chatId, message_hash: messageHash },
+					payload: { chat_id: chatId, message: mockOpReference(messageHash) },
 				});
 			}
 			case 'get_tombstones':
@@ -767,7 +767,7 @@ export class MockBackend {
 			) {
 				for (const deleted of this.editsOf(
 					chatId,
-					body.payload.payload.message_hash,
+					hashOfMockOpReference(body.payload.payload.message),
 				)) {
 					tombstones[deleted] = 'DeletedForMe';
 				}
@@ -791,12 +791,12 @@ export class MockBackend {
 			body?.type === 'DeviceGroupPayload' &&
 			body.payload.type === 'DeleteForMe'
 		) {
-			const { chat_id, message_hash } = body.payload.payload;
+			const { chat_id, message } = body.payload.payload;
 			this.emit({
 				type: 'Tombstones',
 				payload: {
 					topic: chat_id,
-					hashes: this.editsOf(chat_id, message_hash),
+					hashes: this.editsOf(chat_id, hashOfMockOpReference(message)),
 					reason: 'DeletedForMe',
 				},
 			});

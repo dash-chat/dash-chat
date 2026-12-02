@@ -110,7 +110,7 @@ async fn direct_chat_message_is_acked() {
     assert_eq!(
         maps.last().unwrap().get(&alice.device_id()),
         Some(&AckedOp {
-            hash: header.hash(),
+            reference: alice.op_reference(chat, header.hash()).await.unwrap(),
             seq: header.seq_num,
         })
     );
@@ -189,9 +189,13 @@ async fn acks_are_delta_encoded_and_never_cascade() {
         }
         hashes
     };
+    let mut ack_op_references = Vec::new();
+    for hash in ack_op_hashes {
+        ack_op_references.push(alice.op_reference(chat, hash).await.unwrap());
+    }
     for map in ack_maps_authored_by(&alice, chat, bobbi.device_id()).await {
         for acked in map.values() {
-            assert!(!ack_op_hashes.contains(&acked.hash));
+            assert!(!ack_op_references.contains(&acked.reference));
         }
     }
 }
@@ -346,7 +350,7 @@ async fn ack_is_published_after_restart_when_debounce_never_fired() {
             .unwrap()
             .get(&alice.device_id()),
         Some(&AckedOp {
-            hash: header.hash(),
+            reference: alice.op_reference(chat, header.hash()).await.unwrap(),
             seq: header.seq_num,
         })
     );

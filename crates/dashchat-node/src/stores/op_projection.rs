@@ -56,7 +56,8 @@ const MIGRATIONS: &[&str] = &[
         acker_device_id BLOB NOT NULL,
         author_device_id BLOB NOT NULL,
         seq_num INTEGER NOT NULL,
-        op_hash BLOB NOT NULL,
+        hash_fn INTEGER NOT NULL,
+        digest BLOB NOT NULL,
         PRIMARY KEY (topic_id, acker_device_id, author_device_id)
     )",
     "CREATE TABLE IF NOT EXISTS chat_lamports (
@@ -73,6 +74,12 @@ const MIGRATIONS: &[&str] = &[
     )",
     "CREATE INDEX IF NOT EXISTS op_references_by_digest
         ON op_references (topic_id, hash_fn, digest)",
+    "CREATE TABLE IF NOT EXISTS deleted_for_me (
+        topic_id BLOB NOT NULL,
+        hash_fn INTEGER NOT NULL,
+        digest BLOB NOT NULL,
+        PRIMARY KEY (topic_id, hash_fn, digest)
+    )",
 ];
 
 fn operation_timestamp(operation: &ProcessedOperation<Payload>) -> u64 {
@@ -269,9 +276,9 @@ impl OpProjection {
         &self,
         topic: TopicId,
     ) -> anyhow::Result<BTreeMap<DeviceId, AckedOp>> {
-        let rows: Vec<(DeviceId, i64, Vec<u8>)> = sqlx::query_as(
+        let rows: Vec<(DeviceId, i64, u8, Vec<u8>)> = sqlx::query_as(
             "
-            SELECT ma.author_device_id, ma.seq_num, ma.op_hash
+            SELECT ma.author_device_id, ma.seq_num, ma.hash_fn, ma.digest
             FROM message_acks ma
             LEFT JOIN devices acker ON acker.device_id = ma.acker_device_id
             LEFT JOIN devices author ON author.device_id = ma.author_device_id
@@ -286,9 +293,12 @@ impl OpProjection {
         .await?;
 
         let mut acks: BTreeMap<DeviceId, AckedOp> = BTreeMap::new();
-        for (author, seq, hash) in rows {
+        for (author, seq, hash_fn, digest) in rows {
             let acked = AckedOp {
-                hash: hash_from_db(hash)?,
+                reference: OpReference {
+                    hash_fn: HashFnId::try_from(hash_fn)?,
+                    digest,
+                },
                 seq: SeqNum::try_from(seq)?,
             };
             match acks.entry(author) {
@@ -313,10 +323,14 @@ impl OpProjection {
         topic: TopicId,
         me: DeviceId,
     ) -> anyhow::Result<BTreeMap<DeviceId, AckedOp>> {
-        let rows: Vec<(DeviceId, i64, Vec<u8>)> = sqlx::query_as(
+        let rows: Vec<(DeviceId, i64, u8, Vec<u8>)> = sqlx::query_as(
             "
-            SELECT h.author_device_id, h.seq_num, h.op_hash
+            SELECT h.author_device_id, h.seq_num, r.hash_fn, r.digest
             FROM chat_log_heads h
+            JOIN op_references r
+              ON r.topic_id = h.topic_id
+              AND r.op_hash = h.op_hash
+              AND r.hash_fn = ?
             LEFT JOIN message_acks ma
               ON ma.topic_id = h.topic_id
               AND ma.author_device_id = h.author_device_id
@@ -326,6 +340,7 @@ impl OpProjection {
               AND (ma.seq_num IS NULL OR h.seq_num > ma.seq_num)
             ",
         )
+        .bind(HashFnId::ContentV1 as u8)
         .bind(me)
         .bind(topic.as_bytes().to_vec())
         .bind(me)
@@ -333,11 +348,14 @@ impl OpProjection {
         .await?;
 
         rows.into_iter()
-            .map(|(author, seq, hash)| {
+            .map(|(author, seq, hash_fn, digest)| {
                 Ok((
                     author,
                     AckedOp {
-                        hash: hash_from_db(hash)?,
+                        reference: OpReference {
+                            hash_fn: HashFnId::try_from(hash_fn)?,
+                            digest,
+                        },
                         seq: SeqNum::try_from(seq)?,
                     },
                 ))
@@ -499,11 +517,15 @@ impl OpProjection {
         self.record_op_references(operation, &node).await?;
 
         let mut events = Vec::new();
+        events.extend(
+            self.tombstone_if_deleted_for_me(topic, operation.id())
+                .await?,
+        );
         let event = match &payload {
             Payload::Chat(ChatPayload::MessageAck { acks }) => {
                 let mut delivered = BTreeMap::new();
                 for (acked_author, acked) in acks {
-                    self.record_message_ack(topic, author, *acked_author, *acked)
+                    self.record_message_ack(topic, author, *acked_author, acked)
                         .await?;
                     // Announced even when the store already held it; only an ack
                     // behind the recorded one is skipped.
@@ -512,7 +534,7 @@ impl OpProjection {
                         .await?
                         == Some(acked.seq);
                     if current && self.ack_counts_as_delivered(author, *acked_author).await? {
-                        delivered.insert(*acked_author, *acked);
+                        delivered.insert(*acked_author, acked.clone());
                     }
                 }
                 (!delivered.is_empty()).then_some(SystemNotification::MessageAcks {
@@ -619,8 +641,10 @@ impl OpProjection {
                         None
                     }
                     DeviceGroupPayload::DeleteForMe(delete) => {
+                        self.record_deleted_for_me(delete.chat_id.into(), &delete.message)
+                            .await?;
                         let hashes = self
-                            .tombstone_message_for_me(delete.chat_id, delete.message_hash, node)
+                            .tombstone_message_for_me(delete.chat_id, &delete.message, node)
                             .await?;
                         Some(SystemNotification::Tombstones {
                             topic: delete.chat_id.into(),
@@ -943,24 +967,72 @@ impl OpProjection {
         Ok(row.is_some())
     }
 
-    /// Tombstone `root` and its entire current edit chain in `chat_id` with
-    /// [`TombstoneReason::DeletedForMe`], returning the hashes tombstoned so
-    /// callers can notify the frontend of all of them (not just `root`).
+    /// Tombstone every operation `message` names and their entire current
+    /// edit chains in `chat_id` with [`TombstoneReason::DeletedForMe`],
+    /// returning the hashes tombstoned so callers can notify the frontend of
+    /// all of them (not just the named ones).
     async fn tombstone_message_for_me(
         &self,
         chat_id: ChatId,
-        root: Hash,
+        message: &OpReference,
         node: BadUseOfNode,
     ) -> anyhow::Result<BTreeSet<Hash>> {
         let chat_topic: TopicId = chat_id.into();
         let valid_ops = node.valid_chat_ops(chat_id).await?;
 
-        let hashes = forward_edit_closure(&valid_ops, root);
+        let mut hashes = BTreeSet::new();
+        for root in self.resolve_op_reference(chat_topic, message).await? {
+            hashes.extend(forward_edit_closure(&valid_ops, root));
+        }
         for hash in &hashes {
             self.add_tombstone(chat_topic, *hash, TombstoneReason::DeletedForMe)
                 .await?;
         }
         Ok(hashes)
+    }
+
+    async fn record_deleted_for_me(
+        &self,
+        topic: TopicId,
+        message: &OpReference,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT OR IGNORE INTO deleted_for_me (topic_id, hash_fn, digest) VALUES (?, ?, ?)",
+        )
+        .bind(topic.as_bytes().to_vec())
+        .bind(message.hash_fn as u8)
+        .bind(message.digest.clone())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Tombstone an operation that arrives after the delete-for-me naming it.
+    async fn tombstone_if_deleted_for_me(
+        &self,
+        topic: TopicId,
+        op_hash: Hash,
+    ) -> anyhow::Result<Option<SystemNotification>> {
+        let deleted: Option<(i64,)> = sqlx::query_as(
+            "SELECT 1 FROM op_references r
+             JOIN deleted_for_me d
+               ON d.topic_id = r.topic_id AND d.hash_fn = r.hash_fn AND d.digest = r.digest
+             WHERE r.topic_id = ? AND r.op_hash = ?",
+        )
+        .bind(topic.as_bytes().to_vec())
+        .bind(op_hash.as_bytes().to_vec())
+        .fetch_optional(&self.pool)
+        .await?;
+        if deleted.is_none() || self.is_tombstoned(topic, op_hash).await? {
+            return Ok(None);
+        }
+        self.add_tombstone(topic, op_hash, TombstoneReason::DeletedForMe)
+            .await?;
+        Ok(Some(SystemNotification::Tombstones {
+            topic,
+            hashes: BTreeSet::from([op_hash]),
+            reason: TombstoneReason::DeletedForMe,
+        }))
     }
 
     async fn record_op_references(
@@ -1091,21 +1163,24 @@ impl OpProjection {
         topic: TopicId,
         acker: DeviceId,
         author: DeviceId,
-        acked: AckedOp,
+        acked: &AckedOp,
     ) -> anyhow::Result<()> {
         sqlx::query(
-            "INSERT INTO message_acks (topic_id, acker_device_id, author_device_id, seq_num, op_hash)
-             VALUES (?, ?, ?, ?, ?)
+            "INSERT INTO message_acks
+                 (topic_id, acker_device_id, author_device_id, seq_num, hash_fn, digest)
+             VALUES (?, ?, ?, ?, ?, ?)
              ON CONFLICT (topic_id, acker_device_id, author_device_id) DO UPDATE SET
                  seq_num = excluded.seq_num,
-                 op_hash = excluded.op_hash
+                 hash_fn = excluded.hash_fn,
+                 digest = excluded.digest
              WHERE excluded.seq_num > message_acks.seq_num",
         )
         .bind(topic.as_bytes().to_vec())
         .bind(acker)
         .bind(author)
         .bind(acked.seq as i64)
-        .bind(acked.hash.as_bytes().to_vec())
+        .bind(acked.reference.hash_fn as u8)
+        .bind(acked.reference.digest.clone())
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -1205,6 +1280,35 @@ mod tests {
 
     fn device(n: u8) -> DeviceId {
         DeviceId::from(p2panda::SigningKey::from_bytes(&[n; 32]).verifying_key())
+    }
+
+    fn hash_reference(hash: Hash) -> OpReference {
+        OpReference {
+            hash_fn: HashFnId::ContentV1,
+            digest: hash.as_bytes().to_vec(),
+        }
+    }
+
+    async fn record_reference(
+        db: &OpProjection,
+        topic: TopicId,
+        hash: Hash,
+        seq: SeqNum,
+    ) -> OpReference {
+        let reference = hash_reference(hash);
+        sqlx::query(
+            "INSERT INTO op_references (topic_id, op_hash, hash_fn, digest, seq_num)
+             VALUES (?, ?, ?, ?, ?)",
+        )
+        .bind(topic.as_bytes().to_vec())
+        .bind(hash.as_bytes().to_vec())
+        .bind(reference.hash_fn as u8)
+        .bind(reference.digest.clone())
+        .bind(seq as i64)
+        .execute(&db.pool)
+        .await
+        .unwrap();
+        reference
     }
 
     async fn projection() -> OpProjection {
@@ -1354,17 +1458,32 @@ mod tests {
         let h3 = Hash::digest(b"op3");
         let h5 = Hash::digest(b"op5");
 
+        let r3 = record_reference(&db, topic, h3, 3).await;
+        let r5 = record_reference(&db, topic, h5, 5).await;
+
         db.record_chat_log_head(topic, author, 3, h3).await.unwrap();
         // Replay of an older op is ignored.
         db.record_chat_log_head(topic, author, 1, Hash::digest(b"op1"))
             .await
             .unwrap();
         let delta = db.ack_delta(topic, device(99)).await.unwrap();
-        assert_eq!(delta.get(&author), Some(&AckedOp { hash: h3, seq: 3 }));
+        assert_eq!(
+            delta.get(&author),
+            Some(&AckedOp {
+                reference: r3,
+                seq: 3
+            })
+        );
 
         db.record_chat_log_head(topic, author, 5, h5).await.unwrap();
         let delta = db.ack_delta(topic, device(99)).await.unwrap();
-        assert_eq!(delta.get(&author), Some(&AckedOp { hash: h5, seq: 5 }));
+        assert_eq!(
+            delta.get(&author),
+            Some(&AckedOp {
+                reference: r5,
+                seq: 5
+            })
+        );
 
         assert_eq!(db.ack_topic_ids().await.unwrap(), vec![topic]);
     }
@@ -1402,27 +1521,27 @@ mod tests {
         let (acker, author) = (device(10), device(20));
         let recorded = || db.recorded_message_ack(topic, acker, author);
         let ack = |label: &[u8], seq: SeqNum| AckedOp {
-            hash: Hash::digest(label),
+            reference: hash_reference(Hash::digest(label)),
             seq,
         };
 
         assert_eq!(recorded().await.unwrap(), None);
-        db.record_message_ack(topic, acker, author, ack(b"a", 2))
+        db.record_message_ack(topic, acker, author, &ack(b"a", 2))
             .await
             .unwrap();
         assert_eq!(recorded().await.unwrap(), Some(2));
         // Replay of the same ack: the fold stays.
-        db.record_message_ack(topic, acker, author, ack(b"a", 2))
+        db.record_message_ack(topic, acker, author, &ack(b"a", 2))
             .await
             .unwrap();
         assert_eq!(recorded().await.unwrap(), Some(2));
         // An older ack never regresses the fold.
-        db.record_message_ack(topic, acker, author, ack(b"old", 1))
+        db.record_message_ack(topic, acker, author, &ack(b"old", 1))
             .await
             .unwrap();
         assert_eq!(recorded().await.unwrap(), Some(2));
         // A newer one advances it.
-        db.record_message_ack(topic, acker, author, ack(b"new", 7))
+        db.record_message_ack(topic, acker, author, &ack(b"new", 7))
             .await
             .unwrap();
         assert_eq!(recorded().await.unwrap(), Some(7));
@@ -1445,18 +1564,19 @@ mod tests {
         db.save_agent_mapping(sibling_a, agent_a).await.unwrap();
         db.save_agent_mapping(author_b, agent(3)).await.unwrap();
 
+        let (hash_a, hash_b) = (Hash::digest(b"a4"), Hash::digest(b"b2"));
         let head_a = AckedOp {
-            hash: Hash::digest(b"a4"),
+            reference: record_reference(&db, topic, hash_a, 4).await,
             seq: 4,
         };
         let head_b = AckedOp {
-            hash: Hash::digest(b"b2"),
+            reference: record_reference(&db, topic, hash_b, 2).await,
             seq: 2,
         };
-        db.record_chat_log_head(topic, author_a, head_a.seq, head_a.hash)
+        db.record_chat_log_head(topic, author_a, head_a.seq, hash_a)
             .await
             .unwrap();
-        db.record_chat_log_head(topic, author_b, head_b.seq, head_b.hash)
+        db.record_chat_log_head(topic, author_b, head_b.seq, hash_b)
             .await
             .unwrap();
         // My own head must never appear in my delta.
@@ -1467,47 +1587,47 @@ mod tests {
         let delta = db.ack_delta(topic, me).await.unwrap();
         assert_eq!(
             delta,
-            maplit::btreemap![author_a => head_a, author_b => head_b]
+            maplit::btreemap![author_a => head_a.clone(), author_b => head_b.clone()]
         );
 
         // Once I've acked author_a, only author_b remains in the delta.
-        db.record_message_ack(topic, me, author_a, head_a)
+        db.record_message_ack(topic, me, author_a, &head_a)
             .await
             .unwrap();
         let delta = db.ack_delta(topic, me).await.unwrap();
-        assert_eq!(delta, maplit::btreemap![author_b => head_b]);
+        assert_eq!(delta, maplit::btreemap![author_b => head_b.clone()]);
 
         // Delivered: my ack of author_a counts (different agent)...
         let delivered = db.delivered_acks(topic).await.unwrap();
-        assert_eq!(delivered, maplit::btreemap![author_a => head_a]);
+        assert_eq!(delivered, maplit::btreemap![author_a => head_a.clone()]);
 
         // ...but an ack from the author's own sibling device does not.
         let newer_a = AckedOp {
-            hash: Hash::digest(b"a6"),
+            reference: hash_reference(Hash::digest(b"a6")),
             seq: 6,
         };
-        db.record_message_ack(topic, sibling_a, author_a, newer_a)
+        db.record_message_ack(topic, sibling_a, author_a, &newer_a)
             .await
             .unwrap();
         let delivered = db.delivered_acks(topic).await.unwrap();
-        assert_eq!(delivered, maplit::btreemap![author_a => head_a]);
+        assert_eq!(delivered, maplit::btreemap![author_a => head_a.clone()]);
 
         // An acker with no agent mapping counts as another agent, and the
         // fold takes the max seq per author across ackers.
         let newest_a = AckedOp {
-            hash: Hash::digest(b"a8"),
+            reference: hash_reference(Hash::digest(b"a8")),
             seq: 8,
         };
-        db.record_message_ack(topic, device(99), author_a, newest_a)
+        db.record_message_ack(topic, device(99), author_a, &newest_a)
             .await
             .unwrap();
-        db.record_message_ack(topic, device(99), author_b, head_b)
+        db.record_message_ack(topic, device(99), author_b, &head_b)
             .await
             .unwrap();
         let delivered = db.delivered_acks(topic).await.unwrap();
         assert_eq!(
             delivered,
-            maplit::btreemap![author_a => newest_a, author_b => head_b]
+            maplit::btreemap![author_a => newest_a.clone(), author_b => head_b.clone()]
         );
     }
 
