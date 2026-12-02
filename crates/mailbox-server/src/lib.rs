@@ -403,13 +403,13 @@ pub fn create_app(
 
     router
         .layer(CorsLayer::permissive())
-        .layer(TraceLayer::new_for_http())
         .layer(DefaultBodyLimit::max(MAX_PAYLOAD_SIZE))
         .layer(RequestBodyTimeoutLayer::new(config.request_body_timeout))
         .layer(middleware::from_fn_with_state(
             force_close,
             abort_on_force_close,
         ))
+        .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
 
