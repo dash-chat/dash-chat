@@ -68,6 +68,7 @@ const MIGRATIONS: &[&str] = &[
         op_hash BLOB NOT NULL,
         hash_fn INTEGER NOT NULL,
         digest BLOB NOT NULL,
+        seq_num INTEGER NOT NULL,
         PRIMARY KEY (topic_id, op_hash, hash_fn)
     )",
     "CREATE INDEX IF NOT EXISTS op_references_by_digest
@@ -434,15 +435,18 @@ impl OpProjection {
         Ok(row.map(|(digest,)| OpReference { hash_fn, digest }))
     }
 
-    /// Every operation processed in `topic` that `reference` names. More than
-    /// one when the same operation was published into the topic repeatedly.
+    /// Every operation processed in `topic` that `reference` names, in the
+    /// order their author published them. More than one when the same
+    /// operation was published into the topic repeatedly.
     pub async fn resolve_op_reference(
         &self,
         topic: TopicId,
         reference: &OpReference,
-    ) -> anyhow::Result<BTreeSet<Hash>> {
+    ) -> anyhow::Result<Vec<Hash>> {
         let rows: Vec<(Vec<u8>,)> = sqlx::query_as(
-            "SELECT op_hash FROM op_references WHERE topic_id = ? AND hash_fn = ? AND digest = ?",
+            "SELECT op_hash FROM op_references
+             WHERE topic_id = ? AND hash_fn = ? AND digest = ?
+             ORDER BY seq_num, op_hash",
         )
         .bind(topic.as_bytes().to_vec())
         .bind(reference.hash_fn as u8)
@@ -707,8 +711,8 @@ impl OpProjection {
         Ok(())
     }
 
-    /// The operations a delete names: one per target for validating the edit
-    /// chain, and every copy of them for tombstoning.
+    /// The operations a delete names: the earliest published of each target
+    /// for validating the edit chain, and every copy of them for tombstoning.
     async fn resolve_delete_targets(
         &self,
         topic: TopicId,
@@ -729,7 +733,8 @@ impl OpProjection {
         Ok((canonical, copies))
     }
 
-    /// The first tombstoned operation `reference` names in `topic`, if any.
+    /// The earliest published tombstoned operation `reference` names in
+    /// `topic`, if any.
     async fn tombstoned_copy(
         &self,
         topic: TopicId,
@@ -955,13 +960,14 @@ impl OpProjection {
             &plaintext.to_bytes(),
         );
         sqlx::query(
-            "INSERT OR IGNORE INTO op_references (topic_id, op_hash, hash_fn, digest)
-             VALUES (?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO op_references (topic_id, op_hash, hash_fn, digest, seq_num)
+             VALUES (?, ?, ?, ?, ?)",
         )
         .bind(operation.topic().as_bytes().to_vec())
         .bind(operation.id().as_bytes().to_vec())
         .bind(reference.hash_fn as u8)
         .bind(reference.digest)
+        .bind(operation.processed().header().seq_num as i64)
         .execute(&self.pool)
         .await?;
         Ok(())

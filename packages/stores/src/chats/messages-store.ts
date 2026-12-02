@@ -5,14 +5,15 @@ import { ContactsStore } from '../contacts/contacts-store';
 import { MessageAckStore } from '../message-acks/message-ack-store';
 import { LogsStore } from '../p2panda/logs-store';
 import {
+	OpReference,
 	SimplifiedHeader,
 	SimplifiedOperation,
+	opReferenceKey,
 } from '../p2panda/simplified-types';
 import { AgentId, DeviceId, Hash, LogId } from '../p2panda/types';
 import { TombstoneStore } from '../tombstones/tombstone-store';
 import {
 	ChatId,
-	ChatReaction,
 	MessageDeliveryStatus,
 	MessageDisplay,
 	MessageVersion,
@@ -290,8 +291,8 @@ export class MessagesStore {
 		await this.client.markMessagesRead(this.chatId, messageHashes);
 	}
 
-	async sendReaction(reaction: ChatReaction) {
-		await this.client.sendReaction(this.chatId, reaction);
+	async sendReaction(target: Hash, emoji: string | null) {
+		await this.client.sendReaction(this.chatId, target, emoji);
 	}
 
 	async toggleReaction(message: Message, emoji: string) {
@@ -299,7 +300,7 @@ export class MessagesStore {
 		const myAgentId = await this.contactsStore.myAgentId();
 		const newEmoji =
 			message.content.reactions[myAgentId] === emoji ? null : emoji;
-		await this.sendReaction({ target: message.hash, emoji: newEmoji });
+		await this.sendReaction(message.hash, newEmoji);
 	}
 
 	async editMessage(message: Message, newText: string): Promise<Hash> {
@@ -374,6 +375,25 @@ export function opsInCausalOrder(
 	];
 }
 
+/** The operation each reference names: the earliest its author published
+ * when an operation was published repeatedly, as the backend resolves it. */
+function referencedHashes(
+	ops: SimplifiedOperation<Payload>[],
+): Record<string, Hash> {
+	const earliest: Record<string, SimplifiedOperation<Payload>> = {};
+	for (const op of ops) {
+		if (!op.reference) continue;
+		const key = opReferenceKey(op.reference);
+		const known = earliest[key];
+		if (known === undefined || op.header.seq_num < known.header.seq_num) {
+			earliest[key] = op;
+		}
+	}
+	return Object.fromEntries(
+		Object.entries(earliest).map(([key, op]) => [key, op.hash]),
+	);
+}
+
 export function logsToMessages(
 	causalOps: SimplifiedOperation<Payload>[],
 	tombstones: Tombstones,
@@ -383,6 +403,9 @@ export function logsToMessages(
 	const messages: Record<Hash, Message | Bodyless> = {};
 	// Map of EditMessage -> the target they reference
 	const editTargets: Record<Hash, Hash> = {};
+	const referenced = referencedHashes(causalOps);
+	const resolve = (reference: OpReference): Hash | undefined =>
+		referenced[opReferenceKey(reference)];
 
 	const undecryptablePositions = new Set(
 		causalOps.filter(op => op.undecryptable).map(op => logPosition(op.header)),
@@ -431,8 +454,10 @@ export function logsToMessages(
 		if (body.type !== 'Chat') continue;
 
 		if (body.payload.type === 'Message') {
-			const quoteHash = body.payload.payload.reply
-				? walkToRoot(body.payload.payload.reply, editTargets)
+			const replyTarget =
+				body.payload.payload.reply && resolve(body.payload.payload.reply);
+			const quoteHash = replyTarget
+				? walkToRoot(replyTarget, editTargets)
 				: undefined;
 			let replyQuote: MessageReply | undefined;
 			if (quoteHash) {
@@ -488,10 +513,12 @@ export function logsToMessages(
 				replyQuote: replyQuote,
 			};
 		} else if (body.payload.type === 'Reaction') {
-			const { target, emoji } = body.payload.payload;
+			const { emoji } = body.payload.payload;
+			const target = resolve(body.payload.payload.target);
 			const agent = deviceAgents[author];
 			if (
 				agent !== undefined &&
+				target !== undefined &&
 				messages[target] &&
 				isMessage(messages[target]) &&
 				hasBody(messages[target].content)
@@ -512,7 +539,8 @@ export function logsToMessages(
 			// therefore render here. Once p2panda-spaces is integrated the
 			// frontend should consume validated logs (or mirror
 			// validate_edit) instead.
-			const target = body.payload.payload.edit_hash;
+			const target = resolve(body.payload.payload.target);
+			if (target === undefined) continue;
 			const root = walkToRoot(target, editTargets);
 			if (
 				messages[root] &&
@@ -528,8 +556,9 @@ export function logsToMessages(
 				});
 			}
 		} else if (body.payload.type === 'DeleteMessage') {
-			const hashes = body.payload.payload.hashes;
-			const deletes = hashes
+			const deletes = body.payload.payload.targets
+				.map(resolve)
+				.filter(hash => hash !== undefined)
 				.map(hash => messages[hash])
 				.filter(message => message !== undefined);
 			if (deletes.length === 0) {

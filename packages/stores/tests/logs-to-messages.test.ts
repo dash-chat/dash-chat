@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { logsToMessages, opsInCausalOrder } from '../src/chats/messages-store';
+import { mockOpReference } from '../src/mock/op-reference';
 import type { SimplifiedOperation } from '../src/p2panda/simplified-types';
 import type { DeviceId, Hash } from '../src/p2panda/types';
 import { type ChatPayload, type Payload, hasBody } from '../src/types';
@@ -32,6 +33,7 @@ function chatOp(
 			topic_id: 'topic',
 		},
 		body: { type: 'Chat', payload },
+		reference: mockOpReference(hash),
 	};
 }
 
@@ -44,7 +46,12 @@ function message(
 ): SimplifiedOperation<Payload> {
 	return chatOp(hash, author, timestamp, {
 		type: 'Message',
-		payload: { message: `text of ${hash}`, media: null, reply, lamport },
+		payload: {
+			message: `text of ${hash}`,
+			media: null,
+			reply: reply ? mockOpReference(reply) : undefined,
+			lamport,
+		},
 	});
 }
 
@@ -75,7 +82,7 @@ describe('logsToMessages under clock skew', () => {
 			opsInCausalOrder([
 				chatOp('reaction', SLOW_CLOCK, BASE_TS, {
 					type: 'Reaction',
-					payload: { emoji: '👍', target: 'target' },
+					payload: { emoji: '👍', target: mockOpReference('target') },
 				}),
 				message('target', FAST_CLOCK, BASE_TS + 500, 1),
 			]),
@@ -96,7 +103,7 @@ describe('logsToMessages under clock skew', () => {
 				message('reply', SLOW_CLOCK, BASE_TS + 100, 2, 'target'),
 				chatOp('edit', FAST_CLOCK, BASE_TS + 200, {
 					type: 'EditMessage',
-					payload: { message: 'edited', edit_hash: 'target' },
+					payload: { message: 'edited', target: mockOpReference('target') },
 				}),
 			]),
 			{},

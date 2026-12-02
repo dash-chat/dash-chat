@@ -578,7 +578,7 @@ async fn delete_cannot_censor_unsynced_message_from_another_author() {
         .await
         .unwrap();
 
-    let reference = alice.op_reference(msg.hash()).await.unwrap();
+    let reference = bobbi.op_reference(msg.hash()).await.unwrap();
     mallory
         .delete_message_raw(chat, std::iter::once(reference).collect())
         .await

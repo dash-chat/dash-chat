@@ -5,6 +5,7 @@ import type { Hash, TopicId } from '../p2panda/types';
 import type { ITombstoneClient } from '../tombstones/tombstone-client';
 import type { ChatId, Payload, Tombstone, Tombstones } from '../types';
 import { type LocalStorageLogsClient } from './client';
+import { hashOfMockOpReference } from './op-reference';
 
 type Op = SimplifiedOperation<Payload>;
 
@@ -72,15 +73,18 @@ function tombstoneKey(tombstone: Tombstone): string {
 	return `${tombstone.hash}/${tombstone.reason}`;
 }
 
-/** A `DeleteMessage` already names its whole chain, so its hashes are the
+/** A `DeleteMessage` already names its whole chain, so its targets are the
  * tombstones. */
 function deletedForEveryoneTombstones(chatOps: Op[]): Tombstone[] {
 	const tombstones: Tombstone[] = [];
 	for (const op of chatOps) {
 		const body = op.body;
 		if (body?.type === 'Chat' && body.payload.type === 'DeleteMessage') {
-			for (const hash of body.payload.payload.hashes) {
-				tombstones.push({ hash, reason: 'DeletedForEveryone' });
+			for (const target of body.payload.payload.targets) {
+				tombstones.push({
+					hash: hashOfMockOpReference(target),
+					reason: 'DeletedForEveryone',
+				});
 			}
 		}
 	}
@@ -117,7 +121,8 @@ function editChildrenIndex(chatOps: Op[]): Record<Hash, Hash[]> {
 	for (const op of chatOps) {
 		const body = op.body;
 		if (body?.type === 'Chat' && body.payload.type === 'EditMessage') {
-			(editChildren[body.payload.payload.edit_hash] ??= []).push(op.hash);
+			const target = hashOfMockOpReference(body.payload.payload.target);
+			(editChildren[target] ??= []).push(op.hash);
 		}
 	}
 	return editChildren;

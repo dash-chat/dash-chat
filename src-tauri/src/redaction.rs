@@ -41,6 +41,9 @@ pub static REDACTION_REGEXES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // byte arrays), which the hex rules above miss. Hex-encoded forms are
         // already caught by the 40-char hex rule.
         r"\b(group_secret_id|nonce):\s*\[[0-9][0-9,\s]*\]",
+        // The digest of an operation reference as JSON prints it (a decimal
+        // byte array), which the hex rules above miss. Its Debug output is hex.
+        r#""digest"\s*:\s*\[[0-9][0-9,\s]*\]"#,
         // Socket addresses of peers and of this device, as the address book
         // prints them: `Ip(188.84.6.11:49882)`, and bracketed for v6,
         // `Ip([2a02:…:1]:41234)` / `Ip([fe80::…%en0]:…)`. A peer's address says
@@ -488,7 +491,7 @@ mod tests {
 
     #[test]
     fn redacts_edit_message_debug() {
-        let input = r#"Chat(EditMessage { message: "edited secret", edit_hash: Hash([1, 2, 3]) })"#;
+        let input = r#"Chat(EditMessage { message: "edited secret", target: ContentV1:0102 })"#;
         let result = redact(input);
         assert!(
             !result.contains("edited secret"),
@@ -497,9 +500,15 @@ mod tests {
     }
 
     #[test]
+    fn redacts_op_reference_digest_json() {
+        let input = r#"{"emoji":null,"target":{"hash_fn":1,"digest":[7,7,200]}}"#;
+        let result = redact(input);
+        assert!(!result.contains("[7,7,200]"), "{result}");
+    }
+
+    #[test]
     fn redacts_edit_message_json() {
-        let input =
-            r#"{"type":"EditMessage","payload":{"message":"edited secret","edit_hash":"abc"}}"#;
+        let input = r#"{"type":"EditMessage","payload":{"message":"edited secret","target":{"hash_fn":1,"digest":[7,7,200]}}}"#;
         let result = redact(input);
         assert!(
             !result.contains("edited secret"),

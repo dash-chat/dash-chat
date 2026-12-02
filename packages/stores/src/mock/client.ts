@@ -14,6 +14,7 @@ import type {
 	TopicId,
 	VerifyingKey,
 } from './../p2panda/types';
+import { mockOpReference } from './op-reference';
 
 export function hash<T>(obj: T): Hash {
 	return blake2bHex(JSON.stringify(obj));
@@ -94,6 +95,7 @@ export class LocalStorageLogsClient implements LogsClient<any> {
 			body,
 			hash: headerHash,
 			header,
+			reference: mockOpReference(headerHash),
 		};
 
 		const storageKey = `${topicId}/${this._myPubKey}/${header.seq_num}`;

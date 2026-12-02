@@ -50,6 +50,9 @@ pub struct OpNotification {
     #[serde(with = "crate::header_serde")]
     pub header: Header,
     pub payload: Option<Payload>,
+    /// What payloads name this operation by. It outlives the payload: a
+    /// tombstoned operation still has to be found by those naming it.
+    pub reference: Option<OpReference>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -879,6 +882,7 @@ impl Node {
                 topic,
                 header: header.clone(),
                 payload: None,
+                reference: self.recorded_op_reference(header.hash()).await?,
             }
             .into(),
         );
@@ -896,6 +900,7 @@ impl Node {
                 topic,
                 header: header.clone(),
                 payload: Some(payload.clone()),
+                reference: self.recorded_op_reference(header.hash()).await?,
             }
             .into(),
         );

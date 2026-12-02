@@ -1547,14 +1547,20 @@ impl Node {
     /// The stable reference to an operation we have processed, for naming it
     /// in a payload.
     pub async fn op_reference(&self, hash: Hash) -> anyhow::Result<OpReference> {
-        self.projection
-            .op_reference(hash, HashFnId::ContentV1)
+        self.recorded_op_reference(hash)
             .await?
             .ok_or_else(|| anyhow::anyhow!("no reference recorded for operation {hash}"))
     }
 
+    /// The stable reference to an operation, `None` if we have not processed it.
+    pub async fn recorded_op_reference(&self, hash: Hash) -> anyhow::Result<Option<OpReference>> {
+        self.projection
+            .op_reference(hash, HashFnId::ContentV1)
+            .await
+    }
+
     /// The operation `reference` names in a chat, if we have processed one.
-    /// The lowest hash when it was published into the chat repeatedly.
+    /// The earliest published when it was published into the chat repeatedly.
     async fn resolve_op_reference(
         &self,
         chat_id: ChatId,
@@ -1564,7 +1570,7 @@ impl Node {
             .projection
             .resolve_op_reference(chat_id.into(), reference)
             .await?;
-        Ok(resolved.first().copied())
+        Ok(resolved.into_iter().next())
     }
 
     /// Publish an edit without validating it. For testing the receiving-side

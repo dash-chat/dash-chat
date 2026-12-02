@@ -1,7 +1,8 @@
 import type { IMessagesClient } from '../chats/messages-client';
 import type { Hash, TopicId } from '../p2panda/types';
-import type { ChatId, ChatReaction, OutgoingMedia } from '../types';
+import type { ChatId, OutgoingMedia } from '../types';
 import { type LocalStorageLogsClient } from './client';
+import { hashOfMockOpReference, mockOpReference } from './op-reference';
 
 export class MockMessagesClient implements IMessagesClient {
 	constructor(
@@ -19,7 +20,11 @@ export class MockMessagesClient implements IMessagesClient {
 			type: 'Chat',
 			payload: {
 				type: 'Message',
-				payload: { message, media: null, reply: reply ?? undefined },
+				payload: {
+					message,
+					media: null,
+					reply: reply ? mockOpReference(reply) : undefined,
+				},
 			},
 		});
 	}
@@ -29,10 +34,17 @@ export class MockMessagesClient implements IMessagesClient {
 		_messageHashes: Hash[],
 	): Promise<void> {}
 
-	async sendReaction(chatId: ChatId, content: ChatReaction): Promise<void> {
+	async sendReaction(
+		chatId: ChatId,
+		target: Hash,
+		emoji: string | null,
+	): Promise<void> {
 		await this.logsClient.create(chatId, {
 			type: 'Chat',
-			payload: { type: 'Reaction', payload: content },
+			payload: {
+				type: 'Reaction',
+				payload: { emoji, target: mockOpReference(target) },
+			},
 		});
 	}
 
@@ -45,7 +57,7 @@ export class MockMessagesClient implements IMessagesClient {
 			type: 'Chat',
 			payload: {
 				type: 'EditMessage',
-				payload: { message, edit_hash: editHash },
+				payload: { message, target: mockOpReference(editHash) },
 			},
 		});
 	}
@@ -64,7 +76,7 @@ export class MockMessagesClient implements IMessagesClient {
 			const op = log.find(o => o.hash === current);
 			const body = op?.body;
 			if (body?.type !== 'Chat' || body.payload.type !== 'EditMessage') break;
-			current = body.payload.payload.edit_hash;
+			current = hashOfMockOpReference(body.payload.payload.target);
 			hashes.push(current);
 		}
 		return hashes;
@@ -77,7 +89,10 @@ export class MockMessagesClient implements IMessagesClient {
 		const hashes = await this.editChainHashes(chatId, targetHash);
 		return this.logsClient.create(chatId, {
 			type: 'Chat',
-			payload: { type: 'DeleteMessage', payload: { hashes } },
+			payload: {
+				type: 'DeleteMessage',
+				payload: { targets: hashes.map(mockOpReference) },
+			},
 		});
 	}
 

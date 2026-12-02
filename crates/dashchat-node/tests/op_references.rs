@@ -3,7 +3,6 @@
 
 #![cfg(test)]
 
-use std::collections::BTreeSet;
 
 use dashchat_node::{mailbox::MailboxOperation, testing::*, *};
 use mailbox_client::backends::mem::MemMailbox;
@@ -79,7 +78,7 @@ async fn author_and_recipient_record_the_same_reference() {
                 .resolve_op_reference(chat_id.into(), &expected)
                 .await
                 .unwrap(),
-            BTreeSet::from([hash]),
+            vec![hash],
         );
     }
 }
