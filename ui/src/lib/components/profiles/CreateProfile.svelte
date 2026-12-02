@@ -105,6 +105,8 @@
 
 	const NAME_INPUT_ID = 'create-profile-name-input';
 
+	let scroller: HTMLDivElement | null = $state(null);
+
 	// Focus name input when rendering the page
 	$effect(() => {
 		document.getElementById(NAME_INPUT_ID)?.focus();
@@ -121,18 +123,30 @@
 			saveDisabled={!pickerHasChanges}
 		/>
 	{:else}
-		<Navbar title={m.setProfile()} titleClass="opacity1" transparent={true}>
-			{#snippet left()}
-				{#if onBack}
-					<NavbarBackLink onClick={onBack} data-testid="create-profile-back" />
-				{/if}
-			{/snippet}
+		<!-- Konsta only attaches its scroll listener on mount. -->
+		{#if scroller}
+			<Navbar
+				scrollEl={scroller}
+				title={m.setProfile()}
+				titleClass="opacity1"
+				transparent={true}
+			>
+				{#snippet left()}
+					{#if onBack}
+						<NavbarBackLink
+							onClick={onBack}
+							data-testid="create-profile-back"
+						/>
+					{/if}
+				{/snippet}
 
-			{#snippet subtitle()}{/snippet}
-		</Navbar>
+				{#snippet subtitle()}{/snippet}
+			</Navbar>
+		{/if}
 
 		<div
 			class="column min-h-0 flex-1 overflow-y-auto"
+			bind:this={scroller}
 			use:scrollToEndAboveKeyboard
 		>
 			<div class="center-in-desktop column gap-2 p-2 pb-24">

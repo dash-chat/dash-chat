@@ -26,17 +26,23 @@
 		aboveContinue,
 		children,
 	}: Props = $props();
+
+	let scroller: HTMLDivElement | null = $state(null);
 </script>
 
 <Page class="pb-keyboard-safe flex flex-col">
-	<Navbar transparent={true}>
-		{#snippet left()}
-			<NavbarBackLink onClick={onBack} data-testid="{testId}-back" />
-		{/snippet}
-	</Navbar>
+	<!-- Konsta only attaches its scroll listener on mount. -->
+	{#if scroller}
+		<Navbar scrollEl={scroller} transparent={true}>
+			{#snippet left()}
+				<NavbarBackLink onClick={onBack} data-testid="{testId}-back" />
+			{/snippet}
+		</Navbar>
+	{/if}
 
 	<div
 		class="column min-h-0 flex-1 overflow-y-auto"
+		bind:this={scroller}
 		use:scrollToEndAboveKeyboard
 	>
 		<div
