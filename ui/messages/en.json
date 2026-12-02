@@ -360,7 +360,7 @@
 	"connectionModeTryingToConnect": "Trying to connect…",
 	"connectionModeInternetTitle": "Internet",
 	"connectionModeInternetWifiWithoutInternet": "Connected to a Wi-Fi network with no internet",
-	"connectionModeInternetNoWifi": "Not connected to any Wi-Fi network",
+	"connectionModeInternetNoAccess": "No internet access",
 	"connectionModeInternetWifiWithoutInternetHelp": "This Wi-Fi network has no internet connection.",
 	"connectionModeInternetAloneOnWifiHelp": "There are no contacts currently on the network. Add a contact on the network, go to a different network or run a hub.",
 	"connectionModeLocalHubTitle": "Local hub",
