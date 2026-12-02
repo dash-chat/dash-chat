@@ -172,7 +172,7 @@ fn readable_payload(
     let Payload::Inbox(sealed) = &payload else {
         return Ok(Some(serde_json::to_value(payload)?));
     };
-    let Ok(plaintext) = node.open_inbox(topic, author, sealed) else {
+    let Ok(plaintext) = node.open_sealed_payload(topic, author, sealed) else {
         return Ok(None);
     };
     Ok(Some(

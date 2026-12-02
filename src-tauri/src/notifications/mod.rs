@@ -183,7 +183,7 @@ pub async fn build_notification_data(
         }
         Payload::Inbox(sealed) => {
             let Ok(dashchat_node::InboxPlaintext::ContactRequest { profile, .. }) =
-                node.open_inbox(topic, sender_device_id, sealed)
+                node.open_sealed_payload(topic, sender_device_id, sealed)
             else {
                 return None;
             };

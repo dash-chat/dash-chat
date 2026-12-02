@@ -559,7 +559,7 @@ impl OpProjection {
 
             // ACID: TODO: it's not correct to unconditionally save contact info here.
             //             This needs to be limited to only accepted requests.
-            Payload::Inbox(sealed) => match node.0.open_inbox(topic, author, sealed) {
+            Payload::Inbox(sealed) => match node.0.open_sealed_payload(topic, author, sealed) {
                 Ok(
                     InboxPlaintext::ContactRequest {
                         agent_id, profile, ..

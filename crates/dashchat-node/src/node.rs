@@ -29,8 +29,8 @@ use p2panda::network::MdnsDiscoveryMode;
 use p2panda::operation::{Header, LogId, Operation};
 use p2panda::{AccessLevel, Hash, NetworkId, Node as P2PandaNode, NodeId, RelayUrl, VerifyingKey};
 use p2panda_auth::Access;
+use p2panda_auth::group::GroupMember;
 use p2panda_auth::group::resolver::StrongRemove;
-use p2panda_auth::group::{GroupAction, GroupMember};
 use p2panda_encryption::crypto::xchacha20::XAeadNonce;
 use p2panda_encryption::data_scheme::GroupSecretId;
 use p2panda_net::discovery::DiscoveryConfig;
@@ -42,7 +42,6 @@ use mailbox_client::MailboxesConfig;
 use mailboxes_manager::Mailboxes;
 use tokio::task::JoinHandle;
 
-use crate::NodeBlobSource;
 use crate::OnlinePeers;
 use crate::chat::{
     ChatMessageContent, ChatOp, ChatOpKind, EditCandidate, ReplyCandidate, ValidChatOps,
@@ -50,7 +49,7 @@ use crate::chat::{
 };
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
-use crate::payload::{ChatPayload, InboxPayload, InboxPlaintext, Payload};
+use crate::payload::{ChatPayload, InboxPlaintext, Payload};
 use crate::stores::{LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation};
 use crate::topic::{Topic, TopicId, kind};
 use crate::{
@@ -59,6 +58,7 @@ use crate::{
     MediaMetadata, OutgoingFile, OutgoingMedia, PendingContactRequest, SealContext, SealError,
     Sealed, SendMessageError,
 };
+use crate::{Cbor, NodeBlobSource};
 use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
 use tracing::error;
 
@@ -648,31 +648,29 @@ impl Node {
 
     /// Encrypt an inbox message this device publishes on `topic`, so that
     /// only `recipient` can read it.
-    fn seal_inbox(
+    fn sealed_payload<T: Cbor>(
         &self,
         topic: Topic<kind::Inbox>,
         recipient: DeviceId,
-        plaintext: &InboxPlaintext,
-    ) -> Result<Payload, SealError> {
+        plaintext: &T,
+    ) -> Result<Sealed<T>, SealError> {
         let context = SealContext {
             topic: topic.into(),
             sender: self.device_id(),
             recipient,
         };
-        Ok(Payload::Inbox(InboxPayload(Sealed::seal(
-            plaintext, &context,
-        )?)))
+        Ok(Sealed::seal(plaintext, &context)?)
     }
 
     /// Decrypt an inbox message that `author` published on `topic`. Fails for
     /// every message not addressed to this device, our own included.
-    pub fn open_inbox(
+    pub fn open_sealed_payload<T: Cbor>(
         &self,
         topic: TopicId,
         author: DeviceId,
-        payload: &InboxPayload,
-    ) -> Result<InboxPlaintext, SealError> {
-        payload.0.decode(&self.node_keys.private_key, topic, author)
+        payload: &Sealed<T>,
+    ) -> Result<T, SealError> {
+        payload.decode(&self.node_keys.private_key, topic, author)
     }
 
     /// The inbox message a notification carries, when it is addressed to
@@ -682,7 +680,8 @@ impl Node {
             return None;
         };
         let author = DeviceId::from(notification.header.verifying_key);
-        self.open_inbox(notification.topic, author, sealed).ok()
+        self.open_sealed_payload(notification.topic, author, sealed)
+            .ok()
     }
 
     pub fn fake_agent_id(&self) -> FakeAgentId {
@@ -2079,7 +2078,7 @@ impl Node {
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
 
         let request = self
-            .seal_inbox(
+            .sealed_payload(
                 inbox_topic.topic,
                 contact.device_pubkey,
                 &InboxPlaintext::ContactRequest {
@@ -2246,7 +2245,7 @@ impl Node {
                     agent_id: req_agent,
                     reply_topic,
                     ..
-                }) = self.open_inbox(*inbox.topic, device_id, &sealed)
+                }) = self.open_sealed_payload(*inbox.topic, device_id, &sealed)
                 else {
                     continue;
                 };
@@ -2288,7 +2287,7 @@ impl Node {
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
         let accept = self
-            .seal_inbox(
+            .sealed_payload(
                 reply_topic,
                 requester,
                 &InboxPlaintext::ContactRequestAccept {
@@ -3134,7 +3133,7 @@ mod forged_contact_request_tests {
             .publish(
                 alice_inbox.topic,
                 mallory
-                    .seal_inbox(
+                    .sealed_payload(
                         alice_inbox.topic,
                         qr.device_pubkey,
                         &InboxPlaintext::ContactRequest {
@@ -3195,7 +3194,7 @@ mod forged_contact_request_tests {
             .publish(
                 alice_inbox.topic,
                 mallory
-                    .seal_inbox(
+                    .sealed_payload(
                         alice_inbox.topic,
                         qr.device_pubkey,
                         &InboxPlaintext::ContactRequest {

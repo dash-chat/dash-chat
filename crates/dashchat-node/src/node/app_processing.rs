@@ -535,7 +535,7 @@ impl Node {
                     // advertised inbox we only synced as an intermediary): ignore.
                     return Ok(());
                 }
-                let invitation = match self.open_inbox(topic_id, author, sealed) {
+                let invitation = match self.open_sealed_payload(topic_id, author, sealed) {
                     Ok(invitation) => invitation,
                     Err(err) => {
                         tracing::warn!(?author, ?err, "can't open an inbox message; ignoring");
