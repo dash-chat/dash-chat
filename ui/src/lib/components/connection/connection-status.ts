@@ -93,20 +93,19 @@ export function connectionStatus(
 	return { status: peerOnline ? 'p2p' : 'disconnected' };
 }
 
-/** Whether reaching nobody is down to the Wi-Fi network the device is on
- * rather than to having no network at all. A Wi-Fi network the app is blocked
- * from is not it: what blocks the app is what the user has to hear about. */
-export function isWifiWithoutInternet(
+export function isOnWifi(wifiNetwork: WifiNetwork | undefined): boolean {
+	return wifiNetwork !== undefined && wifiNetwork.address !== '';
+}
+
+/** Whether the device is on a Wi-Fi network with nobody to reach on it. A
+ * Wi-Fi network the app is blocked from is not it: what blocks the app is
+ * what the user has to hear about. */
+export function isAloneOnWifi(
 	isolated: boolean,
 	wifiNetwork: WifiNetwork | undefined,
 	lanBlocked: boolean,
 ): boolean {
-	return (
-		isolated &&
-		wifiNetwork !== undefined &&
-		wifiNetwork.address !== '' &&
-		!lanBlocked
-	);
+	return isolated && isOnWifi(wifiNetwork) && !lanBlocked;
 }
 
 /** The online peers, while phone to phone is the route carrying the

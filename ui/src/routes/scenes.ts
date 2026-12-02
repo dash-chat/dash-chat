@@ -15,8 +15,8 @@ import {
 	MOCK_MAILBOX_DOWN,
 	MOCK_MAILBOX_UNCONFIRMED,
 	MOCK_MAILBOX_UP,
-	MOCK_WIFI_NETWORK,
 	type MockBackend,
+	NO_WIFI_NETWORK,
 	chatIdForDevices,
 	minutesAgo,
 	photo,
@@ -43,9 +43,9 @@ function isolatedBackend(): MockBackend {
 	return backend;
 }
 
-function wifiWithoutInternetBackend(): MockBackend {
+function noWifiBackend(): MockBackend {
 	const backend = isolatedBackend();
-	backend.setWorld({ wifiNetwork: MOCK_WIFI_NETWORK });
+	backend.setWorld({ wifiNetwork: NO_WIFI_NETWORK });
 	return backend;
 }
 
@@ -163,8 +163,8 @@ scene('connection-modes-connecting', {
 
 scene('home-disconnected', { backend: isolatedBackend, route: '/' });
 
-scene('connection-modes-isolated', {
-	backend: isolatedBackend,
+scene('connection-modes-no-wifi', {
+	backend: noWifiBackend,
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('connection-status').first().click();
@@ -172,22 +172,19 @@ scene('connection-modes-isolated', {
 });
 
 scene('connection-modes-wifi-without-internet', {
-	backend: wifiWithoutInternetBackend,
+	backend: isolatedBackend,
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('connection-status').first().click();
 	},
 });
 
-scene('connection-mode-wifi-without-internet-help', {
-	backend: wifiWithoutInternetBackend,
+scene('connection-mode-internet-help', {
+	backend: isolatedBackend,
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('connection-status').first().click();
-		await page
-			.getByTestId('connection-mode-wifi-without-internet')
-			.first()
-			.click();
+		await page.getByTestId('connection-mode-internet').first().click();
 	},
 });
 

@@ -55,8 +55,6 @@ export function samplesOnResume(
 /** What the connection-mode dialog is expected to show; a row left out is not
  *  checked. */
 export interface ExpectedConnectionModes {
-	isolated?: boolean;
-	wifiWithoutInternet?: boolean;
 	internet?: ConnectionModeStatus;
 	localHub?: ConnectionModeStatus;
 	phoneToPhone?: ConnectionModeStatus;
@@ -65,14 +63,8 @@ export interface ExpectedConnectionModes {
 export class ConnectionStatusIndicator extends TestHelper {
 	chip = this.el(tid('connection-status'));
 	dialog = this.el(tid('connection-status-dialog'));
-	isolationMode = this.el(tid('connection-mode-isolation'));
-	wifiWithoutInternetMode = this.el(
-		tid('connection-mode-wifi-without-internet'),
-	);
-	wifiWithoutInternetHelp = this.el(
-		tid('connection-mode-wifi-without-internet-help'),
-	);
 	internetMode = this.el(tid('connection-mode-internet'));
+	internetHelp = this.el(tid('connection-mode-internet-help'));
 	localHubMode = this.el(tid('connection-mode-local-hub'));
 	phoneToPhoneMode = this.el(tid('connection-mode-phone-to-phone'));
 	localHubHelp = this.el(tid('connection-mode-local-hub-help'));
@@ -189,18 +181,6 @@ export class ConnectionStatusIndicator extends TestHelper {
 		await this.chip.click();
 		await this.agent.waitUntil(() => this.isDialogOpen());
 		try {
-			if (expected.isolated === true) {
-				await expect(this.isolationMode).toExist();
-			}
-			if (expected.isolated === false) {
-				await expect(this.isolationMode).not.toExist();
-			}
-			if (expected.wifiWithoutInternet === true) {
-				await expect(this.wifiWithoutInternetMode).toExist();
-			}
-			if (expected.wifiWithoutInternet === false) {
-				await expect(this.wifiWithoutInternetMode).not.toExist();
-			}
 			if (expected.internet !== undefined) {
 				await expect(this.internetMode).toHaveAttribute(
 					'data-status',
@@ -250,16 +230,16 @@ export class ConnectionStatusIndicator extends TestHelper {
 		});
 	}
 
-	/** Open the dialog, walk into the help of the Wi-Fi without internet row
-	 *  and back out to the list, then close it. */
-	async expectWifiWithoutInternetHelp(): Promise<void> {
+	/** Open the dialog, walk into the help the internet row has while alone on
+	 *  a Wi-Fi network and back out to the list, then close it. */
+	async expectInternetHelp(): Promise<void> {
 		await this.chip.click();
 		await this.agent.waitUntil(() => this.isDialogOpen());
 		try {
-			await this.wifiWithoutInternetMode.click();
-			await this.wifiWithoutInternetHelp.waitForDisplayed();
+			await this.internetMode.click();
+			await this.internetHelp.waitForDisplayed();
 			await this.helpBack.click();
-			await this.wifiWithoutInternetMode.waitForDisplayed();
+			await this.internetMode.waitForDisplayed();
 		} finally {
 			await this.closeDialog();
 		}
