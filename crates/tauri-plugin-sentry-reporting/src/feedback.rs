@@ -98,7 +98,6 @@ fn feedback_envelope(
     payload["contexts"]["feedback"] = json!({ "message": message });
     // After the event's redaction, which would take an email address out.
     if let Some(email) = contact_email {
-        payload["contexts"]["feedback"]["contact_email"] = json!(email);
         payload["user"]["email"] = json!(email);
     }
     let payload = serde_json::to_vec(&payload)?;
@@ -186,7 +185,6 @@ mod tests {
             !neither.contains(r#""type":"attachment""#),
             "got: {neither}"
         );
-        assert!(!neither.contains("contact_email"), "got: {neither}");
         assert!(!neither.contains(r#""user""#), "got: {neither}");
     }
 
@@ -211,10 +209,6 @@ mod tests {
             },
         );
 
-        assert!(
-            sent.contains(&format!(r#""contact_email":"{CONTACT_EMAIL}""#)),
-            "got: {sent}"
-        );
         assert!(
             sent.contains(&format!(r#""user":{{"email":"{CONTACT_EMAIL}"}}"#)),
             "got: {sent}"

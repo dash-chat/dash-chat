@@ -11,7 +11,6 @@ pub(crate) mod entry;
 pub(crate) mod retention;
 pub(crate) mod sender;
 
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use sentry::protocol::Attachment;
@@ -32,42 +31,12 @@ pub(crate) struct Outbox {
     root: PathBuf,
 }
 
-/// Every entry of the outbox kept in `data_dir` goes, held or queued, a
-/// half-written or in-flight one included. It takes no `Outbox`, so that it
-/// can clear what a build that had one left for a build that has none.
-pub(crate) fn erase(data_dir: &Path) -> std::io::Result<()> {
-    erase_root(&data_dir.join(DIR_NAME))
-}
-
-fn erase_root(root: &Path) -> std::io::Result<()> {
-    [State::Held, State::Queued]
-        .map(|state| erase_state(root, state))
-        .into_iter()
-        .collect()
-}
-
-/// Moved aside before it is emptied. A write or a drain running meanwhile
-/// would otherwise add an entry mid-removal, failing it and leaving the rest
-/// to be sent on the next launch; this way that entry fails to land instead.
-fn erase_state(root: &Path, state: State) -> std::io::Result<()> {
-    let dir = entry::state_dir(root, state);
-    let aside = entry::erasing_dir(root, state);
-    match std::fs::rename(&dir, &aside) {
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(()),
-        moved => moved?,
-    }
-    std::fs::remove_dir_all(&aside)?;
-    std::fs::create_dir_all(&dir)
-}
-
 impl Outbox {
     pub(crate) fn new(data_dir: &Path) -> Self {
         let outbox = Self {
             root: data_dir.join(DIR_NAME),
         };
         for state in [State::Held, State::Queued] {
-            // An erase the process died in the middle of.
-            let _ = std::fs::remove_dir_all(entry::erasing_dir(&outbox.root, state));
             let _ = std::fs::create_dir_all(entry::state_dir(&outbox.root, state));
         }
         entry::sweep(&outbox.root);
@@ -118,11 +87,6 @@ impl Outbox {
         for held in entry::list(&self.root, State::Held) {
             let _ = std::fs::remove_file(held.path);
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn erase(&self) -> std::io::Result<()> {
-        erase_root(&self.root)
     }
 
     #[cfg(test)]
@@ -238,41 +202,6 @@ mod tests {
             .unwrap();
         assert_eq!(attachments(&approved[0]).len(), 1);
         assert!(!outbox.has_held());
-    }
-
-    #[test]
-    fn erasing_while_reports_are_written_never_fails_and_leaves_nothing() {
-        let dir = tempfile::tempdir().unwrap();
-        let outbox = std::sync::Arc::new(Outbox::new(dir.path()));
-        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let writers: Vec<_> = (0..4)
-            .map(|_| {
-                let (outbox, stop) = (outbox.clone(), stop.clone());
-                std::thread::spawn(move || {
-                    while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                        let _ = outbox.enqueue(&envelope("queued"));
-                        let _ = outbox.hold(&envelope("crash"));
-                    }
-                })
-            })
-            .collect();
-
-        for _ in 0..200 {
-            outbox.erase().unwrap();
-        }
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        for writer in writers {
-            writer.join().unwrap();
-        }
-        outbox.erase().unwrap();
-
-        assert!(outbox.queued().is_empty());
-        assert!(!outbox.has_held());
-        let left: Vec<_> = std::fs::read_dir(outbox.root())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert_eq!(left.len(), 2, "got: {left:?}");
     }
 
     #[test]

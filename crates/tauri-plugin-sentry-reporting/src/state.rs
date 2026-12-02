@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, RwLock};
 
 use regex::Regex;
 use sentry::Envelope;
@@ -10,7 +10,7 @@ use crate::logs::PendingLogs;
 use crate::outbox::drain::{Drainer, DropReason, EntryFate};
 use crate::outbox::sender::HttpSender;
 use crate::outbox::{blocking, Outbox};
-use crate::{client, contact_email, outbox, Config};
+use crate::{client, contact_email, Config};
 
 pub(crate) type Sentry<'a> = State<'a, Arc<SentryState>>;
 
@@ -50,14 +50,6 @@ fn explain(why: DropReason) -> String {
             "the queued report was discarded before it could be sent".to_owned()
         }
     }
-}
-
-/// What a `SentryState` over `data_dir` keeps on disk. One step failing does
-/// not spare the next: what is left would be sent on the next launch.
-pub(crate) fn erase_files(data_dir: &Path) -> std::io::Result<()> {
-    let email_forgotten = contact_email::save(data_dir, None);
-    let outbox_emptied = outbox::erase(data_dir);
-    email_forgotten.and(outbox_emptied)
 }
 
 pub struct SentryState {
@@ -111,16 +103,6 @@ impl SentryState {
         self.contact_email.read().ok()?.clone()
     }
 
-    /// The email goes from memory first, so that a crash stored while the disk
-    /// is being emptied cannot carry it.
-    pub(crate) fn erase(&self) -> std::io::Result<()> {
-        *self
-            .contact_email
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = None;
-        erase_files(&self.data_dir)
-    }
-
     /// Queue a user-approved report and try to deliver it now. The answer is
     /// about this report, not about whatever else the drain found.
     pub(crate) async fn send(&self, envelope: Envelope) -> anyhow::Result<SendOutcome> {
@@ -166,76 +148,6 @@ mod tests {
 
         assert_eq!(outcome, SendOutcome::Queued);
         assert_eq!(state.outbox.queued().len(), 1);
-    }
-
-    fn files_under(dir: &Path) -> Vec<PathBuf> {
-        std::fs::read_dir(dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .flat_map(|path| match path.is_dir() {
-                true => files_under(&path),
-                false => vec![path],
-            })
-            .collect()
-    }
-
-    fn report(state: &SentryState) -> Envelope {
-        let event = Event {
-            message: Some("a report".into()),
-            ..Default::default()
-        };
-        crate::envelope::build_envelope(state, event, vec![]).expect("before_send dropped it")
-    }
-
-    #[tokio::test]
-    async fn erasing_forgets_every_report_and_the_contact_email_and_still_sends() {
-        let dir = tempfile::tempdir().unwrap();
-        // Bound and dropped, so the port is one nothing answers on.
-        let addr = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        let mut config = config(dir.path());
-        config.dsn = format!("http://key@{addr}/1").parse().unwrap();
-        contact_email::save(dir.path(), Some("me@example.org")).unwrap();
-        let state = SentryState::new(config);
-        let queued = report(&state);
-        assert!(queued.event().unwrap().user.is_some());
-        state.send(queued).await.unwrap();
-        state.outbox.hold(&report(&state)).unwrap();
-
-        state.erase().unwrap();
-
-        assert_eq!(files_under(dir.path()), Vec::<PathBuf>::new());
-        assert!(state.outbox.queued().is_empty());
-        assert!(!state.outbox.has_held());
-        assert_eq!(state.contact_email(), None);
-
-        let after = report(&state);
-        assert!(after.event().unwrap().user.is_none());
-        assert_eq!(state.send(after).await.unwrap(), SendOutcome::Queued);
-        assert_eq!(state.outbox.queued().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn what_an_earlier_build_kept_is_erased_without_a_plugin() {
-        let dir = tempfile::tempdir().unwrap();
-        // Bound and dropped, so the port is one nothing answers on.
-        let addr = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
-        let mut config = config(dir.path());
-        config.dsn = format!("http://key@{addr}/1").parse().unwrap();
-        contact_email::save(dir.path(), Some("me@example.org")).unwrap();
-        let earlier_build = SentryState::new(config);
-        earlier_build.send(report(&earlier_build)).await.unwrap();
-        earlier_build.outbox.hold(&report(&earlier_build)).unwrap();
-        assert_eq!(files_under(dir.path()).len(), 3);
-
-        erase_files(dir.path()).unwrap();
-
-        assert_eq!(files_under(dir.path()), Vec::<PathBuf>::new());
     }
 
     #[tokio::test]

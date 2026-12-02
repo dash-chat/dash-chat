@@ -41,10 +41,6 @@ pub(crate) fn state_dir(root: &Path, state: State) -> PathBuf {
     root.join(state.dir_name())
 }
 
-pub(crate) fn erasing_dir(root: &Path, state: State) -> PathBuf {
-    root.join(format!("{}.erasing", state.dir_name()))
-}
-
 /// Writes to a temporary file and renames, so a kill mid-write never leaves a
 /// partial envelope where the drain can find it.
 pub(crate) fn write(root: &Path, state: State, envelope: &Envelope) -> anyhow::Result<PathBuf> {

@@ -7,7 +7,7 @@
 
 mod attachment;
 mod client;
-pub mod contact_email;
+mod contact_email;
 mod crash;
 mod envelope;
 mod error;
@@ -20,7 +20,7 @@ mod state;
 mod testing;
 mod transport;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 /// A named log directory to attach to reports as a separate file.
@@ -33,7 +33,7 @@ pub struct NamedLogDir {
 }
 
 use tauri::plugin::{Builder, TauriPlugin};
-use tauri::{AppHandle, Manager, Runtime};
+use tauri::{Manager, Runtime};
 
 pub use logs::log_target;
 pub use redaction::redact;
@@ -56,17 +56,6 @@ pub struct Config {
     pub extra_logs_dirs: Vec<NamedLogDir>,
     /// This crate's own folder, holding the outbox of reports waiting to go out.
     pub data_dir: PathBuf,
-}
-
-/// Forgets everything this crate keeps: reports waiting to go out, a stored
-/// crash and the contact email. For an account being deleted; a report sent
-/// afterwards still goes out. `data_dir` is the one a [`Config`] names: a
-/// build that registers no plugin still clears what an earlier one kept there.
-pub fn erase<R: Runtime>(app: &AppHandle<R>, data_dir: &Path) -> std::io::Result<()> {
-    match app.try_state::<Arc<SentryState>>() {
-        Some(state) => state.erase(),
-        None => state::erase_files(data_dir),
-    }
 }
 
 pub fn init<R: Runtime>(config: Config) -> TauriPlugin<R> {
