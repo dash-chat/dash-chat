@@ -39,7 +39,7 @@ mod tests {
 
     use sentry::protocol::{EnvelopeItem, ItemContainer};
 
-    use crate::testing::{log_saying, plugin, plugin_with_contact_email, CONTACT_EMAIL};
+    use crate::testing::{config, log_saying, plugin, CONTACT_EMAIL};
 
     #[test]
     fn a_report_carries_the_event_and_the_logs_on_its_trace() {
@@ -73,7 +73,12 @@ mod tests {
     #[test]
     fn a_report_carries_the_contact_email_and_no_other_address() {
         let dir = tempfile::tempdir().unwrap();
-        let state = plugin_with_contact_email(dir.path());
+        let mut config = config(dir.path());
+        config
+            .redact
+            .push(regex::Regex::new(r"[\w.+-]+@[\w-]+(\.[\w-]+)+").unwrap());
+        crate::contact_email::save(dir.path(), Some(CONTACT_EMAIL)).unwrap();
+        let state = SentryState::new(config);
         let mut event = Event {
             message: Some("failed for friend@example.org".into()),
             ..Default::default()

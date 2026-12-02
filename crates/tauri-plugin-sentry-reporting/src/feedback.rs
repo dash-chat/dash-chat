@@ -123,7 +123,7 @@ mod tests {
 
     use tauri::async_runtime::block_on;
 
-    use crate::testing::{plugin, plugin_with_contact_email, CONTACT_EMAIL};
+    use crate::testing::{config, plugin, CONTACT_EMAIL};
 
     fn screenshot() -> Screenshot {
         Screenshot {
@@ -194,7 +194,12 @@ mod tests {
     fn a_feedback_carries_the_contact_email_and_no_other_address() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("app.log"), "mail from other@example.org\n").unwrap();
-        let state = plugin_with_contact_email(dir.path());
+        let mut config = config(dir.path());
+        config
+            .redact
+            .push(regex::Regex::new(r"[\w.+-]+@[\w-]+(\.[\w-]+)+").unwrap());
+        crate::contact_email::save(dir.path(), Some(CONTACT_EMAIL)).unwrap();
+        let state = SentryState::new(config);
 
         let sent = serialized(
             &state,

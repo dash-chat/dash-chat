@@ -66,7 +66,7 @@ mod tests {
     use sentry::Envelope;
 
     use crate::outbox::entry;
-    use crate::testing::{log_saying, parsed, plugin_with_contact_email, CONTACT_EMAIL};
+    use crate::testing::{config, log_saying, parsed, CONTACT_EMAIL};
 
     fn logs(envelope: &Envelope) -> Vec<Log> {
         envelope
@@ -81,7 +81,12 @@ mod tests {
     #[test]
     fn a_panic_leaves_a_report_the_next_launch_is_offered_once() {
         let dir = tempfile::tempdir().unwrap();
-        let state = plugin_with_contact_email(dir.path());
+        let mut config = config(dir.path());
+        config
+            .redact
+            .push(regex::Regex::new(r"[\w.+-]+@[\w-]+(\.[\w-]+)+").unwrap());
+        crate::contact_email::save(dir.path(), Some(CONTACT_EMAIL)).unwrap();
+        let state = SentryState::new(config);
         install_panic_hook(Arc::downgrade(&state));
         state
             .client
