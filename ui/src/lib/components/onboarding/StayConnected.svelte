@@ -1,0 +1,76 @@
+<script lang="ts">
+	import { Button, List, ListInput, useTheme } from 'konsta/svelte';
+	import { m } from '$lib/paraglide/messages.js';
+	import { isWideScreen } from '$lib/stores/screen.svelte';
+	import { setContactEmail } from '$lib/utils/error-report';
+	import { showToast } from '$lib/utils/toasts';
+	import OnboardingStep from './OnboardingStep.svelte';
+
+	let {
+		contactEmail = $bindable(),
+		onBack,
+		onContinue,
+		onTerms,
+	}: {
+		contactEmail: string;
+		onBack: () => void;
+		onContinue: () => void;
+		onTerms: () => void;
+	} = $props();
+
+	const theme = $derived(useTheme());
+
+	const trimmedEmail = $derived(contactEmail.trim());
+	const emailInvalid = $derived(
+		trimmedEmail !== '' && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmedEmail),
+	);
+
+	let saving = $state(false);
+
+	async function saveContactEmail() {
+		saving = true;
+		try {
+			await setContactEmail(trimmedEmail === '' ? null : trimmedEmail);
+		} catch (e) {
+			showToast(m.errorUnexpected(), 'unexpected', e);
+		}
+		saving = false;
+		// Optional, so failing to keep it must not keep anyone out of the app.
+		onContinue();
+	}
+</script>
+
+<OnboardingStep
+	illustration="/onboarding-stay-connected.webp"
+	title={m.stayConnectedTitle()}
+	testId="stay-connected"
+	continueDisabled={emailInvalid || saving}
+	{onBack}
+	onContinue={saveContactEmail}
+>
+	<p class="px-4 text-center">{m.stayConnectedExplanation()}</p>
+
+	<List inset={isWideScreen.value || theme === 'ios'} strongIos>
+		<ListInput
+			type="email"
+			inputmode="email"
+			autocomplete="email"
+			autocapitalize="off"
+			label={m.contactEmailOptional()}
+			placeholder={m.contactEmailPlaceholder()}
+			value={contactEmail}
+			onInput={e => (contactEmail = e.target.value)}
+			error={emailInvalid ? m.contactEmailInvalid() : undefined}
+			data-testid="stay-connected-email"
+		></ListInput>
+	</List>
+
+	<Button
+		clear
+		class="font-normal"
+		onClick={onTerms}
+		data-testid="stay-connected-terms-link"
+	>
+		{m.termsAndPrivacyPolicy()}
+	</Button>
+</OnboardingStep>

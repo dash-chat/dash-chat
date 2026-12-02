@@ -3,8 +3,7 @@
 	import { m } from '$lib/paraglide/messages.js';
 	import { lightSystemBars } from '$lib/actions/light-system-bars';
 
-	let { onContinue, onTerms }: { onContinue: () => void; onTerms: () => void } =
-		$props();
+	let { onContinue }: { onContinue: () => void } = $props();
 </script>
 
 <Page
@@ -27,16 +26,6 @@
 	<div
 		class="flex w-full max-w-md flex-col gap-4 self-center px-11 pb-[calc(2.75rem+env(safe-area-inset-bottom))]"
 	>
-		<Button
-			clear
-			large
-			class="font-normal"
-			colors={{ textIos: 'text-white', textMaterial: 'text-white' }}
-			onClick={onTerms}
-			data-testid="welcome-terms-link"
-		>
-			{m.termsAndPrivacyPolicy()}
-		</Button>
 		<Button
 			large
 			class="!rounded-[10px]"

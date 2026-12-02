@@ -1,4 +1,4 @@
-import { scene } from '$lib/scenes';
+import { field, scene } from '$lib/scenes';
 import {
 	ALICE,
 	BOB,
@@ -81,11 +81,40 @@ function backendFailingToLoadChats(): MockBackend {
 
 scene('welcome', { backend: emptyBackend, route: '/' });
 
+scene('work-in-progress', {
+	backend: emptyBackend,
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('welcome-continue-btn').first().click();
+	},
+});
+
+scene('stay-connected', {
+	backend: emptyBackend,
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('welcome-continue-btn').first().click();
+		await page.getByTestId('work-in-progress-continue-btn').first().click();
+	},
+});
+
+scene('stay-connected-invalid-email', {
+	backend: emptyBackend,
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('welcome-continue-btn').first().click();
+		await page.getByTestId('work-in-progress-continue-btn').first().click();
+		await field(page, 'stay-connected-email').fill('name@example');
+	},
+});
+
 scene('create-profile', {
 	backend: emptyBackend,
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('welcome-continue-btn').first().click();
+		await page.getByTestId('work-in-progress-continue-btn').first().click();
+		await page.getByTestId('stay-connected-continue-btn').first().click();
 	},
 });
 
