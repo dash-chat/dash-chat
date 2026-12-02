@@ -54,7 +54,7 @@
 		"tauri-plugin-system-theme": "github:dash-chat/tauri-plugin-system-theme#6f1b63c2a831b291bed936237a1ef9c850de3b0d",
 		"tauri-plugin-view-api": "^0.0.5",
 		"tauri-plugin-virtual-keyboard": "github:dash-chat/tauri-plugin-virtual-keyboard#a86d8cf2ea998eba7f93dc6b53674fdb77d3def5",
-		"tauri-plugin-wifi-api": "github:dash-chat/tauri-plugin-wifi#181e190f6f69936a57a1eb27f55af8dcde52a3b4",
+		"tauri-plugin-wifi-api": "github:dash-chat/tauri-plugin-wifi#eebd1a49ce2d08397fb387da6430905d859177e0",
 		"vite-plugin-babel": "^1.3.2"
 	},
 	"devDependencies": {

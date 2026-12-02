@@ -12281,7 +12281,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-wifi"
 version = "0.1.0"
-source = "git+https://github.com/dash-chat/tauri-plugin-wifi?rev=181e190f6f69936a57a1eb27f55af8dcde52a3b4#181e190f6f69936a57a1eb27f55af8dcde52a3b4"
+source = "git+https://github.com/dash-chat/tauri-plugin-wifi?rev=eebd1a49ce2d08397fb387da6430905d859177e0#eebd1a49ce2d08397fb387da6430905d859177e0"
 dependencies = [
  "if-watch",
  "netdev 0.43.0",
