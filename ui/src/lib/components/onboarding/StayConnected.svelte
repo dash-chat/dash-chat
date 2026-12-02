@@ -48,9 +48,9 @@
 	{onBack}
 	onContinue={saveContactEmail}
 >
-	<p class="px-4 text-center">{m.stayConnectedExplanation()}</p>
+	<p class="px-4 text-center text-balance">{m.stayConnectedExplanation()}</p>
 
-	<List inset={isWideScreen.value || theme === 'ios'} strongIos>
+	<List inset={isWideScreen.value || theme === 'ios'} strongIos class="!my-4">
 		<ListInput
 			type="email"
 			inputmode="email"
@@ -65,12 +65,16 @@
 		></ListInput>
 	</List>
 
-	<Button
-		clear
-		class="font-normal"
-		onClick={onTerms}
-		data-testid="stay-connected-terms-link"
-	>
-		{m.termsAndPrivacyPolicy()}
-	</Button>
+	{#snippet aboveContinue()}
+		<Button
+			clear
+			rounded
+			large
+			class="max-w-md font-normal"
+			onClick={onTerms}
+			data-testid="stay-connected-terms-link"
+		>
+			{m.termsAndPrivacyPolicy()}
+		</Button>
+	{/snippet}
 </OnboardingStep>

@@ -11,6 +11,7 @@
 		continueDisabled?: boolean;
 		onBack: () => void;
 		onContinue: () => void;
+		aboveContinue?: Snippet;
 		children: Snippet;
 	}
 
@@ -21,6 +22,7 @@
 		continueDisabled = false,
 		onBack,
 		onContinue,
+		aboveContinue,
 		children,
 	}: Props = $props();
 </script>
@@ -33,8 +35,12 @@
 	</Navbar>
 
 	<div class="column flex-1 overflow-y-auto">
-		<div class="center-in-desktop column gap-2 p-2 pb-24">
-			<img src={illustration} alt="" class="w-[245px] self-center py-4" />
+		<div
+			class="center-in-desktop column gap-2 p-2 {aboveContinue === undefined
+				? 'pb-24'
+				: 'pb-40'}"
+		>
+			<img src={illustration} alt="" class="w-[245px] self-center pt-7 pb-4" />
 			<h1
 				class="px-4 text-center font-[inherit] text-2xl font-semibold"
 				data-testid="{testId}-title"
@@ -47,6 +53,7 @@
 
 	<FixedActionButton
 		wide
+		above={aboveContinue}
 		onClick={onContinue}
 		disabled={continueDisabled}
 		testId="{testId}-continue-btn"

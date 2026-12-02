@@ -13,6 +13,8 @@
 	{onBack}
 	{onContinue}
 >
-	<p class="px-4 text-center">{m.workInProgressExplanation()}</p>
-	<p class="px-4 pt-4 text-center">{m.workInProgressFeedbackMatters()}</p>
+	<p class="px-4 text-center text-balance">{m.workInProgressExplanation()}</p>
+	<p class="px-4 pt-4 text-center text-balance">
+		{m.workInProgressFeedbackMatters()}
+	</p>
 </OnboardingStep>
