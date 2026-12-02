@@ -10,7 +10,6 @@
 	import AvatarPicker from './AvatarPicker.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { showToast } from '$lib/utils/toasts';
-	import { renderAboveKeyboard } from '$lib/utils/virtual-keyboard/render-above-keyboard';
 	import { isAndroid, isMobile } from '$lib/utils/environment';
 	import {
 		Page,
@@ -24,6 +23,7 @@
 	} from 'konsta/svelte';
 	import { isWideScreen } from '$lib/stores/screen.svelte';
 	import FixedActionButton from '$lib/components/FixedActionButton.svelte';
+	import ReverseScrollPage from '$lib/components/ReverseScrollPage.svelte';
 	import { wrapPathInSvg } from '$lib/utils/icon';
 	import { ensureNotificationPermission } from '$lib/utils/notifications';
 	import { localNetworkPermission } from '$lib/utils/local-network-permission';
@@ -111,8 +111,8 @@
 	});
 </script>
 
-<Page class="pb-keyboard-safe flex flex-col !overflow-hidden">
-	{#if showPicker}
+{#if showPicker}
+	<Page class="pb-keyboard-safe">
 		<AvatarPicker
 			bind:avatar={pickerAvatar}
 			onClose={closePicker}
@@ -120,32 +120,39 @@
 			saveLabel={m.save()}
 			saveDisabled={!pickerHasChanges}
 		/>
-	{:else}
-		<Navbar title={m.setProfile()} titleClass="opacity1" transparent={true}>
-			{#snippet left()}
-				{#if onBack}
-					<NavbarBackLink onClick={onBack} data-testid="create-profile-back" />
-				{/if}
+	</Page>
+{:else}
+	<!-- ReverseScrollPage fills its parent, which the mobile shell sizes for the
+	     chats; onboarding is outside that shell. -->
+	<div class="relative h-[calc(100vh-var(--keyboard-safe-bottom))]">
+		<ReverseScrollPage>
+			{#snippet navbar()}
+				<Navbar title={m.setProfile()} titleClass="opacity1" transparent={true}>
+					{#snippet left()}
+						{#if onBack}
+							<NavbarBackLink
+								onClick={onBack}
+								data-testid="create-profile-back"
+							/>
+						{/if}
+					{/snippet}
+
+					{#snippet subtitle()}{/snippet}
+				</Navbar>
 			{/snippet}
 
-			{#snippet subtitle()}{/snippet}
-		</Navbar>
-
-		<!-- Bottom-aligned, so the keyboard taking room from below moves the form
-		     up by layout, which is what lets it glide like the button. -->
-		<div class="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
-			<div
-				class="center-in-desktop column min-h-full w-full shrink-0 gap-2 p-2 pb-24"
-				use:renderAboveKeyboard
-			>
-				<span class="quiet px-4 py-2" class:pt-4={theme === 'ios'}>
+			<div class="center-in-desktop column gap-2 p-2 pb-20">
+				<span
+					class="quiet px-4 text-center text-balance"
+					class:pt-4={theme === 'ios'}
+				>
 					{m.setProfileExplanation()}
 				</span>
 
 				<button
 					type="button"
 					class="avatar-btn"
-					style="height: 100%; position: relative; align-self: center; cursor: pointer"
+					style="height: {avatarSize}px; position: relative; align-self: center; cursor: pointer"
 					onclick={openPicker}
 				>
 					{#if avatar}
@@ -171,7 +178,11 @@
 					</Card>
 				</button>
 
-				<List inset={isWideScreen.value || theme === 'ios'} strongIos>
+				<List
+					inset={isWideScreen.value || theme === 'ios'}
+					strongIos
+					class="!my-0"
+				>
 					<ListInput
 						type="text"
 						value={name ?? ''}
@@ -189,18 +200,18 @@
 					></ListInput>
 				</List>
 			</div>
-		</div>
+		</ReverseScrollPage>
+	</div>
 
-		<FixedActionButton
-			wide
-			onClick={setProfile}
-			disabled={name === undefined || name === ''}
-			testId="create-profile-create-btn"
-		>
-			{m.create()}
-		</FixedActionButton>
-	{/if}
-</Page>
+	<FixedActionButton
+		wide
+		onClick={setProfile}
+		disabled={name === undefined || name === ''}
+		testId="create-profile-create-btn"
+	>
+		{m.create()}
+	</FixedActionButton>
+{/if}
 
 <style>
 	.avatar-btn {

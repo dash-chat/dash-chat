@@ -50,7 +50,11 @@
 >
 	<p class="px-4 text-center text-balance">{m.stayConnectedExplanation()}</p>
 
-	<List inset={isWideScreen.value || theme === 'ios'} strongIos class="!my-4">
+	<List
+		inset={isWideScreen.value || theme === 'ios'}
+		strongIos
+		class="!mt-4 !mb-0"
+	>
 		<ListInput
 			type="email"
 			inputmode="email"
