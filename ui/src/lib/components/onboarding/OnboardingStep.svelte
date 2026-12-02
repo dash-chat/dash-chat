@@ -4,6 +4,7 @@
 	import FixedActionButton from '$lib/components/FixedActionButton.svelte';
 	import ReverseScrollPage from '$lib/components/ReverseScrollPage.svelte';
 	import { m } from '$lib/paraglide/messages.js';
+	import { isMobile } from '$lib/utils/environment';
 
 	interface Props {
 		illustration: string;
@@ -41,26 +42,30 @@
 			</Navbar>
 		{/snippet}
 
-		<div
-			class="center-in-desktop column gap-2 p-2 {aboveContinue === undefined
-				? 'pb-24'
-				: 'pb-34'}"
-		>
-			<!-- Sized before it loads, or the text below jumps down when it arrives. -->
-			<img
-				src={illustration}
-				alt=""
-				width="750"
-				height="750"
-				class="h-auto w-[245px] self-center pt-7 pb-4"
-			/>
-			<h1
-				class="px-4 text-center font-[inherit] text-2xl font-semibold"
-				data-testid="{testId}-title"
+		<div class="column">
+			<div
+				class="center-in-desktop column gap-2 p-2 {aboveContinue === undefined
+					? 'pb-24'
+					: isMobile
+						? 'pb-34'
+						: 'pb-40'}"
 			>
-				{title}
-			</h1>
-			{@render children()}
+				<!-- Sized before it loads, or the text below jumps down when it arrives. -->
+				<img
+					src={illustration}
+					alt=""
+					width="750"
+					height="750"
+					class="h-auto w-[245px] self-center pt-7 pb-4"
+				/>
+				<h1
+					class="px-4 text-center font-[inherit] text-2xl font-semibold"
+					data-testid="{testId}-title"
+				>
+					{title}
+				</h1>
+				{@render children()}
+			</div>
 		</div>
 	</ReverseScrollPage>
 </div>
