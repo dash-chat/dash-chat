@@ -158,7 +158,7 @@ export class MockBackend {
 		operationsReachMailboxes: true,
 		messageAcks: {},
 		lanBlocked: null,
-		wifiNetwork: NO_WIFI_NETWORK,
+		wifiNetwork: MOCK_WIFI_NETWORK,
 		localNetworkPermissionGranted: true,
 		mediaMissing: false,
 		reportingUnavailable: false,

@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	connectionModes,
 	connectionStatus,
-	isWifiWithoutInternet,
+	isAloneOnWifi,
+	isOnWifi,
 	peersConnectedOverP2p,
 } from './connection-status';
 
@@ -215,27 +216,37 @@ describe('connectionModes', () => {
 	});
 });
 
-describe('isWifiWithoutInternet', () => {
-	const NO_WIFI_NETWORK = { ssid: '', address: '', prefixLength: 0 };
-	const WIFI_NETWORK = { ssid: '', address: '192.168.1.20', prefixLength: 24 };
+const NO_WIFI_NETWORK = { ssid: '', address: '', prefixLength: 0 };
+const WIFI_NETWORK = { ssid: '', address: '192.168.1.20', prefixLength: 24 };
 
-	it('is the isolated state on a Wi-Fi network', () => {
-		expect(isWifiWithoutInternet(true, WIFI_NETWORK, false)).toBe(true);
+describe('isOnWifi', () => {
+	it('is a Wi-Fi network with an address', () => {
+		expect(isOnWifi(WIFI_NETWORK)).toBe(true);
 	});
 
-	it('is not isolation with no Wi-Fi network at all', () => {
-		expect(isWifiWithoutInternet(true, NO_WIFI_NETWORK, false)).toBe(false);
+	it('is not the absence of a Wi-Fi network', () => {
+		expect(isOnWifi(NO_WIFI_NETWORK)).toBe(false);
 	});
 
-	it('is not isolation while the Wi-Fi network is still unknown', () => {
-		expect(isWifiWithoutInternet(true, undefined, false)).toBe(false);
+	it('is not a Wi-Fi network that is still unknown', () => {
+		expect(isOnWifi(undefined)).toBe(false);
+	});
+});
+
+describe('isAloneOnWifi', () => {
+	it('is reaching nobody on a Wi-Fi network', () => {
+		expect(isAloneOnWifi(true, WIFI_NETWORK, false)).toBe(true);
+	});
+
+	it('is not reaching nobody without a Wi-Fi network', () => {
+		expect(isAloneOnWifi(true, NO_WIFI_NETWORK, false)).toBe(false);
 	});
 
 	it('is not a Wi-Fi network somebody is reached through', () => {
-		expect(isWifiWithoutInternet(false, WIFI_NETWORK, false)).toBe(false);
+		expect(isAloneOnWifi(false, WIFI_NETWORK, false)).toBe(false);
 	});
 
 	it('leaves a Wi-Fi network the app is blocked from to the blocked rows', () => {
-		expect(isWifiWithoutInternet(true, WIFI_NETWORK, true)).toBe(false);
+		expect(isAloneOnWifi(true, WIFI_NETWORK, true)).toBe(false);
 	});
 });
