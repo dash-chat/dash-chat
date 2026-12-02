@@ -4,6 +4,8 @@ import {
 	BOB,
 	CAROL,
 	DAVE,
+	ME,
+	STRANGER,
 	backendWithOnlyMyProfile,
 	demoBackend,
 	directChatId,
@@ -14,6 +16,7 @@ import {
 	MOCK_MAILBOX_UNCONFIRMED,
 	MOCK_MAILBOX_UP,
 	type MockBackend,
+	chatIdForDevices,
 	minutesAgo,
 	photo,
 	voiceNote,
@@ -112,6 +115,20 @@ scene('home-chat-summaries', {
 			minutesAgo(1),
 		);
 		backend.block(DAVE, minutesAgo(1));
+		backend.deviceGroupOperation(
+			{
+				type: 'PendingContactRequest',
+				payload: {
+					device_pubkey: STRANGER.deviceId,
+					profile_name: 'Frank Moore',
+					direct_chat_topic_id: chatIdForDevices(
+						ME.deviceId,
+						STRANGER.deviceId,
+					),
+				},
+			},
+			minutesAgo(1),
+		);
 		return backend;
 	},
 	route: '/',
