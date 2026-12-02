@@ -61,7 +61,7 @@
 		pending: m.connectionModeTryingToConnect,
 		disconnected: isOnWifi(wifiNetwork)
 			? m.connectionModeInternetWifiWithoutInternet
-			: m.connectionModeInternetNoWifi,
+			: m.connectionModeInternetNoAccess,
 	});
 
 	// Konsta renders snippet titles, but types the props as strings.
