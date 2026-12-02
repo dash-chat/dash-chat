@@ -98,16 +98,6 @@ scene('stay-connected', {
 	},
 });
 
-scene('stay-connected-invalid-email', {
-	backend: emptyBackend,
-	route: '/',
-	prepare: async page => {
-		await page.getByTestId('welcome-continue-btn').first().click();
-		await page.getByTestId('work-in-progress-continue-btn').first().click();
-		await field(page, 'stay-connected-email').fill('name@example');
-	},
-});
-
 scene('create-profile', {
 	backend: emptyBackend,
 	route: '/',

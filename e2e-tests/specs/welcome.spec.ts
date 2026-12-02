@@ -51,9 +51,6 @@ describe('Welcome screen', () => {
 		expect(await agent.stayConnectedPage.continueButton.isEnabled()).toBe(
 			false,
 		);
-		expect(await agent.stayConnectedPage.emailInput.getText()).toContain(
-			await agent.tr('contactEmailInvalid'),
-		);
 	});
 
 	it('keeps a valid email across a visit to the terms', async () => {

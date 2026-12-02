@@ -10,7 +10,7 @@
 	import AvatarPicker from './AvatarPicker.svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { showToast } from '$lib/utils/toasts';
-	import FormAboveKeyboard from '$lib/components/FormAboveKeyboard.svelte';
+	import { renderAboveKeyboard } from '$lib/utils/virtual-keyboard/render-above-keyboard';
 	import { isAndroid, isMobile } from '$lib/utils/environment';
 	import {
 		Page,
@@ -105,15 +105,13 @@
 
 	const NAME_INPUT_ID = 'create-profile-name-input';
 
-	let scrolledUnder = $state(false);
-
 	// Focus name input when rendering the page
 	$effect(() => {
 		document.getElementById(NAME_INPUT_ID)?.focus();
 	});
 </script>
 
-<Page class="pb-keyboard-safe flex flex-col">
+<Page class="pb-keyboard-safe flex flex-col !overflow-hidden">
 	{#if showPicker}
 		<AvatarPicker
 			bind:avatar={pickerAvatar}
@@ -123,11 +121,7 @@
 			saveDisabled={!pickerHasChanges}
 		/>
 	{:else}
-		<Navbar
-			title={m.setProfile()}
-			titleClass="opacity1"
-			transparent={!scrolledUnder}
-		>
+		<Navbar title={m.setProfile()} titleClass="opacity1" transparent={true}>
 			{#snippet left()}
 				{#if onBack}
 					<NavbarBackLink onClick={onBack} data-testid="create-profile-back" />
@@ -137,8 +131,13 @@
 			{#snippet subtitle()}{/snippet}
 		</Navbar>
 
-		<FormAboveKeyboard bind:scrolledUnder>
-			<div class="center-in-desktop column gap-2 p-2 pb-24">
+		<!-- Bottom-aligned, so the keyboard taking room from below moves the form
+		     up by layout, which is what lets it glide like the button. -->
+		<div class="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
+			<div
+				class="center-in-desktop column min-h-full w-full shrink-0 gap-2 p-2 pb-24"
+				use:renderAboveKeyboard
+			>
 				<span class="quiet px-4 py-2" class:pt-4={theme === 'ios'}>
 					{m.setProfileExplanation()}
 				</span>
@@ -190,7 +189,7 @@
 					></ListInput>
 				</List>
 			</div>
-		</FormAboveKeyboard>
+		</div>
 
 		<FixedActionButton
 			wide

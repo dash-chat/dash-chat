@@ -60,7 +60,8 @@
 			placeholder={m.contactEmailPlaceholder()}
 			value={contactEmail}
 			onInput={e => (contactEmail = e.target.value)}
-			error={emailInvalid ? m.contactEmailInvalid() : undefined}
+			clearButton={contactEmail !== ''}
+			onClear={() => (contactEmail = '')}
 			data-testid="stay-connected-email"
 		></ListInput>
 	</List>

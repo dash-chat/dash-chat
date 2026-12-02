@@ -70,7 +70,6 @@
 	"stayConnectedExplanation": "Want to keep helping us build Dash Chat?",
 	"contactEmailOptional": "Your email (optional)",
 	"contactEmailPlaceholder": "e.g. name@example.com",
-	"contactEmailInvalid": "Enter a valid email address",
 	"profile": "Profile",
 	"nameRequired": "Name (required)",
 	"surnameOptional": "Last name (optional)",
