@@ -2,6 +2,7 @@
 	import { Button, List, ListInput, useTheme } from 'konsta/svelte';
 	import { m } from '$lib/paraglide/messages.js';
 	import { isWideScreen } from '$lib/stores/screen.svelte';
+	import { isMobile } from '$lib/utils/environment';
 	import { setContactEmail } from '$lib/utils/error-report';
 	import { showToast } from '$lib/utils/toasts';
 	import OnboardingStep from './OnboardingStep.svelte';
@@ -50,7 +51,7 @@
 	<List
 		inset={isWideScreen.value || theme === 'ios'}
 		strongIos
-		class="!mt-4 !mb-0"
+		class={isMobile ? '!mt-4 !mb-0' : '!my-4'}
 	>
 		<ListInput
 			type="email"

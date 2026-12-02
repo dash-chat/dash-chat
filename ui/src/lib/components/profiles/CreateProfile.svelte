@@ -137,64 +137,71 @@
 				</Navbar>
 			{/snippet}
 
-			<div class="center-in-desktop column gap-2 p-2 pb-20">
-				<span
-					class="quiet px-4 text-center text-balance"
-					class:pt-4={theme === 'ios'}
+			<div class="column">
+				<div
+					class="center-in-desktop column gap-2 p-2 {isMobile
+						? 'pb-20'
+						: 'pb-24'}"
 				>
-					{m.setProfileExplanation()}
-				</span>
-
-				<button
-					type="button"
-					class="avatar-btn"
-					style="height: {avatarSize}px; position: relative; align-self: center; cursor: pointer"
-					onclick={openPicker}
-				>
-					{#if avatar}
-						<Avatar image={avatar} alt="Avatar" size={avatarSize} />
-					{:else}
-						<Button
-							rounded
-							style="border-radius: 50%; height: {avatarSize}px; width: {avatarSize}px"
-						>
-							<wa-icon
-								src={wrapPathInSvg(mdiAccount)}
-								label={m.addAvatarImage()}
-								style="font-size: {avatarSize * 0.6}px;"
-							></wa-icon>
-						</Button>
-					{/if}
-					<Card
-						class="icon-only-card"
-						raised
-						style="position: absolute; pointer-events: none; bottom: 0px; inset-inline-end: -6px; z-index: 10;"
+					<span
+						class="quiet px-4 text-center text-balance"
+						class:py-2={!isMobile}
+						class:pt-4={theme === 'ios'}
 					>
-						<wa-icon src={wrapPathInSvg(mdiCamera)}></wa-icon>
-					</Card>
-				</button>
+						{m.setProfileExplanation()}
+					</span>
 
-				<List
-					inset={isWideScreen.value || theme === 'ios'}
-					strongIos
-					class="!my-0"
-				>
-					<ListInput
-						type="text"
-						value={name ?? ''}
-						onInput={e => (name = e.target.value)}
-						placeholder={m.nameRequired()}
-						inputId={NAME_INPUT_ID}
-						data-testid="create-profile-name"
-					></ListInput>
-					<ListInput
-						type="text"
-						value={surname ?? ''}
-						onInput={e => (surname = e.target.value)}
-						placeholder={m.surnameOptional()}
-						data-testid="create-profile-surname"
-					></ListInput>
-				</List>
+					<button
+						type="button"
+						class="avatar-btn"
+						style="height: {avatarSize}px; position: relative; align-self: center; cursor: pointer"
+						onclick={openPicker}
+					>
+						{#if avatar}
+							<Avatar image={avatar} alt="Avatar" size={avatarSize} />
+						{:else}
+							<Button
+								rounded
+								style="border-radius: 50%; height: {avatarSize}px; width: {avatarSize}px"
+							>
+								<wa-icon
+									src={wrapPathInSvg(mdiAccount)}
+									label={m.addAvatarImage()}
+									style="font-size: {avatarSize * 0.6}px;"
+								></wa-icon>
+							</Button>
+						{/if}
+						<Card
+							class="icon-only-card"
+							raised
+							style="position: absolute; pointer-events: none; bottom: 0px; inset-inline-end: -6px; z-index: 10;"
+						>
+							<wa-icon src={wrapPathInSvg(mdiCamera)}></wa-icon>
+						</Card>
+					</button>
+
+					<List
+						inset={isWideScreen.value || theme === 'ios'}
+						strongIos
+						class={isMobile ? '!my-0' : ''}
+					>
+						<ListInput
+							type="text"
+							value={name ?? ''}
+							onInput={e => (name = e.target.value)}
+							placeholder={m.nameRequired()}
+							inputId={NAME_INPUT_ID}
+							data-testid="create-profile-name"
+						></ListInput>
+						<ListInput
+							type="text"
+							value={surname ?? ''}
+							onInput={e => (surname = e.target.value)}
+							placeholder={m.surnameOptional()}
+							data-testid="create-profile-surname"
+						></ListInput>
+					</List>
+				</div>
 			</div>
 		</ReverseScrollPage>
 	</div>
