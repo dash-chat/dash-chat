@@ -73,7 +73,7 @@ async fn build_feedback(state: &SentryState, feedback: Feedback) -> anyhow::Resu
         );
     }
 
-    feedback_envelope(event, &attachments)
+    feedback_envelope(event, state.contact_email(), &attachments)
 }
 
 fn extension(content_type: &str) -> &'static str {
@@ -89,12 +89,18 @@ fn extension(content_type: &str) -> &'static str {
 /// Written out by hand because the Rust SDK has no feedback item
 fn feedback_envelope(
     mut event: Event<'static>,
+    contact_email: Option<String>,
     attachments: &[Attachment],
 ) -> anyhow::Result<Envelope> {
     let event_id = event.event_id;
     let message = event.message.take().unwrap_or_default();
     let mut payload = serde_json::to_value(event)?;
     payload["contexts"]["feedback"] = json!({ "message": message });
+    // After the event's redaction, which would take an email address out.
+    if let Some(email) = contact_email {
+        payload["contexts"]["feedback"]["contact_email"] = json!(email);
+        payload["user"]["email"] = json!(email);
+    }
     let payload = serde_json::to_vec(&payload)?;
 
     let mut bytes = Vec::new();
@@ -117,7 +123,7 @@ mod tests {
 
     use tauri::async_runtime::block_on;
 
-    use crate::testing::plugin;
+    use crate::testing::{plugin, plugin_with_contact_email, CONTACT_EMAIL};
 
     fn screenshot() -> Screenshot {
         Screenshot {
@@ -133,6 +139,10 @@ mod tests {
             screenshots,
             include_logs,
         };
+        serialized(state, feedback)
+    }
+
+    fn serialized(state: &SentryState, feedback: Feedback) -> String {
         let envelope = block_on(build_feedback(state, feedback)).expect("no envelope built");
         let mut bytes = Vec::new();
         envelope.to_writer(&mut bytes).unwrap();
@@ -176,6 +186,40 @@ mod tests {
             !neither.contains(r#""type":"attachment""#),
             "got: {neither}"
         );
+        assert!(!neither.contains("contact_email"), "got: {neither}");
+        assert!(!neither.contains(r#""user""#), "got: {neither}");
+    }
+
+    #[test]
+    fn a_feedback_carries_the_contact_email_and_no_other_address() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("app.log"), "mail from other@example.org\n").unwrap();
+        let state = plugin_with_contact_email(dir.path());
+
+        let sent = serialized(
+            &state,
+            Feedback {
+                reason: "bug".into(),
+                message: "write to friend@example.org or me@example.org".into(),
+                screenshots: vec![],
+                include_logs: true,
+            },
+        );
+
+        assert!(
+            sent.contains(&format!(r#""contact_email":"{CONTACT_EMAIL}""#)),
+            "got: {sent}"
+        );
+        assert!(
+            sent.contains(&format!(r#""user":{{"email":"{CONTACT_EMAIL}"}}"#)),
+            "got: {sent}"
+        );
+        assert!(
+            sent.contains(r#""message":"write to [REDACTED] or [REDACTED]""#),
+            "got: {sent}"
+        );
+        assert!(sent.contains("mail from [REDACTED]"), "got: {sent}");
+        assert_eq!(sent.matches(CONTACT_EMAIL).count(), 2, "got: {sent}");
     }
 
     #[test]

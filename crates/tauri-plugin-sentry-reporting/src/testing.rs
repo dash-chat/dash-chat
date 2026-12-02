@@ -24,6 +24,18 @@ pub(crate) fn config(dir: &Path) -> Config {
     }
 }
 
+pub(crate) const CONTACT_EMAIL: &str = "me@example.org";
+
+/// A plugin whose user left [`CONTACT_EMAIL`], redacting addresses as the app does.
+pub(crate) fn plugin_with_contact_email(dir: &Path) -> Arc<SentryState> {
+    let mut config = config(dir);
+    config
+        .redact
+        .push(regex::Regex::new(r"[\w.+-]+@[\w-]+(\.[\w-]+)+").unwrap());
+    crate::contact_email::save(dir, Some(CONTACT_EMAIL)).unwrap();
+    SentryState::new(config)
+}
+
 pub(crate) fn log_saying(body: &str) -> Log {
     Log {
         level: LogLevel::Info,

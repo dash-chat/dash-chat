@@ -66,7 +66,7 @@ mod tests {
     use sentry::Envelope;
 
     use crate::outbox::entry;
-    use crate::testing::{log_saying, parsed, plugin};
+    use crate::testing::{log_saying, parsed, plugin_with_contact_email, CONTACT_EMAIL};
 
     fn logs(envelope: &Envelope) -> Vec<Log> {
         envelope
@@ -81,7 +81,7 @@ mod tests {
     #[test]
     fn a_panic_leaves_a_report_the_next_launch_is_offered_once() {
         let dir = tempfile::tempdir().unwrap();
-        let state = plugin(dir.path());
+        let state = plugin_with_contact_email(dir.path());
         install_panic_hook(Arc::downgrade(&state));
         state
             .client
@@ -100,6 +100,10 @@ mod tests {
             Some("boom in [REDACTED]")
         );
         assert!(!event.debug_meta.images.is_empty());
+        assert_eq!(
+            event.user.as_ref().and_then(|user| user.email.as_deref()),
+            Some(CONTACT_EMAIL)
+        );
 
         // Without a shared trace Sentry files the logs on their own rather than
         // against the issue.
