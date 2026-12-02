@@ -69,7 +69,7 @@ describe('Full messaging flow', () => {
 		).toBe('mailbox');
 	});
 
-	it('summarizes the chat as a message request while it is pending', async () => {
+	it('summarizes the chat as a contact request while it is pending', async () => {
 		await agent2.directChatPage.back.click();
 		await agent2.homePage.ready();
 		const rowText = await agent2.homePage.chatRowText('Alice');
