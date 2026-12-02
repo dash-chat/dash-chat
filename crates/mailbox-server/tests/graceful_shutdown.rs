@@ -6,6 +6,8 @@ use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
+use mailbox_server::{spawn_server, BlobSync};
+
 struct TestServer {
     addr: SocketAddr,
     stop: tokio::sync::oneshot::Sender<()>,
@@ -13,7 +15,7 @@ struct TestServer {
     _dir: tempfile::TempDir,
 }
 
-async fn spawn_test_server(blob_sync: Option<mailbox_server::BlobSync>) -> TestServer {
+async fn spawn_test_server(blob_sync: Option<BlobSync>) -> TestServer {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("mailbox.redb");
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -23,7 +25,7 @@ async fn spawn_test_server(blob_sync: Option<mailbox_server::BlobSync>) -> TestS
 
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     let task = tokio::spawn(async move {
-        if let Err(err) = mailbox_server::spawn_server(
+        if let Err(err) = spawn_server(
             db_path,
             listener,
             None,
@@ -91,11 +93,11 @@ fn hanged_post(addr: SocketAddr, path: &str, content_type: &str) -> TcpStream {
 }
 
 /// Trigger the shutdown and assert it completes: the hanged request must not
-/// hold it hostage.
+/// hold it hostage. Bounded past the production grace + confirm worst case.
 async fn assert_shutdown_completes(server: TestServer, failure_message: &str) {
     server.stop.send(()).unwrap();
 
-    tokio::time::timeout(Duration::from_secs(10), server.task)
+    tokio::time::timeout(Duration::from_secs(15), server.task)
         .await
         .expect(failure_message)
         .expect("server task panicked");
@@ -141,7 +143,7 @@ async fn graceful_shutdown_completes_when_a_blip_store_hangs() {
 #[tokio::test]
 async fn graceful_shutdown_completes_when_an_iroh_push_hangs() {
     let blobs_dir = tempfile::tempdir().unwrap();
-    let blob_sync = mailbox_server::BlobSync::new(
+    let blob_sync = BlobSync::new(
         iroh::SecretKey::generate(),
         blobs_dir.path().to_path_buf(),
         None,
