@@ -804,10 +804,10 @@ export const testUtils = {
 	forceBlobError,
 	swipeToReply,
 	myDeviceId: (): Promise<string> => invokeAfterSetup('my_device_id'),
-	/** Wi-Fi control on phones (tauri-plugin-wifi, e2e builds only): the
-	 * networks the app added, and the interface it is on. */
+	/** Wi-Fi control on phones (tauri-plugin-wifi): the networks the app
+	 * added, and the one it is on, which is all a desktop can read. */
 	wifi: {
-		current: wifi.current,
+		network: wifi.network,
 		addedSsids: wifi.addedSsids,
 		add: wifi.add,
 		requestJoin: wifi.requestJoin,

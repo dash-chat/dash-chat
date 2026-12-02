@@ -35,6 +35,7 @@
 	const onlinePeersStore: IOnlinePeersStore = getContext('online-peers-store');
 	const settingsStore: SettingsStore = getContext('settings-store');
 	const lanBlocked = useReactiveValue(settingsStore.lanBlocked);
+	const wifiNetwork = useReactiveValue(settingsStore.wifiNetwork);
 
 	let localNetworkPermissionGranted = $state(true);
 
@@ -106,6 +107,7 @@
 	<ConnectionModeDialog
 		bind:opened={dialogOpened}
 		isolated={status.status === 'disconnected'}
+		wifiNetwork={$wifiNetwork}
 		{modes}
 		lanBlockedCause={currentLanBlockedCause}
 	/>

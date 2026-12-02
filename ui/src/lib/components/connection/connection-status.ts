@@ -4,6 +4,7 @@ import type {
 	AllMailboxesConnectionState,
 	MailboxConnectionHealth,
 } from 'dash-chat-stores';
+import type { WifiNetwork } from 'tauri-plugin-wifi-api';
 
 /** How long a verdict may stay unproven after the page becomes visible before
  * it is shown anyway. A reachable mailbox registers and completes a poll well
@@ -90,6 +91,22 @@ export function connectionStatus(
 	if (count > 0) return { status: 'local', count, hasAnotherRoute: peerOnline };
 	if (cloud === 'settling') return { status: 'pending' };
 	return { status: peerOnline ? 'p2p' : 'disconnected' };
+}
+
+/** Whether reaching nobody is down to the Wi-Fi network the device is on
+ * rather than to having no network at all. A Wi-Fi network the app is blocked
+ * from is not it: what blocks the app is what the user has to hear about. */
+export function isWifiWithoutInternet(
+	isolated: boolean,
+	wifiNetwork: WifiNetwork | undefined,
+	lanBlocked: boolean,
+): boolean {
+	return (
+		isolated &&
+		wifiNetwork !== undefined &&
+		wifiNetwork.address !== '' &&
+		!lanBlocked
+	);
 }
 
 /** The online peers, while phone to phone is the route carrying the

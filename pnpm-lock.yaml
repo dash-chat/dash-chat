@@ -155,6 +155,9 @@ importers:
       dash-chat-stores:
         specifier: workspace:*
         version: link:../stores
+      tauri-plugin-wifi-api:
+        specifier: github:dash-chat/tauri-plugin-wifi#181e190f6f69936a57a1eb27f55af8dcde52a3b4
+        version: https://codeload.github.com/dash-chat/tauri-plugin-wifi/tar.gz/181e190f6f69936a57a1eb27f55af8dcde52a3b4
     devDependencies:
       typescript:
         specifier: ^5.9.3
@@ -186,6 +189,9 @@ importers:
       tauri-plugin-system-theme:
         specifier: github:dash-chat/tauri-plugin-system-theme#6f1b63c2a831b291bed936237a1ef9c850de3b0d
         version: https://codeload.github.com/dash-chat/tauri-plugin-system-theme/tar.gz/6f1b63c2a831b291bed936237a1ef9c850de3b0d(signalium@3.0.1(patch_hash=808ef432df9e2754631f72ae80c4712f77bd513bb9e8adf12ce1b1fd4feb2421))
+      tauri-plugin-wifi-api:
+        specifier: github:dash-chat/tauri-plugin-wifi#181e190f6f69936a57a1eb27f55af8dcde52a3b4
+        version: https://codeload.github.com/dash-chat/tauri-plugin-wifi/tar.gz/181e190f6f69936a57a1eb27f55af8dcde52a3b4
       webbuf:
         specifier: ^3.0.28
         version: 3.0.28
@@ -326,8 +332,8 @@ importers:
         specifier: github:dash-chat/tauri-plugin-virtual-keyboard#a86d8cf2ea998eba7f93dc6b53674fdb77d3def5
         version: https://codeload.github.com/dash-chat/tauri-plugin-virtual-keyboard/tar.gz/a86d8cf2ea998eba7f93dc6b53674fdb77d3def5(signalium@3.0.1(patch_hash=808ef432df9e2754631f72ae80c4712f77bd513bb9e8adf12ce1b1fd4feb2421))
       tauri-plugin-wifi-api:
-        specifier: github:dash-chat/tauri-plugin-wifi#54b4cad0efdb41be5d508413c3fd14fec085dbff
-        version: https://codeload.github.com/dash-chat/tauri-plugin-wifi/tar.gz/54b4cad0efdb41be5d508413c3fd14fec085dbff
+        specifier: github:dash-chat/tauri-plugin-wifi#181e190f6f69936a57a1eb27f55af8dcde52a3b4
+        version: https://codeload.github.com/dash-chat/tauri-plugin-wifi/tar.gz/181e190f6f69936a57a1eb27f55af8dcde52a3b4
       vite-plugin-babel:
         specifier: ^1.3.2
         version: 1.3.2(@babel/core@7.28.5(supports-color@8.1.1))(vite@8.3.4(@types/node@24.10.0)(esbuild@0.27.3)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0))
@@ -5383,8 +5389,8 @@ packages:
     peerDependencies:
       signalium: ^3
 
-  tauri-plugin-wifi-api@https://codeload.github.com/dash-chat/tauri-plugin-wifi/tar.gz/54b4cad0efdb41be5d508413c3fd14fec085dbff:
-    resolution: {gitHosted: true, integrity: sha512-3er5RekQDIfpnwePpm6+YdfGb4/o0n+jXh+ec4Wz6KPntJyrKKzZmiz8rcnHey6SqJwDxw4VOSjS9UdLVnXlMw==, tarball: https://codeload.github.com/dash-chat/tauri-plugin-wifi/tar.gz/54b4cad0efdb41be5d508413c3fd14fec085dbff}
+  tauri-plugin-wifi-api@https://codeload.github.com/dash-chat/tauri-plugin-wifi/tar.gz/181e190f6f69936a57a1eb27f55af8dcde52a3b4:
+    resolution: {gitHosted: true, integrity: sha512-DwhuktrWTxMLB4wQ4wvfm52xBSoNFWjid49bbONFwxlFpWiPme08tONyYflt4zkqOUJUQ651+yEhRetU2Oiv2w==, tarball: https://codeload.github.com/dash-chat/tauri-plugin-wifi/tar.gz/181e190f6f69936a57a1eb27f55af8dcde52a3b4}
     version: 0.1.0
 
   teen_process@4.2.1:
@@ -11222,7 +11228,7 @@ snapshots:
       '@tauri-apps/api': 2.12.4
       signalium: 3.0.1(patch_hash=808ef432df9e2754631f72ae80c4712f77bd513bb9e8adf12ce1b1fd4feb2421)
 
-  tauri-plugin-wifi-api@https://codeload.github.com/dash-chat/tauri-plugin-wifi/tar.gz/54b4cad0efdb41be5d508413c3fd14fec085dbff:
+  tauri-plugin-wifi-api@https://codeload.github.com/dash-chat/tauri-plugin-wifi/tar.gz/181e190f6f69936a57a1eb27f55af8dcde52a3b4:
     dependencies:
       '@tauri-apps/api': 2.12.4
 

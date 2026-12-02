@@ -26,6 +26,7 @@ import {
 	type TopicId,
 	personalTopicFor,
 } from 'dash-chat-stores';
+import type { WifiNetwork } from 'tauri-plugin-wifi-api';
 
 export interface Person {
 	agentId: AgentId;
@@ -66,6 +67,18 @@ export const MOCK_MAILBOX_DOWN: MailboxConnectionHealth = {
 	last_error: { at: AFTER_ANY_RESUME, message: 'unreachable' },
 };
 
+export const NO_WIFI_NETWORK: WifiNetwork = {
+	ssid: '',
+	address: '',
+	prefixLength: 0,
+};
+
+export const MOCK_WIFI_NETWORK: WifiNetwork = {
+	ssid: '',
+	address: '192.168.1.20',
+	prefixLength: 24,
+};
+
 /** What the mock backend reports about the world outside the device. */
 export interface World {
 	mailboxes: AllMailboxesConnectionState;
@@ -75,6 +88,8 @@ export interface World {
 	messageAcks: MessageAcks;
 	/** How multicast to the LAN is refused, if it is. */
 	lanBlocked: LanBlocked | null;
+	/** The Wi-Fi network the device is on, with or without internet. */
+	wifiNetwork: WifiNetwork;
 	/** Whether Android's Local Network permission is granted. */
 	localNetworkPermissionGranted: boolean;
 	/** Whether photos, files and voice notes fail to load. */
@@ -143,6 +158,7 @@ export class MockBackend {
 		operationsReachMailboxes: true,
 		messageAcks: {},
 		lanBlocked: null,
+		wifiNetwork: NO_WIFI_NETWORK,
 		localNetworkPermissionGranted: true,
 		mediaMissing: false,
 		reportingUnavailable: false,
@@ -818,6 +834,8 @@ export class MockBackend {
 				return this.world.onlinePeers.map(agent => this.deviceOf(agent));
 			case 'subscribe_to_lan_multicast_blocked':
 				return this.world.lanBlocked;
+			case 'plugin:wifi|subscribe_to_network':
+				return this.world.wifiNetwork;
 			default:
 				return null;
 		}

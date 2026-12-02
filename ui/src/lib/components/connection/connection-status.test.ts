@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	connectionModes,
 	connectionStatus,
+	isWifiWithoutInternet,
 	peersConnectedOverP2p,
 } from './connection-status';
 
@@ -211,5 +212,30 @@ describe('connectionModes', () => {
 		expect(modes({}).internet).toBe('pending');
 		vi.setSystemTime(SETTLED_AT);
 		expect(modes({}).internet).toBe('disconnected');
+	});
+});
+
+describe('isWifiWithoutInternet', () => {
+	const NO_WIFI_NETWORK = { ssid: '', address: '', prefixLength: 0 };
+	const WIFI_NETWORK = { ssid: '', address: '192.168.1.20', prefixLength: 24 };
+
+	it('is the isolated state on a Wi-Fi network', () => {
+		expect(isWifiWithoutInternet(true, WIFI_NETWORK, false)).toBe(true);
+	});
+
+	it('is not isolation with no Wi-Fi network at all', () => {
+		expect(isWifiWithoutInternet(true, NO_WIFI_NETWORK, false)).toBe(false);
+	});
+
+	it('is not isolation while the Wi-Fi network is still unknown', () => {
+		expect(isWifiWithoutInternet(true, undefined, false)).toBe(false);
+	});
+
+	it('is not a Wi-Fi network somebody is reached through', () => {
+		expect(isWifiWithoutInternet(false, WIFI_NETWORK, false)).toBe(false);
+	});
+
+	it('leaves a Wi-Fi network the app is blocked from to the blocked rows', () => {
+		expect(isWifiWithoutInternet(true, WIFI_NETWORK, true)).toBe(false);
 	});
 });

@@ -8,6 +8,8 @@ import { tid } from '../selectors';
 
 export type { ConnectionModeStatus, ConnectionStatus, ConnectionStatusSample };
 
+type WifiNetwork = Awaited<ReturnType<typeof window.__test.wifi.network>>;
+
 /** `status(visibility)@+Nms`, relative to the first sample — the absolute epoch
  *  values are unreadable in a failure message, and what matters is the spacing
  *  and whether anyone was looking. */
@@ -54,6 +56,7 @@ export function samplesOnResume(
  *  checked. */
 export interface ExpectedConnectionModes {
 	isolated?: boolean;
+	wifiWithoutInternet?: boolean;
 	internet?: ConnectionModeStatus;
 	localHub?: ConnectionModeStatus;
 	phoneToPhone?: ConnectionModeStatus;
@@ -63,6 +66,12 @@ export class ConnectionStatusIndicator extends TestHelper {
 	chip = this.el(tid('connection-status'));
 	dialog = this.el(tid('connection-status-dialog'));
 	isolationMode = this.el(tid('connection-mode-isolation'));
+	wifiWithoutInternetMode = this.el(
+		tid('connection-mode-wifi-without-internet'),
+	);
+	wifiWithoutInternetHelp = this.el(
+		tid('connection-mode-wifi-without-internet-help'),
+	);
 	internetMode = this.el(tid('connection-mode-internet'));
 	localHubMode = this.el(tid('connection-mode-local-hub'));
 	phoneToPhoneMode = this.el(tid('connection-mode-phone-to-phone'));
@@ -186,6 +195,12 @@ export class ConnectionStatusIndicator extends TestHelper {
 			if (expected.isolated === false) {
 				await expect(this.isolationMode).not.toExist();
 			}
+			if (expected.wifiWithoutInternet === true) {
+				await expect(this.wifiWithoutInternetMode).toExist();
+			}
+			if (expected.wifiWithoutInternet === false) {
+				await expect(this.wifiWithoutInternetMode).not.toExist();
+			}
 			if (expected.internet !== undefined) {
 				await expect(this.internetMode).toHaveAttribute(
 					'data-status',
@@ -222,6 +237,29 @@ export class ConnectionStatusIndicator extends TestHelper {
 			await this.phoneToPhoneHelp.waitForDisplayed();
 			await this.helpBack.click();
 			await this.localHubMode.waitForDisplayed();
+		} finally {
+			await this.closeDialog();
+		}
+	}
+
+	/** The Wi-Fi network the device is on, with or without internet: its
+	 *  address is '' while it is on none. */
+	wifiNetwork(): Promise<WifiNetwork> {
+		return this.agent.executeAsync((done: (network: WifiNetwork) => void) => {
+			void window.__test.wifi.network().then(done);
+		});
+	}
+
+	/** Open the dialog, walk into the help of the Wi-Fi without internet row
+	 *  and back out to the list, then close it. */
+	async expectWifiWithoutInternetHelp(): Promise<void> {
+		await this.chip.click();
+		await this.agent.waitUntil(() => this.isDialogOpen());
+		try {
+			await this.wifiWithoutInternetMode.click();
+			await this.wifiWithoutInternetHelp.waitForDisplayed();
+			await this.helpBack.click();
+			await this.wifiWithoutInternetMode.waitForDisplayed();
 		} finally {
 			await this.closeDialog();
 		}
