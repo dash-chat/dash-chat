@@ -47,8 +47,7 @@ async fn build_feedback(state: &SentryState, feedback: Feedback) -> anyhow::Resu
     };
     event.tags.insert("reason".into(), feedback.reason);
     let event = state
-        .client
-        .prepare_event(event, None)
+        .redacted_with_contact_email(event)
         .context("the feedback could not be redacted")?;
 
     let mut attachments = Vec::new();
@@ -73,7 +72,7 @@ async fn build_feedback(state: &SentryState, feedback: Feedback) -> anyhow::Resu
         );
     }
 
-    feedback_envelope(event, state.contact_email(), &attachments)
+    feedback_envelope(event, &attachments)
 }
 
 fn extension(content_type: &str) -> &'static str {
@@ -89,17 +88,12 @@ fn extension(content_type: &str) -> &'static str {
 /// Written out by hand because the Rust SDK has no feedback item
 fn feedback_envelope(
     mut event: Event<'static>,
-    contact_email: Option<String>,
     attachments: &[Attachment],
 ) -> anyhow::Result<Envelope> {
     let event_id = event.event_id;
     let message = event.message.take().unwrap_or_default();
     let mut payload = serde_json::to_value(event)?;
     payload["contexts"]["feedback"] = json!({ "message": message });
-    // After the event's redaction, which would take an email address out.
-    if let Some(email) = contact_email {
-        payload["user"]["email"] = json!(email);
-    }
     let payload = serde_json::to_vec(&payload)?;
 
     let mut bytes = Vec::new();

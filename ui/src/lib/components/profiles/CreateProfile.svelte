@@ -30,8 +30,6 @@
 	import { mdiCamera, mdiAccount } from '@mdi/js';
 	import Avatar from './Avatar.svelte';
 
-	let { onBack }: { onBack?: () => void } = $props();
-
 	const contactsStore: ContactsStore = getContext('contacts-store');
 	const settingsStore: SettingsStore = getContext('settings-store');
 	let name = $state<string | undefined>(undefined);
@@ -129,12 +127,10 @@
 			{#snippet navbar()}
 				<Navbar title={m.setProfile()} titleClass="opacity1" transparent={true}>
 					{#snippet left()}
-						{#if onBack}
-							<NavbarBackLink
-								onClick={onBack}
-								data-testid="create-profile-back"
-							/>
-						{/if}
+						<NavbarBackLink
+							onClick={() => history.back()}
+							data-testid="create-profile-back"
+						/>
 					{/snippet}
 
 					{#snippet subtitle()}{/snippet}

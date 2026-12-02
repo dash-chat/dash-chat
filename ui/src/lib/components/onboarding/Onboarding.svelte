@@ -13,19 +13,9 @@
 	// profile is the only way here, so clearing again makes the wipe stick.
 	localStorage.clear();
 
-	const HISTORY_ENTRIES_BEHIND: Record<
-		NonNullable<App.PageState['onboardingStep']> | 'welcome',
-		number
-	> = {
-		welcome: 0,
-		'work-in-progress': 1,
-		'stay-connected': 2,
-		eula: 3,
-		profile: 3,
-	};
-
 	const step = $derived(page.state.onboardingStep ?? 'welcome');
 	let contactEmail = $state('');
+	const historyLengthBeforeOnboarding = history.length;
 
 	function goTo(onboardingStep: App.PageState['onboardingStep']) {
 		pushState('', { onboardingStep });
@@ -34,9 +24,8 @@
 	// Each step is a history entry so the system back steps through them; once
 	// the profile exists they would be dead back presses in the app.
 	onDestroy(() => {
-		if (HISTORY_ENTRIES_BEHIND[step] > 0) {
-			history.go(-HISTORY_ENTRIES_BEHIND[step]);
-		}
+		const stepsEntered = history.length - historyLengthBeforeOnboarding;
+		if (stepsEntered > 0) history.go(-stepsEntered);
 	});
 </script>
 
@@ -48,19 +37,15 @@
 {#if step === 'welcome'}
 	<Welcome onContinue={() => goTo('work-in-progress')} />
 {:else if step === 'work-in-progress'}
-	<WorkInProgress
-		onBack={() => history.back()}
-		onContinue={() => goTo('stay-connected')}
-	/>
+	<WorkInProgress onContinue={() => goTo('stay-connected')} />
 {:else if step === 'stay-connected'}
 	<StayConnected
 		bind:contactEmail
-		onBack={() => history.back()}
 		onContinue={() => goTo('profile')}
 		onTerms={() => goTo('eula')}
 	/>
 {:else if step === 'eula'}
-	<Eula onBack={() => history.back()} />
+	<Eula />
 {:else}
-	<CreateProfile onBack={() => history.back()} />
+	<CreateProfile />
 {/if}

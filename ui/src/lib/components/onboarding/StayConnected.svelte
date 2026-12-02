@@ -8,12 +8,10 @@
 
 	let {
 		contactEmail = $bindable(),
-		onBack,
 		onContinue,
 		onTerms,
 	}: {
 		contactEmail: string;
-		onBack: () => void;
 		onContinue: () => void;
 		onTerms: () => void;
 	} = $props();
@@ -45,7 +43,6 @@
 	title={m.stayConnectedTitle()}
 	testId="stay-connected"
 	continueDisabled={emailInvalid || saving}
-	{onBack}
 	onContinue={saveContactEmail}
 >
 	<p class="px-4 text-center text-balance">{m.stayConnectedExplanation()}</p>

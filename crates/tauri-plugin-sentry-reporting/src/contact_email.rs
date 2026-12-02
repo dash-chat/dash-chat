@@ -33,16 +33,12 @@ pub(crate) async fn set_contact_email(
     state: Sentry<'_>,
     email: Option<String>,
 ) -> Result<(), String> {
-    save(&state.data_dir, email.as_deref()).map_err(|err| err.to_string())?;
-    *state.contact_email.write().map_err(|err| err.to_string())? = email;
-    Ok(())
+    save(&state.data_dir, email.as_deref()).map_err(|err| err.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    use crate::testing::plugin;
 
     #[test]
     fn a_saved_contact_email_is_there_for_the_next_launch() {
@@ -51,10 +47,6 @@ mod tests {
         save(dir.path(), Some("me@example.org")).unwrap();
 
         assert_eq!(load(dir.path()).as_deref(), Some("me@example.org"));
-        assert_eq!(
-            plugin(dir.path()).contact_email().as_deref(),
-            Some("me@example.org")
-        );
     }
 
     #[test]
@@ -66,6 +58,5 @@ mod tests {
         save(dir.path(), None).unwrap();
 
         assert_eq!(load(dir.path()), None);
-        assert_eq!(plugin(dir.path()).contact_email(), None);
     }
 }

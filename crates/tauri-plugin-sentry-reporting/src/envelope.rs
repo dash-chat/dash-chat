@@ -20,11 +20,7 @@ pub(crate) fn build_envelope(
         .into(),
     );
 
-    let mut event = state.client.prepare_event(event, None)?;
-    // After `prepare_event`, whose redaction would take an email address out.
-    if let Some(email) = state.contact_email() {
-        event.user.get_or_insert_with(Default::default).email = Some(email);
-    }
+    let event = state.redacted_with_contact_email(event)?;
 
     let mut envelope: Envelope = event.into();
     if !logs.is_empty() {

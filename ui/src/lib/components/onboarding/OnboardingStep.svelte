@@ -10,7 +10,6 @@
 		title: string;
 		testId: string;
 		continueDisabled?: boolean;
-		onBack: () => void;
 		onContinue: () => void;
 		aboveContinue?: Snippet;
 		children: Snippet;
@@ -21,7 +20,6 @@
 		title,
 		testId,
 		continueDisabled = false,
-		onBack,
 		onContinue,
 		aboveContinue,
 		children,
@@ -35,7 +33,10 @@
 		{#snippet navbar()}
 			<Navbar transparent={true}>
 				{#snippet left()}
-					<NavbarBackLink onClick={onBack} data-testid="{testId}-back" />
+					<NavbarBackLink
+						onClick={() => history.back()}
+						data-testid="{testId}-back"
+					/>
 				{/snippet}
 			</Navbar>
 		{/snippet}

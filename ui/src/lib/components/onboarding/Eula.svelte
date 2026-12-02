@@ -22,8 +22,6 @@
 <script lang="ts">
 	import { Navbar, NavbarBackLink, Page } from 'konsta/svelte';
 	import { m } from '$lib/paraglide/messages.js';
-
-	let { onBack }: { onBack: () => void } = $props();
 </script>
 
 <Page>
@@ -33,7 +31,7 @@
 		transparent={true}
 	>
 		{#snippet left()}
-			<NavbarBackLink onClick={onBack} data-testid="eula-back" />
+			<NavbarBackLink onClick={() => history.back()} data-testid="eula-back" />
 		{/snippet}
 	</Navbar>
 
