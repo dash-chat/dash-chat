@@ -6,6 +6,12 @@ use std::sync::LazyLock;
 /// user-generated data needs a pattern here.
 pub static REDACTION_REGEXES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
+        // Email addresses, wherever one turns up; the contact email a user
+        // left for us is added by the plugin after redacting. The last label
+        // must be letters or punycode, so the release
+        // (`dash-chat@0.19.13+abc1234`) stays. First, because a pattern below
+        // that took a long local part would leave the domain behind.
+        r"[\p{L}\p{N}._%+'-]+@[\p{L}\p{N}-]+(\.[\p{L}\p{N}-]+)*\.(xn--[A-Za-z0-9-]+|\p{L}{2,})",
         // FCM tokens — alphanumeric with colons, hyphens, underscores (100+ chars)
         r"[A-Za-z0-9_:\-]{100,}",
         // Hex strings (40+ chars) — public keys, hashes, signatures
@@ -700,6 +706,34 @@ mod tests {
             !result.contains("1A2B3C4D-F4CD-4E51-B851-69CF2F22D0AA"),
             "uuid leaked: {result}"
         );
+    }
+
+    #[test]
+    fn redacts_email_addresses() {
+        let input = "reply to Jane.Doe+chat@mail.example.org, please";
+        assert_eq!(redact(input), "reply to [REDACTED], please");
+        for address in [
+            "josé@example.org",
+            "o'brien@example.org",
+            "user@пример.рф",
+            "user@example.xn--p1ai",
+        ] {
+            assert_eq!(redact(&format!("from {address}.")), "from [REDACTED].");
+        }
+    }
+
+    #[test]
+    fn redacts_the_domain_of_an_address_another_pattern_also_matches() {
+        let hex = format!("{}@corp-example.org", "a1".repeat(20));
+        assert_eq!(redact(&format!("from {hex}.")), "from [REDACTED].");
+        let base64 = format!("{}@corp-example.org", "Zm9vYmFy".repeat(5));
+        assert_eq!(redact(&format!("from {base64}.")), "from [REDACTED].");
+    }
+
+    #[test]
+    fn preserves_the_release_a_report_names() {
+        let input = "dash-chat@0.19.13+abc1234";
+        assert_eq!(redact(input), input);
     }
 
     #[test]

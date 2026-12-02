@@ -8,7 +8,16 @@
 		disabled?: boolean;
 		loading?: boolean;
 		tonal?: boolean;
+		/** Spans the screen, as the one action of a page with nothing else to do. */
+		wide?: boolean;
+		colors?: {
+			fillBgIos?: string;
+			fillBgMaterial?: string;
+			fillTextIos?: string;
+			fillTextMaterial?: string;
+		};
 		testId?: string;
+		above?: Snippet;
 		children: Snippet;
 	}
 
@@ -17,20 +26,29 @@
 		disabled = false,
 		loading = false,
 		tonal = false,
+		wide = false,
+		colors,
 		testId,
+		above,
 		children,
 	}: Props = $props();
 </script>
 
 <!-- Viewport-fixed, so a padded ancestor can't lift it above the keyboard. -->
 <div
-	class="fixed end-4 bottom-[calc(var(--keyboard-safe-bottom,0px)+1rem)] z-30"
+	class="fixed z-30 {wide
+		? 'inset-x-4 bottom-[calc(var(--keyboard-safe-bottom,0px)+1.5rem)] flex flex-col items-center gap-2'
+		: 'end-4 bottom-[calc(var(--keyboard-safe-bottom,0px)+1rem)]'}"
 	use:renderAboveKeyboard
 >
+	{@render above?.()}
 	<Button
 		rounded
-		inline
+		inline={!wide}
+		large={wide}
+		class={wide ? 'max-w-md' : ''}
 		{tonal}
+		{colors}
 		disabled={disabled || loading}
 		{onClick}
 		data-testid={testId}

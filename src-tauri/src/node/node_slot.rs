@@ -176,8 +176,10 @@ pub async fn get_or_build_node(
     #[cfg(unix)]
     crate::utils::raise_open_files_limit();
 
+    // The node waits on this channel while it is full, and it only drains
+    // while the push notifications server answers.
     #[cfg(mobile)]
-    let (topic_subscribed_tx, topic_subscribed_rx) = tokio::sync::mpsc::channel(100);
+    let (topic_subscribed_tx, topic_subscribed_rx) = tokio::sync::mpsc::channel(10_000);
     #[cfg(mobile)]
     let topic_subscribed_tx = Some(topic_subscribed_tx);
     #[cfg(not(mobile))]

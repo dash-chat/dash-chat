@@ -1,4 +1,3 @@
-import { isTauriEnv } from '$lib/utils/environment';
 import {
 	Format,
 	checkPermissions,
@@ -35,41 +34,29 @@ export function isScanQrFromImageError(
 }
 
 export async function scanQrCode(): Promise<string> {
-	if (!isTauriEnv()) {
-		throw new Error('QR code scanning requires the Tauri desktop/mobile app');
-	}
-	await ensureCameraPermission();
-
 	const result = await scan({ windowed: true, formats: [Format.QRCode] });
 	return result.content;
 }
 
 /**
+ * Ask for the camera, resolving to whether it was granted.
+ *
  * The Tauri barcode scanner plugin's `requestPermissions()` sometimes hangs
  * on Android: the permission dialog shows and the user grants it, but the
  * plugin's internal callback never fires, so the JS promise never resolves.
- *
- * Workaround: check first with `checkPermissions()` (which always resolves).
- * If not granted, race `requestPermissions()` against a polling loop that
- * calls `checkPermissions()` until the permission is granted.
+ * So race it against a polling loop that calls `checkPermissions()` until the
+ * permission is granted.
  */
-async function ensureCameraPermission(): Promise<void> {
-	const state = await checkPermissions();
-	if (state === 'granted') return;
-
+export async function requestCameraPermission(): Promise<boolean> {
 	// Start the permission request (may hang due to plugin bug)
 	const requestPromise = requestPermissions().catch(() => 'denied' as string);
 
 	// Poll checkPermissions as a fallback — the OS grants the permission
 	// even if the plugin callback never fires.
-	const granted = await Promise.race([
+	return Promise.race([
 		requestPromise.then(state => state === 'granted'),
 		pollUntilGranted(),
 	]);
-
-	if (!granted) {
-		throw new Error('Camera permission not granted');
-	}
 }
 
 async function pollUntilGranted(): Promise<boolean> {
