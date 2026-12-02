@@ -2123,7 +2123,7 @@ dependencies = [
 
 [[package]]
 name = "dash-chat"
-version = "0.24.0"
+version = "0.24.1"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -5953,6 +5953,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
+ "tokio-util",
  "tower",
  "tower-http",
  "tracing",
@@ -12280,12 +12281,17 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-wifi"
 version = "0.1.0"
-source = "git+https://github.com/dash-chat/tauri-plugin-wifi?rev=54b4cad0efdb41be5d508413c3fd14fec085dbff#54b4cad0efdb41be5d508413c3fd14fec085dbff"
+source = "git+https://github.com/dash-chat/tauri-plugin-wifi?rev=eebd1a49ce2d08397fb387da6430905d859177e0#eebd1a49ce2d08397fb387da6430905d859177e0"
 dependencies = [
+ "if-watch",
+ "netdev 0.43.0",
  "serde",
  "tauri",
  "tauri-plugin",
+ "tauri-plugin-subscriptions",
  "thiserror 2.0.20",
+ "tokio",
+ "tokio-stream",
 ]
 
 [[package]]
@@ -12880,6 +12886,7 @@ dependencies = [
  "http 1.5.0",
  "http-body 1.1.0",
  "pin-project-lite",
+ "tokio",
  "tower",
  "tower-layer",
  "tower-service",

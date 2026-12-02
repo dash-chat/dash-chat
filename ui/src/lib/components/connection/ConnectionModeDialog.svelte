@@ -10,7 +10,6 @@
 	import phoneToPhoneFailedSvg from '$lib/assets/connection-mode/phone-to-phone-failed.svg?raw';
 	import phoneToPhoneConnectedSvg from '$lib/assets/connection-mode/phone-to-phone-connected.svg?raw';
 	import phoneToPhoneNotFoundSvg from '$lib/assets/connection-mode/phone-to-phone-not-found.svg?raw';
-	import isolationSvg from '$lib/assets/connection-mode/isolation.svg?raw';
 	import '@awesome.me/webawesome/dist/components/icon/icon.js';
 	import Modal from '$lib/components/Modal.svelte';
 	import { m } from '$lib/paraglide/messages.js';
@@ -18,8 +17,14 @@
 	import { mdiArrowLeft } from '@mdi/js';
 	import { Button, Dialog, Link, List, ListItem } from 'konsta/svelte';
 	import { showToast } from '$lib/utils/toasts';
-	import type { ConnectionModes, InternetStatus } from './connection-status';
+	import {
+		isAloneOnWifi,
+		isOnWifi,
+		type ConnectionModes,
+		type InternetStatus,
+	} from './connection-status';
 	import type { ConnectionModeStatus } from './connection-status-tags';
+	import type { WifiNetwork } from 'tauri-plugin-wifi-api';
 	import {
 		lanBlockedCauseDescriptions,
 		lanBlockedCauseHelp,
@@ -30,11 +35,13 @@
 	let {
 		opened = $bindable(false),
 		isolated,
+		wifiNetwork,
 		modes,
 		lanBlockedCause,
 	}: {
 		opened: boolean;
 		isolated: boolean;
+		wifiNetwork: WifiNetwork | undefined;
 		modes: ConnectionModes;
 		lanBlockedCause: LanBlockedCause | null;
 	} = $props();
@@ -49,17 +56,19 @@
 		pending: internetSearchingSvg,
 		disconnected: internetFailedSvg,
 	};
-	const internetDescriptions: Record<InternetStatus, () => string> = {
+	const internetDescriptions: Record<InternetStatus, () => string> = $derived({
 		connected: m.connectionModeConnected,
 		pending: m.connectionModeTryingToConnect,
-		disconnected: m.connectionModeInternetNoAccess,
-	};
+		disconnected: isOnWifi(wifiNetwork)
+			? m.connectionModeInternetWifiWithoutInternet
+			: m.connectionModeInternetNoAccess,
+	});
 
 	// Konsta renders snippet titles, but types the props as strings.
 	type DialogTitle = InstanceType<typeof Dialog>['$$prop_def']['title'];
 	type ListItemTitle = InstanceType<typeof ListItem>['$$prop_def']['title'];
 
-	type ModeWithHelp = 'local-hub' | 'phone-to-phone';
+	type ModeWithHelp = 'internet' | 'local-hub' | 'phone-to-phone';
 	interface ModeWithHelpView {
 		status: ConnectionModeStatus;
 		icon: string;
@@ -100,7 +109,27 @@
 	const localHubFailedCause = $derived(failedCause(localHubStatus));
 	const phoneToPhoneFailedCause = $derived(failedCause(phoneToPhoneStatus));
 
+	const internetHasHelp = $derived(
+		isAloneOnWifi(isolated, wifiNetwork, lanBlockedCause !== null),
+	);
+
+	$effect(() => {
+		if (!internetHasHelp && helpFor === 'internet') helpFor = undefined;
+	});
+
 	const modesWithHelp: Record<ModeWithHelp, ModeWithHelpView> = $derived({
+		internet: {
+			status: internetModeStatuses[modes.internet],
+			icon: internetIcons[modes.internet],
+			helpIcon: internetIcons[modes.internet],
+			title: m.connectionModeInternetTitle(),
+			description: internetDescriptions[modes.internet](),
+			help: [
+				m.connectionModeInternetWifiWithoutInternetHelp(),
+				m.connectionModeInternetAloneOnWifiHelp(),
+			],
+			openSettings: undefined,
+		},
 		'local-hub': {
 			status: localHubStatus,
 			icon: {
@@ -182,7 +211,7 @@
 
 {#snippet mode(
 	id: string,
-	status: ConnectionModeStatus | undefined,
+	status: ConnectionModeStatus,
 	icon: string,
 	name: string,
 	description: string,
@@ -208,7 +237,7 @@
 	</ListItem>
 {/snippet}
 
-{#snippet modeWithHelp(id: ModeWithHelp)}
+{#snippet modeWithHelp(id: ModeWithHelp, hasHelp = true)}
 	{@const view = modesWithHelp[id]}
 	{@render mode(
 		id,
@@ -216,7 +245,7 @@
 		view.icon,
 		view.title,
 		view.description,
-		() => (helpFor = id),
+		hasHelp ? () => (helpFor = id) : undefined,
 	)}
 {/snippet}
 
@@ -282,22 +311,7 @@
 				     their content lines up with the title and the press highlight
 				     reaches past the chevron. -->
 				<List nested dividers={false} class="-mx-4">
-					{#if isolated}
-						{@render mode(
-							'isolation',
-							undefined,
-							isolationSvg,
-							m.connectionModeIsolationTitle(),
-							m.connectionModeIsolationDescription(),
-						)}
-					{/if}
-					{@render mode(
-						'internet',
-						internetModeStatuses[modes.internet],
-						internetIcons[modes.internet],
-						m.connectionModeInternetTitle(),
-						internetDescriptions[modes.internet](),
-					)}
+					{@render modeWithHelp('internet', internetHasHelp)}
 					{@render modeWithHelp('local-hub')}
 					{@render modeWithHelp('phone-to-phone')}
 				</List>

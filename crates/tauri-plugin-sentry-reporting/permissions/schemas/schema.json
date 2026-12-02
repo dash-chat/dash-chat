@@ -355,10 +355,22 @@
           "markdownDescription": "Denies the send_pending_crash_report command without any pre-configured scope."
         },
         {
-          "description": "Allows submitting error reports and feedback to Sentry.\n#### This default permission set includes:\n\n- `allow-send-error-report`\n- `allow-send-feedback`\n- `allow-pending-crash-report`\n- `allow-send-pending-crash-report`\n- `allow-discard-pending-crash-report`",
+          "description": "Enables the set_contact_email command without any pre-configured scope.",
+          "type": "string",
+          "const": "allow-set-contact-email",
+          "markdownDescription": "Enables the set_contact_email command without any pre-configured scope."
+        },
+        {
+          "description": "Denies the set_contact_email command without any pre-configured scope.",
+          "type": "string",
+          "const": "deny-set-contact-email",
+          "markdownDescription": "Denies the set_contact_email command without any pre-configured scope."
+        },
+        {
+          "description": "Allows submitting error reports and feedback to Sentry.\n#### This default permission set includes:\n\n- `allow-send-error-report`\n- `allow-send-feedback`\n- `allow-pending-crash-report`\n- `allow-send-pending-crash-report`\n- `allow-discard-pending-crash-report`\n- `allow-set-contact-email`",
           "type": "string",
           "const": "default",
-          "markdownDescription": "Allows submitting error reports and feedback to Sentry.\n#### This default permission set includes:\n\n- `allow-send-error-report`\n- `allow-send-feedback`\n- `allow-pending-crash-report`\n- `allow-send-pending-crash-report`\n- `allow-discard-pending-crash-report`"
+          "markdownDescription": "Allows submitting error reports and feedback to Sentry.\n#### This default permission set includes:\n\n- `allow-send-error-report`\n- `allow-send-feedback`\n- `allow-pending-crash-report`\n- `allow-send-pending-crash-report`\n- `allow-discard-pending-crash-report`\n- `allow-set-contact-email`"
         }
       ]
     }

@@ -53,7 +53,6 @@ describe('Pure p2p sync (no mailbox)', function () {
 
 		const chip = agent1.homePage.connectionStatusIndicator;
 		await chip.expectModes({
-			isolated: false,
 			internet: 'failed',
 			phoneToPhone: 'connected',
 		});

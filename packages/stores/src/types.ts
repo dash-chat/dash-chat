@@ -452,6 +452,7 @@ export type ChatSummaryLastEvent =
 			timestamp: number;
 	  }
 	| { kind: 'contact_request'; timestamp: number }
+	| { kind: 'contact_request_sent'; timestamp: number }
 	| { kind: 'contact_added'; timestamp: number }
 	| GroupControlEvent;
 

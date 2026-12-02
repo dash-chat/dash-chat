@@ -9,7 +9,8 @@
 	},
 	"dependencies": {
 		"blakejs": "^1.2.1",
-		"dash-chat-stores": "workspace:*"
+		"dash-chat-stores": "workspace:*",
+		"tauri-plugin-wifi-api": "github:dash-chat/tauri-plugin-wifi#eebd1a49ce2d08397fb387da6430905d859177e0"
 	},
 	"devDependencies": {
 		"typescript": "^5.9.3"

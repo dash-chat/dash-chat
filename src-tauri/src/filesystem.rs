@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use tauri::{AppHandle, Manager, Runtime};
 
-const DATABASE_VERSION: &str = "0.26";
+const DATABASE_VERSION: &str = "0.27";
 
 /// When `DATA_DIR` is set, isolate the XDG directories under it so concurrently
 /// running desktop instances don't share WebKitGTK's SQLite databases (which
@@ -79,8 +79,10 @@ impl FileSystem {
         self.app_root_dir.join("logs")
     }
 
+    /// Inside `app_data_dir`, so that deleting the account deletes the contact
+    /// email and the reports that carry it.
     pub fn error_reporting_dir(&self) -> PathBuf {
-        self.app_root_dir.join("error-reporting")
+        self.app_data_dir.join("error-reporting")
     }
 
     pub fn settings_path(&self) -> PathBuf {
@@ -97,5 +99,20 @@ impl FileSystem {
     #[cfg(desktop)]
     pub fn local_mailbox_db_path(&self) -> PathBuf {
         self.app_data_dir.join(LOCAL_MAILBOX_DB_FILE_NAME)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleting_the_account_data_deletes_what_error_reporting_keeps() {
+        let app_root = tempfile::tempdir().unwrap();
+        let filesystem = FileSystem::from_app_root_dir(app_root.path().into()).unwrap();
+
+        assert!(filesystem
+            .error_reporting_dir()
+            .starts_with(filesystem.app_data_dir()));
     }
 }

@@ -22,6 +22,7 @@
 		"helpers/**/*.ts",
 		"wdio.conf.ts",
 		"compat/wdio.compat.ts",
-		"globals.d.ts"
+		"globals.d.ts",
+		"../ui/src/app.d.ts"
 	]
 }

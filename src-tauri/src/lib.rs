@@ -45,7 +45,9 @@ pub fn run() {
 
     i18n::init_i18n();
 
-    let mut builder = tauri::Builder::default().plugin(tauri_plugin_system_theme::init());
+    let mut builder = tauri::Builder::default()
+        .plugin(tauri_plugin_system_theme::init())
+        .plugin(tauri_plugin_wifi::init());
 
     #[cfg(mobile)]
     {
@@ -53,10 +55,6 @@ pub fn run() {
             .plugin(tauri_plugin_barcode_scanner::init())
             .plugin(tauri_plugin_view::init())
             .plugin(tauri_plugin_network_interfaces::init());
-    }
-    #[cfg(all(mobile, feature = "e2e-tests"))]
-    {
-        builder = builder.plugin(tauri_plugin_wifi::init());
     }
     #[cfg(target_os = "android")]
     {

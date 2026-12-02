@@ -17,6 +17,7 @@ import {
 	type ConnectionStatusTag,
 } from '../src/lib/components/connection/connection-status-tags';
 import type { m } from '../src/lib/paraglide/messages.js';
+import { isMobile } from '../src/lib/utils/environment';
 import { discardPendingCrashReport } from '../src/lib/utils/error-report';
 
 const requestJoinOutcomes = new Map<string, string>();
@@ -767,6 +768,8 @@ async function longPress(selector: string): Promise<void> {
 }
 
 export const testUtils = {
+	/** The app's own `isMobile`, so specs branch on the UI it actually mounts. */
+	isMobile,
 	longPress,
 	simulateUpdate,
 	hasText,
@@ -801,10 +804,10 @@ export const testUtils = {
 	forceBlobError,
 	swipeToReply,
 	myDeviceId: (): Promise<string> => invokeAfterSetup('my_device_id'),
-	/** Wi-Fi control on phones (tauri-plugin-wifi, e2e builds only): the
-	 * networks the app added, and the interface it is on. */
+	/** Wi-Fi control on phones (tauri-plugin-wifi): the networks the app
+	 * added, and the one it is on, which is all a desktop can read. */
 	wifi: {
-		current: wifi.current,
+		network: wifi.network,
 		addedSsids: wifi.addedSsids,
 		add: wifi.add,
 		requestJoin: wifi.requestJoin,

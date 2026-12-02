@@ -1,6 +1,6 @@
 [package]
 name = "dash-chat"
-version = "0.24.0"
+version = "0.24.1"
 description = "Dash Chat"
 authors = ["you"]
 license = ""
@@ -36,6 +36,7 @@ tauri-plugin-log = { version = "2.0.0", features = ["tracing"] }
 tauri-plugin-audio-recorder = "=0.1.2"
 tauri-plugin-sentry-reporting = { workspace = true }
 tauri-plugin-subscriptions = { git = "https://github.com/dash-chat/tauri-plugin-subscriptions", rev = "30d1a889a4d7fca0a28bc9d77a7662b6f95cec29" }
+tauri-plugin-wifi = { git = "https://github.com/dash-chat/tauri-plugin-wifi", rev = "eebd1a49ce2d08397fb387da6430905d859177e0" }
 
 tauri-plugin-virtual-keyboard = { git = "https://github.com/dash-chat/tauri-plugin-virtual-keyboard", rev = "6163645a2c730338cadc0d9def0ff3091be0515b" }
 tauri-plugin-notification = { git = "https://github.com/guillemcordoba/plugins-workspace", rev = "c31c614fa0dc9cf2f9df205de841ff180fe450c1", features = [
@@ -113,7 +114,6 @@ tauri-plugin-barcode-scanner = { git = "https://github.com/guillemcordoba/plugin
 tauri-plugin-view = "0.0.5"
 tauri-plugin-lifecycle = { git = "https://github.com/dash-chat/tauri-plugin-lifecycle", rev = "daf9678" }
 tauri-plugin-network-interfaces = { git = "https://github.com/dash-chat/tauri-plugin-network-interfaces", rev = "201d708769ff2d3892eef5de1d0bcb665ff447a1" }
-tauri-plugin-wifi = { git = "https://github.com/dash-chat/tauri-plugin-wifi", rev = "54b4cad0efdb41be5d508413c3fd14fec085dbff" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"

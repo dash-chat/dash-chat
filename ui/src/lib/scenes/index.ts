@@ -18,6 +18,14 @@ const DEVICES = {
 		userAgent:
 			'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36',
 	},
+	// iPadOS web views report a Mac user agent; the touchscreen is what tells.
+	ipad: {
+		viewport: { width: 820, height: 1180 },
+		deviceScaleFactor: 1.5,
+		hasTouch: true,
+		userAgent:
+			'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)',
+	},
 	'linux-desktop': {
 		...DESKTOP,
 		userAgent:

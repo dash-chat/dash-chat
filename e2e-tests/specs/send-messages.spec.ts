@@ -25,6 +25,13 @@ describe('Full messaging flow', () => {
 		const bobLink = await agent2.addContactPage.getAddContactLink();
 		await agent1.addContactPage.enterAddContactLink(bobLink);
 		await agent1.directChatPage.ready();
+		await agent1.directChatPage.back.click();
+		await agent1.homePage.ready();
+		expect(await agent1.homePage.chatRowText('Bob')).toContain(
+			await agent1.tr('contactRequestSent'),
+		);
+		await agent1.homePage.openChat('Bob');
+		await agent1.directChatPage.ready();
 	});
 
 	it('lets Alice send messages before Bob accepts the request', async () => {
@@ -62,7 +69,7 @@ describe('Full messaging flow', () => {
 		).toBe('mailbox');
 	});
 
-	it('summarizes the chat as a message request while it is pending', async () => {
+	it('summarizes the chat as a contact request while it is pending', async () => {
 		await agent2.directChatPage.back.click();
 		await agent2.homePage.ready();
 		const rowText = await agent2.homePage.chatRowText('Alice');

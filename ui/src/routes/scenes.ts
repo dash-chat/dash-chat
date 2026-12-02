@@ -1,9 +1,11 @@
-import { scene } from '$lib/scenes';
+import { field, scene } from '$lib/scenes';
 import {
 	ALICE,
 	BOB,
 	CAROL,
 	DAVE,
+	ME,
+	STRANGER,
 	backendWithOnlyMyProfile,
 	demoBackend,
 	directChatId,
@@ -14,6 +16,8 @@ import {
 	MOCK_MAILBOX_UNCONFIRMED,
 	MOCK_MAILBOX_UP,
 	type MockBackend,
+	NO_WIFI_NETWORK,
+	chatIdForDevices,
 	minutesAgo,
 	photo,
 	voiceNote,
@@ -36,6 +40,12 @@ function isolatedBackend(): MockBackend {
 	backend.setWorld({
 		mailboxes: { ...backend.world.mailboxes, cloudMailbox: MOCK_MAILBOX_DOWN },
 	});
+	return backend;
+}
+
+function noWifiBackend(): MockBackend {
+	const backend = isolatedBackend();
+	backend.setWorld({ wifiNetwork: NO_WIFI_NETWORK });
 	return backend;
 }
 
@@ -78,11 +88,30 @@ function backendFailingToLoadChats(): MockBackend {
 
 scene('welcome', { backend: emptyBackend, route: '/' });
 
+scene('work-in-progress', {
+	backend: emptyBackend,
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('welcome-continue-btn').first().click();
+	},
+});
+
+scene('stay-connected', {
+	backend: emptyBackend,
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('welcome-continue-btn').first().click();
+		await page.getByTestId('work-in-progress-continue-btn').first().click();
+	},
+});
+
 scene('create-profile', {
 	backend: emptyBackend,
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('welcome-continue-btn').first().click();
+		await page.getByTestId('work-in-progress-continue-btn').first().click();
+		await page.getByTestId('stay-connected-continue-btn').first().click();
 	},
 });
 
@@ -112,6 +141,20 @@ scene('home-chat-summaries', {
 			minutesAgo(1),
 		);
 		backend.block(DAVE, minutesAgo(1));
+		backend.deviceGroupOperation(
+			{
+				type: 'PendingContactRequest',
+				payload: {
+					device_pubkey: STRANGER.deviceId,
+					profile_name: 'Frank Moore',
+					direct_chat_topic_id: chatIdForDevices(
+						ME.deviceId,
+						STRANGER.deviceId,
+					),
+				},
+			},
+			minutesAgo(1),
+		);
 		return backend;
 	},
 	route: '/',
@@ -139,11 +182,28 @@ scene('connection-modes-connecting', {
 
 scene('home-disconnected', { backend: isolatedBackend, route: '/' });
 
-scene('connection-modes-isolated', {
+scene('connection-modes-no-wifi', {
+	backend: noWifiBackend,
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('connection-status').first().click();
+	},
+});
+
+scene('connection-modes-wifi-without-internet', {
 	backend: isolatedBackend,
 	route: '/',
 	prepare: async page => {
 		await page.getByTestId('connection-status').first().click();
+	},
+});
+
+scene('connection-mode-internet-help', {
+	backend: isolatedBackend,
+	route: '/',
+	prepare: async page => {
+		await page.getByTestId('connection-status').first().click();
+		await page.getByTestId('connection-mode-internet').first().click();
 	},
 });
 

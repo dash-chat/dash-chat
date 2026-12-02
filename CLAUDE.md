@@ -153,7 +153,7 @@ The Rust workspace is one Cargo workspace covering the Tauri app crate (`src-tau
 - UI built with Konsta UI components (mobile-first design)
 - Internationalization using @inlang/paraglide-js
 - Image compression before upload
-- **iOS theme action buttons**: On actual iOS devices, primary action buttons (Save, Done, Create, Add, Next) appear as a `<Link>` in the Navbar's `right` snippet. On all other platforms (including macOS desktop), they appear as a bottom action pill: use the `FixedActionButton` component (`ui/src/lib/components/FixedActionButton.svelte`), which also glides with the virtual keyboard. Use `import { isIos } from '$lib/utils/environment'` and `{#if isIos}` in the navbar right snippet and `{#if !isIos}` around the `FixedActionButton`. Apply disabled styling via `rightClass="ios-right-disabled"` on the Navbar (defined in `app.css`).
+- **iOS theme action buttons**: On actual iOS devices, primary action buttons (Save, Done, Create, Add, Next) appear as a `<Link>` in the Navbar's `right` snippet. On all other platforms (including macOS desktop), they appear as a bottom action pill: use the `FixedActionButton` component (`ui/src/lib/components/FixedActionButton.svelte`), which also glides with the virtual keyboard. Use `import { isIos } from '$lib/utils/environment'` and `{#if isIos}` in the navbar right snippet and `{#if !isIos}` around the `FixedActionButton`. Apply disabled styling via `rightClass="ios-right-disabled"` on the Navbar (defined in `app.css`). The onboarding steps, Create Profile included, are the exception: they show one wide bottom button (`FixedActionButton` with `wide`) on every platform.
 
 ### Desktop Layout
 
@@ -169,11 +169,16 @@ Pages like `/`, `/settings`, and `/new-message` always render their mobile conte
 
 ### UI Navigation Map
 
-The app uses SvelteKit file-based routing. On first launch the user sees the Create Profile screen; after creating a profile the home page (`/`) is the root. The theme (Material or iOS) determines whether some actions use buttons/FABs (Material) or navbar links (iOS).
+The app uses SvelteKit file-based routing. On first launch the user walks through onboarding, which ends at the Create Profile screen; after creating a profile the home page (`/`) is the root. The theme (Material or iOS) determines whether some actions use buttons/FABs (Material) or navbar links (iOS).
 
 ```
-Create Profile (first launch only)
-  └─ / (Home — chat list)
+Onboarding (first launch only; steps of one component, not routes)
+  Welcome
+  └─ [continue] ──► Work In Progress
+       └─ [continue] ──► Stay connected (optional contact email)
+            ├─ [terms link] ──► Terms & Privacy Policy ──[back]──► Stay connected
+            └─ [continue] ──► Create Profile
+                 └─ [create] ──► / (Home — chat list)
 
 / (Home)
   ├─ [settings tab] ────── /settings          (bottom tab bar: Chats / Settings)
