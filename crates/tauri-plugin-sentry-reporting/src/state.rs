@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use regex::Regex;
+use sentry::protocol::Event;
 use sentry::Envelope;
 use serde::Serialize;
 use tauri::State;
@@ -10,7 +11,7 @@ use crate::logs::PendingLogs;
 use crate::outbox::drain::{Drainer, DropReason, EntryFate};
 use crate::outbox::sender::HttpSender;
 use crate::outbox::{blocking, Outbox};
-use crate::{client, Config};
+use crate::{client, contact_email, Config};
 
 pub(crate) type Sentry<'a> = State<'a, Arc<SentryState>>;
 
@@ -59,6 +60,7 @@ pub struct SentryState {
     pub(crate) redact: Vec<Regex>,
     pub(crate) logs_dir: PathBuf,
     pub(crate) extra_logs_dirs: Vec<crate::NamedLogDir>,
+    pub(crate) data_dir: PathBuf,
     pub(crate) pending: Arc<PendingLogs>,
     pub(crate) outbox: Arc<Outbox>,
     pub(crate) drainer: Arc<Drainer<HttpSender>>,
@@ -77,6 +79,7 @@ impl SentryState {
             redact: config.redact,
             logs_dir: config.logs_dir,
             extra_logs_dirs: config.extra_logs_dirs,
+            data_dir: config.data_dir,
             pending,
             outbox,
             drainer,
@@ -93,6 +96,19 @@ impl SentryState {
                 .map(|named| (named.name.as_str(), named.dir.as_path())),
         );
         logs
+    }
+
+    /// The contact email goes on after the redaction, which would take an
+    /// email address out.
+    pub(crate) fn redacted_with_contact_email(
+        &self,
+        event: Event<'static>,
+    ) -> Option<Event<'static>> {
+        let mut event = self.client.prepare_event(event, None)?;
+        if let Some(email) = contact_email::load(&self.data_dir) {
+            event.user.get_or_insert_with(Default::default).email = Some(email);
+        }
+        Some(event)
     }
 
     /// Queue a user-approved report and try to deliver it now. The answer is

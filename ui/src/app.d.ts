@@ -4,6 +4,7 @@ declare namespace App {
 		contentPanel?: 'add-contact';
 		stagedMedia?: true;
 		lightbox?: true;
+		onboardingStep?: 'work-in-progress' | 'stay-connected' | 'eula' | 'profile';
 	}
 }
 

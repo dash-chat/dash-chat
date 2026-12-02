@@ -42,7 +42,9 @@ import { EditNamePage } from '../helpers/pages/settings/profile/edit-name-page';
 import { EditPhotoPage } from '../helpers/pages/settings/profile/edit-photo-page';
 import { ProfilePage } from '../helpers/pages/settings/profile/profile-page';
 import { SettingsPage } from '../helpers/pages/settings/settings-page';
+import { StayConnectedPage } from '../helpers/pages/stay-connected-page';
 import { WelcomePage } from '../helpers/pages/welcome-page';
+import { WorkInProgressPage } from '../helpers/pages/work-in-progress-page';
 import { checkOverflow } from '../helpers/review/checks';
 import { ASYNC_SCRIPT_TIMEOUT } from '../helpers/timeouts';
 import { sourceLogFile } from './agent-logger';
@@ -136,10 +138,12 @@ export type Agent = WebdriverIO.Browser & {
 	peerProfileSheet: PeerProfileSheet;
 	profilePage: ProfilePage;
 	settingsPage: SettingsPage;
+	stayConnectedPage: StayConnectedPage;
 	toast: Toast;
 	testBanner: TestBanner;
 	updaterBanner: UpdaterBanner;
 	welcomePage: WelcomePage;
+	workInProgressPage: WorkInProgressPage;
 
 	/** SvelteKit `goto` — uses `window.__test.goto` for client-side nav. */
 	goto(path: string): Promise<void>;
@@ -320,10 +324,12 @@ function attachPages(agent: Agent, b: WebdriverIO.Browser): void {
 	agent.peerProfileSheet = new PeerProfileSheet(b);
 	agent.profilePage = new ProfilePage(b);
 	agent.settingsPage = new SettingsPage(b);
+	agent.stayConnectedPage = new StayConnectedPage(b);
 	agent.toast = new Toast(b);
 	agent.testBanner = new TestBanner(b);
 	agent.updaterBanner = new UpdaterBanner(b);
 	agent.welcomePage = new WelcomePage(b);
+	agent.workInProgressPage = new WorkInProgressPage(b);
 }
 
 export function makeAgent(b: WebdriverIO.Browser, slot: number): Agent {
