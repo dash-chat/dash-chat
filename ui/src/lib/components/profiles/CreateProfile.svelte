@@ -111,7 +111,7 @@
 	});
 </script>
 
-<Page class="pb-keyboard-safe">
+<Page class="pb-keyboard-safe flex flex-col">
 	{#if showPicker}
 		<AvatarPicker
 			bind:avatar={pickerAvatar}
@@ -132,8 +132,7 @@
 		</Navbar>
 
 		<div
-			class="column"
-			style="flex: 1; overflow-y: auto"
+			class="column min-h-0 flex-1 overflow-y-auto"
 			use:scrollToEndAboveKeyboard
 		>
 			<div class="center-in-desktop column gap-2 p-2 pb-24">

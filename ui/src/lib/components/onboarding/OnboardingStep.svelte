@@ -28,14 +28,17 @@
 	}: Props = $props();
 </script>
 
-<Page class="pb-keyboard-safe">
+<Page class="pb-keyboard-safe flex flex-col">
 	<Navbar transparent={true}>
 		{#snippet left()}
 			<NavbarBackLink onClick={onBack} data-testid="{testId}-back" />
 		{/snippet}
 	</Navbar>
 
-	<div class="column flex-1 overflow-y-auto" use:scrollToEndAboveKeyboard>
+	<div
+		class="column min-h-0 flex-1 overflow-y-auto"
+		use:scrollToEndAboveKeyboard
+	>
 		<div
 			class="center-in-desktop column gap-2 p-2 {aboveContinue === undefined
 				? 'pb-24'
