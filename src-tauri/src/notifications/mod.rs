@@ -206,6 +206,18 @@ pub async fn build_notification_data(
                     return None;
                 }
             }
+            // A contact whose request expired before our acceptance reached
+            // them sends another: the chat shows no request for it.
+            match node.is_accepted_contact(sender_device_id).await {
+                Ok(true) => return None,
+                Ok(false) => {}
+                Err(err) => {
+                    log::error!(
+                        "Failed to check whether {sender_device_id:?} is a contact: {err:?}"
+                    );
+                    return None;
+                }
+            }
             let chat_topic =
                 Topic::direct_chat([node.fake_agent_id(), FakeAgentId::from(sender_device_id)]);
             Some(NotificationData {
