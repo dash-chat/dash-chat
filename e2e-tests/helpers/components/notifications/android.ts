@@ -106,6 +106,8 @@ function latestThreadMessage(record: string): { sender: string; text: string } {
 /** Android (UiAutomator2) notification observation: content is read from the
  * notification service (dumpsys), taps go through the shade UI. */
 export class AndroidNotifications extends AppiumNotificationHelper {
+	protected readonly platform = 'android';
+
 	/** A shade element whose text contains `textIncludes`. */
 	private elementFor(textIncludes: string) {
 		const escaped = textIncludes.replace(/"/g, '\\"');
