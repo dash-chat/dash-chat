@@ -241,8 +241,7 @@ pub async fn spawn_server(
             .with_graceful_shutdown(signal)
             .into_future(),
     ));
-    bounded_shutdown(serving, stop_observed, force_close, shutdown_drain_timeout)
-    .await?;
+    bounded_shutdown(serving, stop_observed, force_close, shutdown_drain_timeout).await?;
 
     // TODO: cleanup task needs to be cleaned up even if the server is aborted.
     //      the database stays open as long as this task holds a reference to the db arc.

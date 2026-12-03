@@ -223,8 +223,7 @@ where
         self.mailbox_registry
             .with_all(|mailboxes| {
                 mailboxes.keys().any(|id| {
-                    mailbox_server::decode_mailbox_id(id)
-                        .is_ok_and(|decoded| decoded == endpoint)
+                    mailbox_server::decode_mailbox_id(id).is_ok_and(|decoded| decoded == endpoint)
                 })
             })
             .await
