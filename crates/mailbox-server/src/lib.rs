@@ -1,25 +1,22 @@
 use axum::{
-    extract::{DefaultBodyLimit, Request, State},
+    body::Body,
+    extract::{DefaultBodyLimit, State},
     http::StatusCode,
-    middleware::{self, Next},
-    response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use hyper_util::rt::TokioIo;
+use hyper_util::server::graceful::GracefulShutdown;
+use hyper_util::service::TowerToHyperService;
 use p2panda_net::NetworkId;
 use push_notifications_client::client::PushNotificationsClient;
 use redb::{Database, TableHandle};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::{
-    future::{Future, IntoFuture},
-    path::PathBuf,
-    time::Duration,
-};
+use std::{future::Future, path::PathBuf, time::Duration};
 use tokio::task::JoinSet;
-use tokio_util::sync::CancellationToken;
-use tokio_util::task::AbortOnDropHandle;
+use tower::ServiceExt as _;
 use tower_http::{cors::CorsLayer, timeout::RequestBodyTimeoutLayer, trace::TraceLayer};
 
 mod blip;
@@ -52,14 +49,11 @@ const MAX_PAYLOAD_SIZE: usize = 64 * 1024 * 1024; // 64 MB
 /// forever (<https://github.com/dash-chat/dash-chat/issues/830>).
 pub const DEFAULT_REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// How long a stop signal lets in-flight requests finish before they are
-/// aborted. A courtesy for quick requests: anything slow (a big upload on a
-/// bad link) is cut and retried by the client, because a stop should feel
-/// instant.
+/// How long a stop signal lets in-flight connections finish their current
+/// request before their tasks are aborted. A courtesy for quick requests:
+/// anything slow (a big upload on a bad link) is cut and retried by the
+/// client, because a stop should feel instant.
 pub const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
-
-/// How long aborted connections get to close out before the serve loop is forcibly terminated.
-const FORCE_CLOSE_COMPLETION_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub use blip::Blip;
 pub use blips_table::{BlipsKey, BlipsKeyError, BlipsKeyPrefix, BLIPS_TABLE};
@@ -213,35 +207,20 @@ pub async fn spawn_server(
         None => None,
     };
 
-    let shutdown_drain_timeout = config.shutdown_drain_timeout;
     let push_tasks = Arc::new(tokio::sync::Mutex::new(JoinSet::new()));
-    let force_close = CancellationToken::new();
     let app = create_app(
         db_arc,
         push_client,
         Arc::clone(&push_tasks),
         blob_sync,
-        config,
-        force_close.clone(),
+        config.clone(),
     );
 
     let addr = listener.local_addr()?;
 
     tracing::info!("Mailbox server listening on {}", addr);
 
-    let (stop_observed_tx, stop_observed) = tokio::sync::oneshot::channel::<()>();
-    let signal = async move {
-        signal.await;
-        let _ = stop_observed_tx.send(());
-    };
-    // AbortOnDropHandle: aborting the caller (e.g. test teardown aborting the
-    // task running spawn_server) must take the accept loop down with it.
-    let serving = AbortOnDropHandle::new(tokio::spawn(
-        axum::serve(listener, app)
-            .with_graceful_shutdown(signal)
-            .into_future(),
-    ));
-    bounded_shutdown(serving, stop_observed, force_close, shutdown_drain_timeout).await?;
+    serve(listener, app, signal, config.shutdown_drain_timeout).await?;
 
     // TODO: cleanup task needs to be cleaned up even if the server is aborted.
     //      the database stays open as long as this task holds a reference to the db arc.
@@ -262,52 +241,70 @@ pub async fn spawn_server(
     Ok(())
 }
 
-/// Await the serving task. Once `stop_observed` fires, in-flight requests get
-/// `shutdown_drain_timeout` to finish draining, after which they are aborted
-/// via `force_close` so a hanged connection can't hold the stop (or the db it
-/// keeps open) hostage.
-async fn bounded_shutdown(
-    mut serving: AbortOnDropHandle<std::io::Result<()>>,
-    mut stop_observed: tokio::sync::oneshot::Receiver<()>,
-    force_close: CancellationToken,
+/// Serve `app` on `listener` until `signal` resolves, then shut down:
+/// in-flight connections get `shutdown_drain_timeout` to finish their current
+/// request gracefully, after which their tasks are aborted — dropping the
+/// in-flight handler and its store and db handles, so a hub restart can
+/// reopen the db at once. Connection tasks are owned in a [`JoinSet`] because
+/// `axum::serve` spawns them detached, where a connection stuck outside any
+/// handler (a stalled request body, a response write to a dead peer, a client
+/// that stopped mid-headers) outlives the shutdown and pins the db.
+async fn serve(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    signal: impl Future<Output = ()>,
     shutdown_drain_timeout: Duration,
-) -> Result<(), Box<dyn std::error::Error>> {
-    // The drain grace clock starts when the stop signal arrives, not when the
-    // server started. Biased so a server that errored on its own is always
-    // reported rather than mistaken for a stop.
-    let server_result = tokio::select! {
-        biased;
-        joined = &mut serving => Some(joined),
-        _ = &mut stop_observed => None,
-    };
+) -> std::io::Result<()> {
+    tokio::pin!(signal);
 
-    let joined = match server_result {
-        Some(joined) => joined,
-        None => match tokio::time::timeout(shutdown_drain_timeout, &mut serving).await {
-            Ok(joined) => joined,
-            Err(_) => {
-                // Hanged connections would eventually fail at the body timeout,
-                // but a stop must not wait that out.
-                tracing::warn!(
-                    "Graceful shutdown did not drain in {shutdown_drain_timeout:?}; aborting in-flight requests"
-                );
-                force_close.cancel();
-                match tokio::time::timeout(FORCE_CLOSE_COMPLETION_TIMEOUT, &mut serving).await {
-                    Ok(joined) => joined,
-                    Err(_) => {
-                        tracing::warn!("Connections still open after abort; force-closing");
+    let graceful = GracefulShutdown::new();
+    let mut connections = JoinSet::new();
 
-                        serving.abort();
-                        let _ = serving.await;
-                        return Ok(());
-                    }
+    loop {
+        tokio::select! {
+            biased;
+            // Stop first: a busy accept loop must not delay the shutdown.
+            _ = signal.as_mut() => break,
+            // Reap finished connections so the set cannot grow unbounded;
+            // guarded because join_next on an empty set resolves at once.
+            Some(finished) = connections.join_next(), if !connections.is_empty() => {
+                if let Ok(Err(err)) = finished {
+                    tracing::debug!("Connection ended with error: {err}");
                 }
             }
-        },
-    };
+            accepted = listener.accept() => {
+                let (stream, _) = accepted?;
+                let io = TokioIo::new(stream);
+                let tower_service = app
+                    .clone()
+                    .map_request(|req: hyper::Request<hyper::body::Incoming>| req.map(Body::new));
+                let hyper_service = TowerToHyperService::new(tower_service);
+                let watcher = graceful.watcher();
+                connections.spawn(async move {
+                    let builder = hyper::server::conn::http1::Builder::new();
+                    let conn = builder.serve_connection(io, hyper_service);
+                    watcher.watch(conn).await
+                });
+            }
+        }
+    }
 
-    let result = joined.map_err(|err| -> Box<dyn std::error::Error> { err.into() })?;
-    result?;
+    // Free the port before the drain so an immediate restart can rebind it.
+    drop(listener);
+
+    let drained = graceful.shutdown();
+    tokio::pin!(drained);
+    if tokio::time::timeout(shutdown_drain_timeout, drained.as_mut())
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            "Graceful shutdown did not drain in {shutdown_drain_timeout:?}; aborting stuck connections"
+        );
+        connections.abort_all();
+        while connections.join_next().await.is_some() {}
+    }
+
     Ok(())
 }
 
@@ -367,7 +364,6 @@ pub fn create_app(
     push_tasks: Arc<tokio::sync::Mutex<JoinSet<()>>>,
     blob_sync: BlobSync,
     config: ServerConfig,
-    force_close: CancellationToken,
 ) -> Router {
     let state = AppState {
         db,
@@ -403,26 +399,8 @@ pub fn create_app(
         .layer(CorsLayer::permissive())
         .layer(DefaultBodyLimit::max(MAX_PAYLOAD_SIZE))
         .layer(RequestBodyTimeoutLayer::new(config.request_body_timeout))
-        .layer(middleware::from_fn_with_state(
-            force_close,
-            abort_on_force_close,
-        ))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
-}
-
-/// 503 once the server is force-closing. Dropping the in-flight handler future
-/// releases its store and db handles at force-close, instead of whenever the
-/// dead connection's socket eventually dies.
-async fn abort_on_force_close(
-    State(force_close): State<CancellationToken>,
-    request: Request,
-    next: Next,
-) -> Response {
-    tokio::select! {
-        _ = force_close.cancelled() => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-        response = next.run(request) => response,
-    }
 }
 
 async fn blob_upload_disabled() -> (StatusCode, &'static str) {
