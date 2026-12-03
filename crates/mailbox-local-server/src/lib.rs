@@ -13,7 +13,7 @@ use dashchat_utils::blob_sync::BlobDownloader;
 use dashchat_utils::local_hub::LocalHubRegistry;
 use iroh::EndpointId;
 use iroh_blobs::BlobsProtocol;
-use mailbox_server::{BlobSync, FetchConfig, ServerConfig, encode_mailbox_id};
+use mailbox_server::{encode_mailbox_id, BlobSync, FetchConfig, ServerConfig};
 use tokio::sync::mpsc::UnboundedSender;
 
 pub use local_hub_discovery::LocalHubAnnouncementService;
@@ -52,7 +52,7 @@ impl LocalMailboxServer {
 }
 
 /// Parameters for the local mailbox server's blob synchronization layer.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct BlobSyncConfig {
     pub protocol: BlobsProtocol,
     pub downloader: Arc<dyn BlobDownloader>,

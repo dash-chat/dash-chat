@@ -224,7 +224,7 @@ where
             .with_all(|mailboxes| {
                 mailboxes.keys().any(|id| {
                     mailbox_server::decode_mailbox_id(id)
-                        .map_or(false, |decoded| decoded == endpoint)
+                        .is_ok_and(|decoded| decoded == endpoint)
                 })
             })
             .await

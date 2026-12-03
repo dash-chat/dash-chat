@@ -213,6 +213,7 @@ pub async fn spawn_server(
         None => None,
     };
 
+    let shutdown_drain_timeout = config.shutdown_drain_timeout;
     let push_tasks = Arc::new(tokio::sync::Mutex::new(JoinSet::new()));
     let force_close = CancellationToken::new();
     let app = create_app(
@@ -240,12 +241,7 @@ pub async fn spawn_server(
             .with_graceful_shutdown(signal)
             .into_future(),
     ));
-    bounded_shutdown(
-        serving,
-        stop_observed,
-        force_close,
-        config.shutdown_drain_timeout,
-    )
+    bounded_shutdown(serving, stop_observed, force_close, shutdown_drain_timeout)
     .await?;
 
     // TODO: cleanup task needs to be cleaned up even if the server is aborted.
