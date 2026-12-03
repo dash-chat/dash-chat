@@ -195,8 +195,7 @@ pub struct ReadMessagesPayload {
 /// delete-for-me may target another author's message, who can keep editing it
 /// afterwards, so no set captured at delete time stays complete. Instead
 /// the receiver tombstones the named operation and walks its edits forward, and
-/// any edit arriving afterwards is tombstoned transitively, as is the named
-/// operation itself when it arrives after the delete.
+/// any edit arriving afterwards is tombstoned transitively.
 /// [`Node::delete_message_for_me`](crate::Node::delete_message_for_me) resolves
 /// whatever hash the caller names back to the root, falling back to the named
 /// operation only when its body is already gone — in which case it has no
