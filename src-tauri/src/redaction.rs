@@ -93,6 +93,10 @@ pub static REDACTION_REGEXES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // them.
         r#"\bdata:\s*\[[\d,\s]*\]"#,
         r#""data"\s*:\s*\[[\d,\s]*\]"#,
+        // A message written before the contact request was accepted, as the
+        // encoded chat payload carried in the inbox (`payload: [1, 2, ...]`).
+        r#"\bpayload:\s*\[[\d,\s]*\]"#,
+        r#""payload"\s*:\s*\[[\d,\s]*\]"#,
         // Debug format: emoji: Some("...")
         r#"emoji:\s*Some\("[^"]*"\)"#,
         // Debug format: NotificationData fields carrying user content — title
@@ -414,6 +418,17 @@ mod tests {
             !result.contains("secret v1 body"),
             "v1 message not redacted: {result}"
         );
+    }
+
+    #[test]
+    fn redacts_preaccept_payload_bytes() {
+        for input in [
+            "Preaccept { direct_chat_id: chat, payload: [104, 101, 108, 108, 111] }",
+            r#"{"type":"Preaccept","payload":{"payload":[104,101,108,108,111]}}"#,
+        ] {
+            let result = redact(input);
+            assert!(!result.contains("104"), "payload bytes leaked: {result}");
+        }
     }
 
     #[test]

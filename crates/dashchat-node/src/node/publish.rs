@@ -5,15 +5,33 @@ use crate::topic::TopicKind;
 use super::*;
 
 impl Node {
-    #[tracing::instrument(skip_all, fields(me=?self.device_id().aliased()))]
     pub(super) async fn publish<K: TopicKind>(
         &self,
         topic: Topic<K>,
         payload: impl Into<Payload>,
         _alias: Option<&str>,
     ) -> Result<Header, anyhow::Error> {
-        let payload: Payload = payload.into();
+        self.publish_at(topic, None, payload.into()).await
+    }
 
+    /// Publish into the sub-log at `path` of an inbox topic instead of the
+    /// topic's own log.
+    pub(super) async fn publish_to_path(
+        &self,
+        topic: Topic<kind::Inbox>,
+        path: &str,
+        payload: impl Into<Payload>,
+    ) -> Result<Header, anyhow::Error> {
+        self.publish_at(topic, Some(path), payload.into()).await
+    }
+
+    #[tracing::instrument(skip_all, fields(me=?self.device_id().aliased()))]
+    async fn publish_at<K: TopicKind>(
+        &self,
+        topic: Topic<K>,
+        path: Option<&str>,
+        payload: Payload,
+    ) -> Result<Header, anyhow::Error> {
         // A read-only node (the push extension) must never land here: what it
         // publishes under the shared key the running app never processes.
         if self.config.read_only {
@@ -28,7 +46,16 @@ impl Node {
             "awaiting publish",
             // Boxed: this future is inlined into every caller of `publish`, and p2panda's
             // space futures make it large enough to overflow their stacks.
-            Box::pin(self.streams.publish(topic.into(), payload)),
+            Box::pin(async {
+                match path {
+                    Some(path) => {
+                        self.streams
+                            .publish_to_path(topic.into(), path, payload)
+                            .await
+                    }
+                    None => self.streams.publish(topic.into(), payload).await,
+                }
+            }),
         )
         .await?;
 
