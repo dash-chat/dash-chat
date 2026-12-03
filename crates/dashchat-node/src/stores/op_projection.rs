@@ -56,8 +56,7 @@ const MIGRATIONS: &[&str] = &[
         acker_device_id BLOB NOT NULL,
         author_device_id BLOB NOT NULL,
         seq_num INTEGER NOT NULL,
-        hash_fn INTEGER NOT NULL,
-        digest BLOB NOT NULL,
+        reference BLOB NOT NULL,
         PRIMARY KEY (topic_id, acker_device_id, author_device_id)
     )",
     "CREATE TABLE IF NOT EXISTS chat_lamports (
@@ -76,9 +75,8 @@ const MIGRATIONS: &[&str] = &[
         ON op_references (topic_id, hash_fn, digest)",
     "CREATE TABLE IF NOT EXISTS deleted_for_me (
         topic_id BLOB NOT NULL,
-        hash_fn INTEGER NOT NULL,
-        digest BLOB NOT NULL,
-        PRIMARY KEY (topic_id, hash_fn, digest)
+        reference BLOB NOT NULL,
+        PRIMARY KEY (topic_id, reference)
     )",
 ];
 
@@ -276,9 +274,9 @@ impl OpProjection {
         &self,
         topic: TopicId,
     ) -> anyhow::Result<BTreeMap<DeviceId, AckedOp>> {
-        let rows: Vec<(DeviceId, i64, u8, Vec<u8>)> = sqlx::query_as(
+        let rows: Vec<(DeviceId, i64, Vec<u8>)> = sqlx::query_as(
             "
-            SELECT ma.author_device_id, ma.seq_num, ma.hash_fn, ma.digest
+            SELECT ma.author_device_id, ma.seq_num, ma.reference
             FROM message_acks ma
             LEFT JOIN devices acker ON acker.device_id = ma.acker_device_id
             LEFT JOIN devices author ON author.device_id = ma.author_device_id
@@ -293,12 +291,9 @@ impl OpProjection {
         .await?;
 
         let mut acks: BTreeMap<DeviceId, AckedOp> = BTreeMap::new();
-        for (author, seq, hash_fn, digest) in rows {
+        for (author, seq, reference) in rows {
             let acked = AckedOp {
-                reference: OpReference {
-                    hash_fn: HashFnId::try_from(hash_fn)?,
-                    digest,
-                },
+                reference: OpReference::from_bytes(&reference)?,
                 seq: SeqNum::try_from(seq)?,
             };
             match acks.entry(author) {
@@ -969,14 +964,11 @@ impl OpProjection {
         topic: TopicId,
         message: &OpReference,
     ) -> anyhow::Result<()> {
-        sqlx::query(
-            "INSERT OR IGNORE INTO deleted_for_me (topic_id, hash_fn, digest) VALUES (?, ?, ?)",
-        )
-        .bind(topic.as_bytes().to_vec())
-        .bind(message.hash_fn as u8)
-        .bind(message.digest.clone())
-        .execute(&self.pool)
-        .await?;
+        sqlx::query("INSERT OR IGNORE INTO deleted_for_me (topic_id, reference) VALUES (?, ?)")
+            .bind(topic.as_bytes().to_vec())
+            .bind(message.to_bytes())
+            .execute(&self.pool)
+            .await?;
         Ok(())
     }
 
@@ -986,16 +978,15 @@ impl OpProjection {
         topic: TopicId,
         op_hash: Hash,
     ) -> anyhow::Result<Option<SystemNotification>> {
-        let deleted: Option<(i64,)> = sqlx::query_as(
-            "SELECT 1 FROM op_references r
-             JOIN deleted_for_me d
-               ON d.topic_id = r.topic_id AND d.hash_fn = r.hash_fn AND d.digest = r.digest
-             WHERE r.topic_id = ? AND r.op_hash = ?",
-        )
-        .bind(topic.as_bytes().to_vec())
-        .bind(op_hash.as_bytes().to_vec())
-        .fetch_optional(&self.pool)
-        .await?;
+        let Some(reference) = self.op_reference(op_hash, HashFnId::ContentV1).await? else {
+            return Ok(None);
+        };
+        let deleted: Option<(i64,)> =
+            sqlx::query_as("SELECT 1 FROM deleted_for_me WHERE topic_id = ? AND reference = ?")
+                .bind(topic.as_bytes().to_vec())
+                .bind(reference.to_bytes())
+                .fetch_optional(&self.pool)
+                .await?;
         if deleted.is_none() || self.is_tombstoned(topic, op_hash).await? {
             return Ok(None);
         }
@@ -1124,20 +1115,18 @@ impl OpProjection {
     ) -> anyhow::Result<()> {
         sqlx::query(
             "INSERT INTO message_acks
-                 (topic_id, acker_device_id, author_device_id, seq_num, hash_fn, digest)
-             VALUES (?, ?, ?, ?, ?, ?)
+                 (topic_id, acker_device_id, author_device_id, seq_num, reference)
+             VALUES (?, ?, ?, ?, ?)
              ON CONFLICT (topic_id, acker_device_id, author_device_id) DO UPDATE SET
                  seq_num = excluded.seq_num,
-                 hash_fn = excluded.hash_fn,
-                 digest = excluded.digest
+                 reference = excluded.reference
              WHERE excluded.seq_num > message_acks.seq_num",
         )
         .bind(topic.as_bytes().to_vec())
         .bind(acker)
         .bind(author)
         .bind(acked.seq as i64)
-        .bind(acked.reference.hash_fn as u8)
-        .bind(acked.reference.digest.clone())
+        .bind(acked.reference.to_bytes())
         .execute(&self.pool)
         .await?;
         Ok(())
