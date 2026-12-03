@@ -2306,7 +2306,7 @@ dependencies = [
 [[package]]
 name = "dash-router"
 version = "0.1.0"
-source = "git+https://github.com/dash-chat/dash-router?branch=p2panda-orderer-per-cursor#0620f687ff14414a2b0addbe169e80c383b85558"
+source = "git+https://github.com/dash-chat/dash-router?branch=p2panda-dashchat-main-with-develop-patches#5792f5a1adb06ab28af873c12420621823b32e46"
 dependencies = [
  "anyhow",
  "dash-router-core",
@@ -2327,7 +2327,7 @@ dependencies = [
 [[package]]
 name = "dash-router-core"
 version = "0.1.0"
-source = "git+https://github.com/dash-chat/dash-router?branch=p2panda-orderer-per-cursor#0620f687ff14414a2b0addbe169e80c383b85558"
+source = "git+https://github.com/dash-chat/dash-router?branch=p2panda-dashchat-main-with-develop-patches#5792f5a1adb06ab28af873c12420621823b32e46"
 dependencies = [
  "anyhow",
  "polestar",
@@ -2338,7 +2338,7 @@ dependencies = [
 [[package]]
 name = "dash-router-policy"
 version = "0.1.0"
-source = "git+https://github.com/dash-chat/dash-router?branch=p2panda-orderer-per-cursor#0620f687ff14414a2b0addbe169e80c383b85558"
+source = "git+https://github.com/dash-chat/dash-router?branch=p2panda-dashchat-main-with-develop-patches#5792f5a1adb06ab28af873c12420621823b32e46"
 dependencies = [
  "rand 0.9.5",
  "serde",
@@ -7949,7 +7949,7 @@ dependencies = [
 [[package]]
 name = "p2panda"
 version = "0.8.1"
-source = "git+https://github.com/dash-chat//p2panda?rev=cb24562aa55d7e01682c8cc410cc563f8df8930d#cb24562aa55d7e01682c8cc410cc563f8df8930d"
+source = "git+https://github.com/dash-chat/p2panda?rev=b6644fdff6b89edc24092fafb60fc98ec1b00ca9#b6644fdff6b89edc24092fafb60fc98ec1b00ca9"
 dependencies = [
  "futures-util",
  "p2panda-auth",
@@ -7975,7 +7975,7 @@ dependencies = [
 [[package]]
 name = "p2panda-auth"
 version = "0.8.1"
-source = "git+https://github.com/dash-chat//p2panda?rev=cb24562aa55d7e01682c8cc410cc563f8df8930d#cb24562aa55d7e01682c8cc410cc563f8df8930d"
+source = "git+https://github.com/dash-chat/p2panda?rev=b6644fdff6b89edc24092fafb60fc98ec1b00ca9#b6644fdff6b89edc24092fafb60fc98ec1b00ca9"
 dependencies = [
  "p2panda-core",
  "petgraph",
@@ -7987,7 +7987,7 @@ dependencies = [
 [[package]]
 name = "p2panda-core"
 version = "0.8.1"
-source = "git+https://github.com/dash-chat//p2panda?rev=cb24562aa55d7e01682c8cc410cc563f8df8930d#cb24562aa55d7e01682c8cc410cc563f8df8930d"
+source = "git+https://github.com/dash-chat/p2panda?rev=b6644fdff6b89edc24092fafb60fc98ec1b00ca9#b6644fdff6b89edc24092fafb60fc98ec1b00ca9"
 dependencies = [
  "blake3",
  "cbor-core",
@@ -8002,7 +8002,7 @@ dependencies = [
 [[package]]
 name = "p2panda-discovery"
 version = "0.8.1"
-source = "git+https://github.com/dash-chat//p2panda?rev=cb24562aa55d7e01682c8cc410cc563f8df8930d#cb24562aa55d7e01682c8cc410cc563f8df8930d"
+source = "git+https://github.com/dash-chat/p2panda?rev=b6644fdff6b89edc24092fafb60fc98ec1b00ca9#b6644fdff6b89edc24092fafb60fc98ec1b00ca9"
 dependencies = [
  "blake3",
  "futures-util",
@@ -8017,7 +8017,7 @@ dependencies = [
 [[package]]
 name = "p2panda-encryption"
 version = "0.8.1"
-source = "git+https://github.com/dash-chat//p2panda?rev=cb24562aa55d7e01682c8cc410cc563f8df8930d#cb24562aa55d7e01682c8cc410cc563f8df8930d"
+source = "git+https://github.com/dash-chat/p2panda?rev=b6644fdff6b89edc24092fafb60fc98ec1b00ca9#b6644fdff6b89edc24092fafb60fc98ec1b00ca9"
 dependencies = [
  "chacha20poly1305 0.10.1",
  "curve25519-dalek 4.1.3",
@@ -8040,7 +8040,7 @@ dependencies = [
 [[package]]
 name = "p2panda-net"
 version = "0.8.1"
-source = "git+https://github.com/dash-chat//p2panda?rev=cb24562aa55d7e01682c8cc410cc563f8df8930d#cb24562aa55d7e01682c8cc410cc563f8df8930d"
+source = "git+https://github.com/dash-chat/p2panda?rev=b6644fdff6b89edc24092fafb60fc98ec1b00ca9#b6644fdff6b89edc24092fafb60fc98ec1b00ca9"
 dependencies = [
  "futures-channel",
  "futures-util",
@@ -8068,7 +8068,7 @@ dependencies = [
 [[package]]
 name = "p2panda-spaces"
 version = "0.8.1"
-source = "git+https://github.com/dash-chat//p2panda?rev=cb24562aa55d7e01682c8cc410cc563f8df8930d#cb24562aa55d7e01682c8cc410cc563f8df8930d"
+source = "git+https://github.com/dash-chat/p2panda?rev=b6644fdff6b89edc24092fafb60fc98ec1b00ca9#b6644fdff6b89edc24092fafb60fc98ec1b00ca9"
 dependencies = [
  "p2panda-auth",
  "p2panda-core",
@@ -8084,7 +8084,7 @@ dependencies = [
 [[package]]
 name = "p2panda-store"
 version = "0.8.1"
-source = "git+https://github.com/dash-chat//p2panda?rev=cb24562aa55d7e01682c8cc410cc563f8df8930d#cb24562aa55d7e01682c8cc410cc563f8df8930d"
+source = "git+https://github.com/dash-chat/p2panda?rev=b6644fdff6b89edc24092fafb60fc98ec1b00ca9#b6644fdff6b89edc24092fafb60fc98ec1b00ca9"
 dependencies = [
  "async-stream",
  "futures-util",
@@ -8102,7 +8102,7 @@ dependencies = [
 [[package]]
 name = "p2panda-stream"
 version = "0.8.1"
-source = "git+https://github.com/dash-chat//p2panda?rev=cb24562aa55d7e01682c8cc410cc563f8df8930d#cb24562aa55d7e01682c8cc410cc563f8df8930d"
+source = "git+https://github.com/dash-chat/p2panda?rev=b6644fdff6b89edc24092fafb60fc98ec1b00ca9#b6644fdff6b89edc24092fafb60fc98ec1b00ca9"
 dependencies = [
  "futures-util",
  "indexmap 2.14.2",
@@ -8120,7 +8120,7 @@ dependencies = [
 [[package]]
 name = "p2panda-sync"
 version = "0.8.1"
-source = "git+https://github.com/dash-chat//p2panda?rev=cb24562aa55d7e01682c8cc410cc563f8df8930d#cb24562aa55d7e01682c8cc410cc563f8df8930d"
+source = "git+https://github.com/dash-chat/p2panda?rev=b6644fdff6b89edc24092fafb60fc98ec1b00ca9#b6644fdff6b89edc24092fafb60fc98ec1b00ca9"
 dependencies = [
  "futures-channel",
  "futures-util",
@@ -15380,8 +15380,3 @@ dependencies = [
  "syn 3.0.6",
  "winnow 1.0.4",
 ]
-
-[[patch.unused]]
-name = "p2panda-blobs"
-version = "0.8.1"
-source = "git+https://github.com/dash-chat//p2panda?rev=cb24562aa55d7e01682c8cc410cc563f8df8930d#cb24562aa55d7e01682c8cc410cc563f8df8930d"
