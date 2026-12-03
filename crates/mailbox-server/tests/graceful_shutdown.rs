@@ -14,7 +14,10 @@ struct TestServer {
     _dir: tempfile::TempDir,
 }
 
-async fn spawn_test_server(blob_sync: Option<BlobSync>) -> TestServer {
+async fn spawn_test_server(
+    blob_sync: Option<BlobSync>,
+    config: Option<mailbox_server::ServerConfig>,
+) -> TestServer {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("mailbox.redb");
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
@@ -22,6 +25,10 @@ async fn spawn_test_server(blob_sync: Option<BlobSync>) -> TestServer {
         .unwrap();
     let addr = listener.local_addr().unwrap();
 
+    let config = ServerConfig {
+        blob_sync,
+        ..config.unwrap_or_default()
+    };
     let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
     let task_db_path = db_path.clone();
     let task = tokio::spawn(async move {
@@ -29,10 +36,7 @@ async fn spawn_test_server(blob_sync: Option<BlobSync>) -> TestServer {
             task_db_path,
             listener,
             *dashchat_utils::NETWORK_ID,
-            Some(ServerConfig {
-                blob_sync,
-                ..ServerConfig::default()
-            }),
+            Some(config),
             async move {
                 let _ = stop_rx.await;
             },
@@ -106,7 +110,7 @@ async fn assert_shutdown_completes(server: TestServer, failure_message: &str) {
 
 #[tokio::test]
 async fn graceful_shutdown_completes_when_an_upload_hangs() {
-    let server = spawn_test_server(None).await;
+    let server = spawn_test_server(None, None).await;
     let hanged = hanged_post(server.addr, "/blobs/upload", "application/octet-stream");
 
     // The connection must be mid-request when the shutdown starts: hyper
@@ -124,7 +128,7 @@ async fn graceful_shutdown_completes_when_an_upload_hangs() {
 
 #[tokio::test]
 async fn graceful_shutdown_completes_when_a_blip_store_hangs() {
-    let server = spawn_test_server(None).await;
+    let server = spawn_test_server(None, None).await;
     let hanged = hanged_post(server.addr, "/blips/store", "application/json");
 
     // See graceful_shutdown_completes_when_an_upload_hangs for why the sleep.
@@ -153,7 +157,7 @@ async fn graceful_shutdown_completes_when_an_iroh_push_hangs() {
     .await
     .unwrap();
     let push_addr = blob_sync.endpoint().addr();
-    let server = spawn_test_server(Some(blob_sync)).await;
+    let server = spawn_test_server(Some(blob_sync), None).await;
 
     // A client that opens a stream to the mailbox's blob push port and stalls
     // mid-request: two bytes of what the handler reads as a length-prefixed
@@ -198,7 +202,7 @@ async fn stop_server(server: TestServer, failure_message: &str) -> tempfile::Tem
 /// keeps the db open, so a hub restart cannot reopen it.
 #[tokio::test]
 async fn restart_reopens_db_when_a_response_write_is_stuck() {
-    let server = spawn_test_server(None).await;
+    let server = spawn_test_server(None, None).await;
     let addr = server.addr;
     let db_path = server.db_path.clone();
 
@@ -257,7 +261,7 @@ async fn restart_reopens_db_when_a_response_write_is_stuck() {
 /// timeout ever sees it; its connection task keeps the db open past shutdown.
 #[tokio::test]
 async fn restart_reopens_db_when_a_client_stalls_mid_headers() {
-    let server = spawn_test_server(None).await;
+    let server = spawn_test_server(None, None).await;
     let addr = server.addr;
     let db_path = server.db_path.clone();
 
@@ -285,7 +289,7 @@ async fn restart_reopens_db_when_a_client_stalls_mid_headers() {
 /// kernel errors the connection, its task ends, and the db is released.
 #[tokio::test]
 async fn restart_reopens_db_once_the_stalled_client_disconnects() {
-    let server = spawn_test_server(None).await;
+    let server = spawn_test_server(None, None).await;
     let addr = server.addr;
     let db_path = server.db_path.clone();
 
@@ -313,4 +317,49 @@ async fn restart_reopens_db_once_the_stalled_client_disconnects() {
             Err(err) => panic!("db never released after the stalled client disconnected: {err}"),
         }
     }
+}
+
+/// A client stalled mid-headers must not hold the connection open while the
+/// server keeps running: the header read timeout closes it.
+#[tokio::test]
+async fn a_stalled_header_read_is_closed_while_the_server_runs() {
+    let server = spawn_test_server(
+        None,
+        Some(mailbox_server::ServerConfig {
+            header_read_timeout: Duration::from_secs(1),
+            ..Default::default()
+        }),
+    )
+    .await;
+
+    let mut stuck = tokio::net::TcpStream::connect(server.addr).await.unwrap();
+    stuck
+        .write_all(b"POST /blips/get HTTP/1.1\r\nHost: localhost")
+        .await
+        .unwrap();
+    // The head never completes.
+
+    // The server writes nothing for an incomplete head, so the first thing to
+    // happen on the connection is the close itself: EOF or a reset.
+    let closed = tokio::time::timeout(Duration::from_secs(5), async {
+        let mut buf = [0u8; 64];
+        match stuck.read(&mut buf).await {
+            Ok(0) | Err(_) => (),
+            Ok(_) => panic!("server answered an incomplete request"),
+        }
+    })
+    .await;
+    assert!(
+        closed.is_ok(),
+        "server never closed the stalled-header connection"
+    );
+
+    let response = reqwest::Client::new()
+        .get(format!("http://{}/health", server.addr))
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+
+    assert_shutdown_completes(server, "shutdown blocked after a stalled header read").await;
 }

@@ -6,7 +6,7 @@ use axum::{
     Json, Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use hyper_util::server::graceful::GracefulShutdown;
 use hyper_util::service::TowerToHyperService;
 use p2panda_net::NetworkId;
@@ -48,6 +48,13 @@ const MAX_PAYLOAD_SIZE: usize = 64 * 1024 * 1024; // 64 MB
 /// (no FIN/RST) pins the connection — and with it the graceful shutdown —
 /// forever (<https://github.com/dash-chat/dash-chat/issues/830>).
 pub const DEFAULT_REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a connection may take to deliver a complete request head before
+/// the server closes it. Also bounds how long an idle keep-alive connection
+/// stays open: the clock arms on every head read, including the one waiting
+/// for the next request. Matches hyper's own default, which is inert until a
+/// timer is installed.
+pub const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long a stop signal lets in-flight connections finish their current
 /// request before their tasks are aborted. A courtesy for quick requests:
@@ -138,6 +145,9 @@ pub struct ServerConfig {
     /// How long a request body may stall mid-read before the connection is
     /// failed; see [`DEFAULT_REQUEST_BODY_TIMEOUT`].
     pub request_body_timeout: Duration,
+    /// How long a connection may take to deliver a complete request head
+    /// before the server closes it; see [`DEFAULT_HEADER_READ_TIMEOUT`].
+    pub header_read_timeout: Duration,
     /// Grace period for in-flight requests to finish once a stop signal
     /// arrives; anything still running when it expires is aborted, so a
     /// hanged connection can't hold the shutdown hostage.
@@ -153,6 +163,7 @@ impl Default for ServerConfig {
             disable_blob_http_upload: false,
             disable_blob_fetch: false,
             request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
+            header_read_timeout: DEFAULT_HEADER_READ_TIMEOUT,
             shutdown_drain_timeout: DEFAULT_SHUTDOWN_DRAIN_TIMEOUT,
             push_notifications_url: None,
             relay_url: None,
@@ -220,7 +231,7 @@ pub async fn spawn_server(
 
     tracing::info!("Mailbox server listening on {}", addr);
 
-    serve(listener, app, signal, config.shutdown_drain_timeout).await;
+    serve(listener, app, signal, config).await;
 
     // TODO: cleanup task needs to be cleaned up even if the server is aborted.
     //      the database stays open as long as this task holds a reference to the db arc.
@@ -253,7 +264,7 @@ async fn serve(
     listener: tokio::net::TcpListener,
     app: Router,
     signal: impl Future<Output = ()>,
-    shutdown_drain_timeout: Duration,
+    config: ServerConfig,
 ) {
     tokio::pin!(signal);
 
@@ -289,7 +300,12 @@ async fn serve(
                 let hyper_service = TowerToHyperService::new(tower_service);
                 let watcher = graceful.watcher();
                 connections.spawn(async move {
-                    let builder = hyper::server::conn::http1::Builder::new();
+                    let mut builder = hyper::server::conn::http1::Builder::new();
+                    // The timer must come with the timeout: hyper panics on a
+                    // configured timeout with no timer.
+                    builder
+                        .timer(TokioTimer::new())
+                        .header_read_timeout(config.header_read_timeout);
                     let conn = builder.serve_connection(io, hyper_service);
                     watcher.watch(conn).await
                 });
@@ -302,12 +318,13 @@ async fn serve(
 
     let drained = graceful.shutdown();
     tokio::pin!(drained);
-    if tokio::time::timeout(shutdown_drain_timeout, drained.as_mut())
+    if tokio::time::timeout(config.shutdown_drain_timeout, drained.as_mut())
         .await
         .is_err()
     {
         tracing::warn!(
-            "Graceful shutdown did not drain in {shutdown_drain_timeout:?}; aborting stuck connections"
+            "Graceful shutdown did not drain in {:?}; aborting stuck connections",
+            config.shutdown_drain_timeout
         );
         connections.abort_all();
         while connections.join_next().await.is_some() {}
