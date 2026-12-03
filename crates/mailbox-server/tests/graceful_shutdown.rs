@@ -6,7 +6,7 @@ use std::io::Write as _;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
-use mailbox_server::{spawn_server, BlobSync};
+use mailbox_server::{spawn_server, BlobSync, ServerConfig};
 
 struct TestServer {
     addr: SocketAddr,
@@ -28,11 +28,11 @@ async fn spawn_test_server(blob_sync: Option<BlobSync>) -> TestServer {
         if let Err(err) = spawn_server(
             db_path,
             listener,
-            None,
-            blob_sync,
-            None,
             *dashchat_utils::NETWORK_ID,
-            None,
+            Some(ServerConfig {
+                blob_sync,
+                ..ServerConfig::default()
+            }),
             async move {
                 let _ = stop_rx.await;
             },
