@@ -73,11 +73,6 @@ const MIGRATIONS: &[&str] = &[
     )",
     "CREATE INDEX IF NOT EXISTS op_references_by_digest
         ON op_references (topic_id, hash_fn, digest)",
-    "CREATE TABLE IF NOT EXISTS deleted_for_me (
-        topic_id BLOB NOT NULL,
-        reference BLOB NOT NULL,
-        PRIMARY KEY (topic_id, reference)
-    )",
 ];
 
 fn operation_timestamp(operation: &ProcessedOperation<Payload>) -> u64 {
@@ -488,10 +483,6 @@ impl OpProjection {
         self.record_op_references(operation, &node).await?;
 
         let mut events = Vec::new();
-        events.extend(
-            self.tombstone_if_deleted_for_me(topic, operation.id())
-                .await?,
-        );
         let event = match &payload {
             Payload::Chat(ChatPayload::MessageAck { acks }) => {
                 let mut delivered = BTreeMap::new();
@@ -612,8 +603,6 @@ impl OpProjection {
                         None
                     }
                     DeviceGroupPayload::DeleteForMe(delete) => {
-                        self.record_deleted_for_me(delete.chat_id.into(), &delete.message)
-                            .await?;
                         let hashes = self
                             .tombstone_message_for_me(delete.chat_id, &delete.message, node)
                             .await?;
@@ -957,46 +946,6 @@ impl OpProjection {
                 .await?;
         }
         Ok(hashes)
-    }
-
-    async fn record_deleted_for_me(
-        &self,
-        topic: TopicId,
-        message: &OpReference,
-    ) -> anyhow::Result<()> {
-        sqlx::query("INSERT OR IGNORE INTO deleted_for_me (topic_id, reference) VALUES (?, ?)")
-            .bind(topic.as_bytes().to_vec())
-            .bind(message.to_bytes())
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    /// Tombstone an operation that arrives after the delete-for-me naming it.
-    async fn tombstone_if_deleted_for_me(
-        &self,
-        topic: TopicId,
-        op_hash: Hash,
-    ) -> anyhow::Result<Option<SystemNotification>> {
-        let Some(reference) = self.op_reference(op_hash, HashFnId::ContentV1).await? else {
-            return Ok(None);
-        };
-        let deleted: Option<(i64,)> =
-            sqlx::query_as("SELECT 1 FROM deleted_for_me WHERE topic_id = ? AND reference = ?")
-                .bind(topic.as_bytes().to_vec())
-                .bind(reference.to_bytes())
-                .fetch_optional(&self.pool)
-                .await?;
-        if deleted.is_none() || self.is_tombstoned(topic, op_hash).await? {
-            return Ok(None);
-        }
-        self.add_tombstone(topic, op_hash, TombstoneReason::DeletedForMe)
-            .await?;
-        Ok(Some(SystemNotification::Tombstones {
-            topic,
-            hashes: BTreeSet::from([op_hash]),
-            reason: TombstoneReason::DeletedForMe,
-        }))
     }
 
     /// Idempotent, so replays are harmless.
