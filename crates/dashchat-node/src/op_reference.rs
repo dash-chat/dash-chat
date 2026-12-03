@@ -43,6 +43,24 @@ impl std::fmt::Debug for OpReference {
 }
 
 impl OpReference {
+    /// The hash function id followed by the digest. The same reference
+    /// always gives the same bytes, so stores can compare them directly.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = vec![self.hash_fn as u8];
+        bytes.extend_from_slice(&self.digest);
+        bytes
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> anyhow::Result<Self> {
+        let (hash_fn, digest) = bytes
+            .split_first()
+            .ok_or_else(|| anyhow::anyhow!("an op reference cannot be empty"))?;
+        Ok(Self {
+            hash_fn: HashFnId::try_from(*hash_fn)?,
+            digest: digest.to_vec(),
+        })
+    }
+
     /// `timestamp` is the operation's header timestamp, and `plaintext` its
     /// payload exactly as the author encoded it, before any encryption.
     pub fn content_v1(author: DeviceId, timestamp: u64, plaintext: &[u8]) -> Self {
@@ -98,6 +116,17 @@ mod tests {
         let bytes = encode_cbor(&reference).unwrap();
         let decoded: OpReference = decode_cbor(bytes.as_slice()).unwrap();
         assert_eq!(decoded, reference);
+    }
+
+    #[test]
+    fn survives_a_bytes_round_trip() {
+        let reference = OpReference::content_v1(device(1), 1000, b"hello");
+        assert_eq!(
+            OpReference::from_bytes(&reference.to_bytes()).unwrap(),
+            reference
+        );
+        assert!(OpReference::from_bytes(&[]).is_err());
+        assert!(OpReference::from_bytes(&[200, 1, 2]).is_err());
     }
 
     #[test]
