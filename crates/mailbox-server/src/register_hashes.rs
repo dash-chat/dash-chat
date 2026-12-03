@@ -148,7 +148,6 @@ pub async fn upload_blob(
 mod tests {
     use super::*;
     use std::collections::HashSet;
-    use tokio_util::sync::CancellationToken;
 
     #[tokio::test(start_paused = true)]
     async fn absent_blob_without_expected_upload_is_fetchable_at_once() {
@@ -301,7 +300,6 @@ mod tests {
             push_tasks,
             blob_sync.clone(),
             crate::ServerConfig::default(),
-            CancellationToken::new(),
         );
         let config = axum_test::TestServerConfig {
             transport: Some(axum_test::Transport::HttpRandomPort),

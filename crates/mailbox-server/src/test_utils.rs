@@ -4,7 +4,6 @@ use axum_test::{TestServer, TestServerConfig, Transport};
 use redb::Database;
 use tempfile::NamedTempFile;
 use tokio::task::JoinSet;
-use tokio_util::sync::CancellationToken;
 
 use crate::{create_app, BlobSync, ServerConfig, BLIPS_TABLE, WATERMARKS_TABLE};
 
@@ -50,7 +49,6 @@ pub async fn create_test_server() -> (TestServer, NamedTempFile) {
         push_tasks,
         blob_sync,
         ServerConfig::default(),
-        CancellationToken::new(),
     );
     let config = TestServerConfig {
         transport: Some(Transport::HttpRandomPort),
