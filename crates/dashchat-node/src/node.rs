@@ -647,7 +647,7 @@ impl Node {
     }
 
     /// Encrypt an inbox message this device publishes on `topic`, so that
-    /// only `recipient` can read it.
+    /// only we and `recipient` can read it.
     fn sealed_payload<T: Cbor>(
         &self,
         topic: Topic<kind::Inbox>,
@@ -659,18 +659,23 @@ impl Node {
             sender: self.device_id(),
             recipient,
         };
-        Ok(Sealed::seal(plaintext, &context)?)
+        Sealed::seal(plaintext, &self.node_keys.private_key, &context)
     }
 
-    /// Decrypt an inbox message that `author` published on `topic`. Fails for
-    /// every message not addressed to this device, our own included.
+    /// Decrypt an inbox message that `author` published on `topic` to this
+    /// device. Fails for every message not addressed to this device.
     pub fn open_sealed_payload<T: Cbor>(
         &self,
         topic: TopicId,
         author: DeviceId,
         payload: &Sealed<T>,
     ) -> Result<T, SealError> {
-        payload.decode(&self.node_keys.private_key, topic, author)
+        let context = SealContext {
+            topic,
+            sender: author,
+            recipient: self.device_id(),
+        };
+        payload.open(&self.node_keys.private_key, &context)
     }
 
     /// The inbox message a notification carries, when it is addressed to

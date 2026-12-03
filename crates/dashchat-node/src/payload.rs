@@ -33,9 +33,9 @@ impl Profile {
     }
 }
 
-/// What travels on an inbox topic: an [`InboxPlaintext`] only the device it
-/// is addressed to can read. Inboxes are not spaces, so nothing else
-/// encrypts them.
+/// What travels on an inbox topic: an [`InboxPlaintext`] only its sender and
+/// the device it is addressed to can read. Inboxes are not spaces, so nothing
+/// else encrypts them.
 pub type InboxPayload = Sealed<InboxPlaintext>;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
