@@ -220,7 +220,7 @@ pub async fn spawn_server(
 
     tracing::info!("Mailbox server listening on {}", addr);
 
-    serve(listener, app, signal, config.shutdown_drain_timeout).await?;
+    serve(listener, app, signal, config.shutdown_drain_timeout).await;
 
     // TODO: cleanup task needs to be cleaned up even if the server is aborted.
     //      the database stays open as long as this task holds a reference to the db arc.
@@ -254,7 +254,7 @@ async fn serve(
     app: Router,
     signal: impl Future<Output = ()>,
     shutdown_drain_timeout: Duration,
-) -> std::io::Result<()> {
+) {
     tokio::pin!(signal);
 
     let graceful = GracefulShutdown::new();
@@ -273,7 +273,15 @@ async fn serve(
                 }
             }
             accepted = listener.accept() => {
-                let (stream, _) = accepted?;
+                // Same policy as axum::serve: an accept error must not take
+                // the server down (and must not skip spawn_server's teardown).
+                let (stream, _) = match accepted {
+                    Ok(conn) => conn,
+                    Err(err) => {
+                        handle_accept_error(&err).await;
+                        continue;
+                    }
+                };
                 let io = TokioIo::new(stream);
                 let tower_service = app
                     .clone()
@@ -304,8 +312,23 @@ async fn serve(
         connections.abort_all();
         while connections.join_next().await.is_some() {}
     }
+}
 
-    Ok(())
+/// Accept errors must not take the server down: connection-level errors (a
+/// client that reset mid-handshake) are skipped silently; anything else (e.g.
+/// fd exhaustion) is logged and retried after a backoff. Same policy as
+/// axum::serve, itself inherited from hyper 0.14.
+async fn handle_accept_error(err: &std::io::Error) {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+    ) {
+        return;
+    }
+    tracing::error!("accept error: {err}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
 }
 
 async fn health_check(State(state): State<AppState>) -> Json<HealthResponse> {
@@ -415,6 +438,22 @@ mod tests {
     use redb::{ReadableDatabase, TableDefinition};
 
     use super::*;
+
+    /// Connection-level accept errors are skipped without delay; anything else
+    /// gets the 1s backoff, and neither returns early.
+    #[tokio::test(start_paused = true)]
+    async fn accept_errors_are_skipped_or_backed_off() {
+        use std::io::ErrorKind::*;
+        for kind in [ConnectionRefused, ConnectionAborted, ConnectionReset] {
+            let before = tokio::time::Instant::now();
+            handle_accept_error(&std::io::Error::new(kind, "test")).await;
+            assert_eq!(before.elapsed(), Duration::ZERO);
+        }
+
+        let before = tokio::time::Instant::now();
+        handle_accept_error(&std::io::Error::new(AddrInUse, "test")).await;
+        assert_eq!(before.elapsed(), Duration::from_secs(1));
+    }
 
     #[test]
     fn init_db_drops_legacy_tables() {
