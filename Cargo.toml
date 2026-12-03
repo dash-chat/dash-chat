@@ -78,6 +78,10 @@ p2panda-spaces = { git = "https://github.com/dash-chat/p2panda", rev = "cb24562a
 p2panda-encryption = { git = "https://github.com/dash-chat/p2panda", rev = "cb24562aa55d7e01682c8cc410cc563f8df8930d" }
 p2panda-stream = { git = "https://github.com/dash-chat/p2panda", rev = "cb24562aa55d7e01682c8cc410cc563f8df8930d" }
 
+# Dash Router LAN gossip shell. It must pin the same p2panda rev as above, so
+# there is exactly one VerifyingKey type.
+dash-router = { git = "https://github.com/dash-chat/dash-router", branch = "p2panda-orderer-per-cursor", features = ["p2panda"] }
+
 # iroh imports must match p2panda iroh dep version
 iroh = { version = "1.5.0", default-features = false, features = ["tls-ring"] }
 iroh-blobs = "0.104.0"
@@ -151,3 +155,18 @@ type_complexity = "allow"
 unnecessary_cast = "allow"
 unwrap_or_default = "allow"
 useless_conversion = "allow"
+
+# dash-router pins p2panda at 2adf7a6b; this points it at the rev above, so
+# there is exactly one VerifyingKey type.
+[patch."https://github.com/dash-chat/p2panda"]
+p2panda = { git = "https://github.com/dash-chat//p2panda", rev = "cb24562aa55d7e01682c8cc410cc563f8df8930d" }
+p2panda-auth = { git = "https://github.com/dash-chat//p2panda", rev = "cb24562aa55d7e01682c8cc410cc563f8df8930d" }
+p2panda-blobs = { git = "https://github.com/dash-chat//p2panda", rev = "cb24562aa55d7e01682c8cc410cc563f8df8930d" }
+p2panda-core = { git = "https://github.com/dash-chat//p2panda", rev = "cb24562aa55d7e01682c8cc410cc563f8df8930d" }
+p2panda-discovery = { git = "https://github.com/dash-chat//p2panda", rev = "cb24562aa55d7e01682c8cc410cc563f8df8930d" }
+p2panda-encryption = { git = "https://github.com/dash-chat//p2panda", rev = "cb24562aa55d7e01682c8cc410cc563f8df8930d" }
+p2panda-net = { git = "https://github.com/dash-chat//p2panda", rev = "cb24562aa55d7e01682c8cc410cc563f8df8930d" }
+p2panda-spaces = { git = "https://github.com/dash-chat//p2panda", rev = "cb24562aa55d7e01682c8cc410cc563f8df8930d" }
+p2panda-store = { git = "https://github.com/dash-chat//p2panda", rev = "cb24562aa55d7e01682c8cc410cc563f8df8930d" }
+p2panda-stream = { git = "https://github.com/dash-chat//p2panda", rev = "cb24562aa55d7e01682c8cc410cc563f8df8930d" }
+p2panda-sync = { git = "https://github.com/dash-chat//p2panda", rev = "cb24562aa55d7e01682c8cc410cc563f8df8930d" }

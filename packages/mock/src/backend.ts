@@ -185,6 +185,7 @@ export class MockBackend {
 		qr_color: null,
 		local_mailbox_enabled: false,
 		p2p_enabled: true,
+		lan_router_enabled: false,
 		notifications_enabled: false,
 		background_mode_enabled: false,
 		developer_mode_enabled: false,
@@ -709,6 +710,9 @@ export class MockBackend {
 				return undefined;
 			case 'set_local_mailbox_enabled':
 				this.setSettings({ local_mailbox_enabled: args.enabled as boolean });
+				return undefined;
+			case 'set_lan_router_enabled':
+				this.setSettings({ lan_router_enabled: args.enabled as boolean });
 				return undefined;
 
 			default:
