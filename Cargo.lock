@@ -2196,7 +2196,7 @@ dependencies = [
 
 [[package]]
 name = "dash-chat"
-version = "0.24.1"
+version = "0.24.2"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -6078,6 +6078,8 @@ dependencies = [
  "ed25519-dalek 2.2.0",
  "futures",
  "hex",
+ "hyper 1.11.1",
+ "hyper-util",
  "iroh",
  "iroh-blobs",
  "mailbox-server",
@@ -6094,7 +6096,6 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.20",
  "tokio",
- "tokio-util",
  "tower",
  "tower-http",
  "tracing",
