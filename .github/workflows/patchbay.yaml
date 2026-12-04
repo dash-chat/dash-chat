@@ -1,0 +1,39 @@
+name: "patchbay"
+on:
+  push:
+    branches: [ main, 'main-**', develop ]
+  pull_request:
+    branches: [ main, 'main-**', develop ]
+
+jobs:
+  patchbay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      # patchbay builds its networks in a user namespace, which Ubuntu 24.04
+      # denies to unprivileged processes by default.
+      - name: Enable unprivileged user namespaces
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
+      - uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt install build-essential libssl-dev iproute2 nftables
+
+      - name: Setup Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          rustflags: ''
+
+      - name: Cache Rust target
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Install cargo-nextest
+        uses: taiki-e/install-action@nextest
+
+      - name: Test
+        run: cargo nextest run --workspace --test patchbay --profile patchbay

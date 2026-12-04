@@ -2271,6 +2271,7 @@ dependencies = [
  "p2panda-store",
  "p2panda-stream",
  "patchbay",
+ "patchbay-utils",
  "pretty_assertions",
  "rand 0.9.5",
  "reporting",
@@ -8049,6 +8050,15 @@ dependencies = [
  "tracing",
  "tracing-core",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "patchbay-utils"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "patchbay",
+ "tokio",
 ]
 
 [[package]]
