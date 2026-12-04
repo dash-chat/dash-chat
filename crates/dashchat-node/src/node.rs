@@ -1,6 +1,7 @@
 mod app_processing;
 mod device_group;
 mod message_acks;
+mod preaccept;
 mod profile;
 pub(crate) mod publish;
 mod report;
@@ -66,6 +67,7 @@ use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
 use tracing::error;
 
 pub use app_processing::{Notification, OpNotification, SystemNotification};
+pub(crate) use preaccept::PreacceptOp;
 
 #[derive(Clone, Debug)]
 pub struct NodeConfig {
@@ -695,6 +697,20 @@ impl Node {
         payload: &Sealed<T>,
     ) -> Result<T, SealError> {
         payload.open(&self.node_keys.private_key, topic, author)
+    }
+
+    /// The other party of an inbox message `author` published on `topic`,
+    /// when we are its sender or its recipient.
+    pub(crate) fn sealed_peer<T: Cbor>(
+        &self,
+        topic: TopicId,
+        author: DeviceId,
+        payload: &Sealed<T>,
+    ) -> anyhow::Result<DeviceId> {
+        if author != self.device_id() {
+            return Ok(author);
+        }
+        Ok(payload.recipient(&self.node_keys.private_key, topic, author)?)
     }
 
     /// The inbox message a notification carries, when it is addressed to
@@ -1505,6 +1521,11 @@ impl Node {
                 messages.push(crate::chat::testing::ChatMessage::new(message, &header));
             }
         }
+        for (header, payload) in self.preaccept_chat_ops(chat_id).await? {
+            if let ChatPayload::Message(message) = payload {
+                messages.push(crate::chat::testing::ChatMessage::new(message, &header));
+            }
+        }
 
         Ok(messages)
     }
@@ -1569,7 +1590,7 @@ impl Node {
         let topic = topic.into();
 
         let header = self
-            .publish(topic, Payload::Chat(ChatPayload::Message(message)), None)
+            .publish_chat(topic, ChatPayload::Message(message))
             .await?;
 
         Ok(header)
@@ -1602,7 +1623,7 @@ impl Node {
             target: self.op_reference(target).await?,
         };
         let header = self
-            .publish(topic, Payload::Chat(ChatPayload::Reaction(reaction)), None)
+            .publish_chat(topic, ChatPayload::Reaction(reaction))
             .await?;
 
         Ok(header)
@@ -1632,13 +1653,12 @@ impl Node {
         .validate(&valid_ops)?;
 
         let header = self
-            .publish(
+            .publish_chat(
                 topic,
-                Payload::Chat(ChatPayload::EditMessage {
+                ChatPayload::EditMessage {
                     message: message.into(),
                     target: self.op_reference(edit_hash).await?,
-                }),
-                None,
+                },
             )
             .await?;
 
@@ -1685,13 +1705,12 @@ impl Node {
         message: impl Into<String>,
     ) -> anyhow::Result<Header> {
         let header = self
-            .publish(
+            .publish_chat(
                 topic.into(),
-                Payload::Chat(ChatPayload::EditMessage {
+                ChatPayload::EditMessage {
                     message: message.into(),
                     target,
-                }),
-                None,
+                },
             )
             .await?;
 
@@ -1729,11 +1748,7 @@ impl Node {
         }
 
         let header = self
-            .publish(
-                topic,
-                Payload::Chat(ChatPayload::DeleteMessage { targets }),
-                None,
-            )
+            .publish_chat(topic, ChatPayload::DeleteMessage { targets })
             .await?;
 
         Ok(header)
@@ -1797,11 +1812,7 @@ impl Node {
         targets: BTreeSet<OpReference>,
     ) -> anyhow::Result<Header> {
         let header = self
-            .publish(
-                topic.into(),
-                Payload::Chat(ChatPayload::DeleteMessage { targets }),
-                None,
-            )
+            .publish_chat(topic.into(), ChatPayload::DeleteMessage { targets })
             .await?;
 
         Ok(header)
@@ -1826,24 +1837,37 @@ impl Node {
                 let Ok(Payload::Chat(chat)) = Payload::try_from_body(body) else {
                     continue;
                 };
-                let Some(kind) = self.chat_op_kind(topic, chat).await? else {
-                    continue;
-                };
-                ops.insert(
-                    op.header.hash(),
-                    ChatOp {
-                        author: DeviceId::from(op.header.verifying_key),
-                        timestamp: op.header.extensions.timestamp().into(),
-                        seq_num: op.header.seq_num,
-                        kind,
-                    },
-                );
+                if let Some(chat_op) = self.chat_op(topic, &op.header, chat).await? {
+                    ops.insert(op.header.hash(), chat_op);
+                }
+            }
+        }
+        for (header, chat) in self.preaccept_chat_ops(topic).await? {
+            if let Some(chat_op) = self.chat_op(topic, &header, chat).await? {
+                ops.insert(header.hash(), chat_op);
             }
         }
 
         let mut ops = ValidChatOps::new(ops);
         ops.prune();
         Ok(ops)
+    }
+
+    async fn chat_op(
+        &self,
+        chat_id: ChatId,
+        header: &Header,
+        payload: ChatPayload,
+    ) -> anyhow::Result<Option<ChatOp>> {
+        Ok(self
+            .chat_op_kind(chat_id, payload)
+            .await?
+            .map(|kind| ChatOp {
+                author: DeviceId::from(header.verifying_key),
+                timestamp: header.extensions.timestamp().into(),
+                seq_num: header.seq_num,
+                kind,
+            }))
     }
 
     /// The facts validation needs about a chat payload, with the operations
