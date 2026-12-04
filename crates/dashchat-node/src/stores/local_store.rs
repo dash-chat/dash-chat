@@ -100,6 +100,10 @@ const MIGRATIONS: &[&str] = &[
         chat_id BLOB NOT NULL,
         PRIMARY KEY (inbox_topic_id, sender_device_id, chat_id)
     )",
+    "CREATE TABLE IF NOT EXISTS accepted_direct_chats (
+        peer_device_id BLOB PRIMARY KEY,
+        space_id BLOB NOT NULL
+    )",
 ];
 
 fn bytes32(bytes: Vec<u8>, column: &str) -> anyhow::Result<[u8; 32]> {
@@ -361,7 +365,39 @@ impl LocalStore {
         Ok(())
     }
 
-    /// Inbox topics this node created and advertises via its QR code.
+    /// Record the space our direct chat with `peer` settled on when the
+    /// contact request was accepted. False when it was recorded already.
+    pub async fn record_accepted_direct_chat(
+        &self,
+        peer: DeviceId,
+        space: ChatId,
+    ) -> anyhow::Result<bool> {
+        if self.accepted_direct_chat(peer).await? == Some(space) {
+            return Ok(false);
+        }
+        sqlx::query(
+            "INSERT OR REPLACE INTO accepted_direct_chats (peer_device_id, space_id) VALUES (?, ?)",
+        )
+        .bind(peer)
+        .bind(space.to_vec())
+        .execute(&self.pool)
+        .await?;
+        Ok(true)
+    }
+
+    pub async fn accepted_direct_chat(&self, peer: DeviceId) -> anyhow::Result<Option<ChatId>> {
+        let row: Option<(Vec<u8>,)> =
+            sqlx::query_as("SELECT space_id FROM accepted_direct_chats WHERE peer_device_id = ?")
+                .bind(peer)
+                .fetch_optional(&self.pool)
+                .await?;
+        let Some((bytes,)) = row else {
+            return Ok(None);
+        };
+        let arr = bytes32(bytes, "accepted_direct_chats.space_id")?;
+        Ok(Some(ChatId::from_topic_id(TopicId::from(arr))))
+    }
+
     /// Remember a preaccept log we write or read, as part of `chat_id`.
     pub async fn record_preaccept_log(
         &self,

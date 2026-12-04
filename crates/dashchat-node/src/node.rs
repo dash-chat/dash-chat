@@ -891,6 +891,15 @@ impl Node {
         }
     }
 
+    /// The space our direct chat with `peer` settled on, once the contact
+    /// request between us was accepted.
+    pub async fn accepted_direct_chat(
+        &self,
+        peer: DeviceId,
+    ) -> anyhow::Result<Option<DirectChatId>> {
+        self.local_store.accepted_direct_chat(peer).await
+    }
+
     #[cfg(feature = "testing")]
     pub async fn direct_chat_with(&self, other: &TestNode) -> DirectChatId {
         self.direct_chat_id(other.device_id())
@@ -2411,6 +2420,10 @@ impl Node {
                 "accepted contact but found no request to reply to"
             );
         }
+
+        self.on_direct_chat_accepted(device_pubkey)
+            .await
+            .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
 
         let direct_chat_topic = self
             .known_direct_chat_id(device_pubkey)
