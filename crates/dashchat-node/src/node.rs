@@ -2266,16 +2266,9 @@ impl Node {
                 },
             )
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-        self.publish(
-            inbox_topic.topic,
-            request,
-            Some(&format!(
-                "add_contact/contact_request({:?})",
-                contact.device_pubkey.aliased()
-            )),
-        )
-        .await
-        .map_err(|e| Error::AuthorOperation(e.to_string()))?;
+        self.publish_contact_exchange(inbox_topic.topic, request)
+            .await
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
 
         // Our request lives only on this (possibly shared) inbox, so we keep
         // serving it across restarts — but only until the owner accepts or the
@@ -2447,7 +2440,7 @@ impl Node {
         // have would take it over: such a request is not answered.
         let mut latest = None;
         for inbox in self.local_store.get_advertised_inbox_topics().await? {
-            let log_id = LogId::from_topic(*inbox.topic);
+            let log_id = crate::topic::contact_requests_log_id(*inbox.topic);
             for op in self.op_store.get_log(&device_id, &log_id, None).await? {
                 let Ok(Some(body)) = op.body else { continue };
                 let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(&body) else {
@@ -2509,7 +2502,7 @@ impl Node {
                 },
             )
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-        self.publish(reply_topic, accept, Some("reply_to_contact_request"))
+        self.publish_contact_exchange(reply_topic, accept)
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
         // Only once published: a saved reply topic is no longer answered, so
@@ -3384,7 +3377,7 @@ mod forged_contact_request_tests {
         let alice_inbox =
             InboxTopic::from_nonce(&qr.device_pubkey, &qr.inbox_nonce, chrono::Utc::now());
         mallory
-            .publish(
+            .publish_contact_exchange(
                 alice_inbox.topic,
                 mallory
                     .sealed_payload(
@@ -3399,7 +3392,6 @@ mod forged_contact_request_tests {
                         },
                     )
                     .unwrap(),
-                None,
             )
             .await
             .unwrap();
@@ -3446,7 +3438,7 @@ mod forged_contact_request_tests {
             InboxTopic::from_nonce(&qr.device_pubkey, &qr.inbox_nonce, chrono::Utc::now());
         mallory.initialize_stream(*alice_inbox.topic).await.unwrap();
         mallory
-            .publish(
+            .publish_contact_exchange(
                 alice_inbox.topic,
                 mallory
                     .sealed_payload(
@@ -3461,7 +3453,6 @@ mod forged_contact_request_tests {
                         },
                     )
                     .unwrap(),
-                None,
             )
             .await
             .unwrap();
@@ -3528,7 +3519,7 @@ mod own_sealed_payload_tests {
         node: &TestNode,
         topic: Topic<topic::kind::Inbox>,
     ) -> Vec<InboxPlaintext> {
-        let log_id = p2panda::operation::LogId::from_topic(*topic);
+        let log_id = crate::topic::contact_requests_log_id(*topic);
         let ops = node
             .op_store
             .get_log(&node.device_id(), &log_id, None)

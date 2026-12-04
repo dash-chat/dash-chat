@@ -166,6 +166,15 @@ pub fn application_log_id(topic: TopicId) -> LogId {
     p2panda::spaces::application_log_id(topic.into())
 }
 
+/// The path, within an inbox topic, of the sub-log each device writes its
+/// contact requests and acceptances to.
+pub const CONTACT_REQUESTS_LOG_PATH: &str = "/contact_requests/v1";
+
+/// The log [`CONTACT_REQUESTS_LOG_PATH`] names in the inbox `topic`.
+pub fn contact_requests_log_id(topic: TopicId) -> LogId {
+    LogId::from_topic_and_path(topic, CONTACT_REQUESTS_LOG_PATH)
+}
+
 /// The path, within an inbox topic, of the sub-log that holds what `sender`
 /// writes to the inbox's owner before the two are contacts.
 pub fn preaccept_log_path(sender: crate::DeviceId) -> String {
@@ -191,7 +200,7 @@ impl From<Topic<kind::DeviceGroup>> for LogId {
 
 impl From<Topic<kind::Inbox>> for LogId {
     fn from(value: Topic<kind::Inbox>) -> Self {
-        LogId::from_topic(value.into())
+        contact_requests_log_id(value.into())
     }
 }
 
@@ -234,7 +243,7 @@ impl<K: TopicKind> Topic<K> {
 
     pub fn alias_named(self, name: &str) -> Self {
         self.id.alias_named(name);
-        LogId::from_topic(self.id).alias_named(name);
+        contact_requests_log_id(self.id).alias_named(name);
         application_log_id(self.id).alias_named(name);
         self
     }
