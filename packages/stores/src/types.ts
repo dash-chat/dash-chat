@@ -1,5 +1,6 @@
 import { Bodyless, Message } from './chats/messages-store';
 import { Profile } from './contacts/contacts-client';
+import { OpReference } from './p2panda/simplified-types';
 import {
 	AgentId,
 	DeviceId,
@@ -21,8 +22,8 @@ export interface ChatReaction {
 	/// The emoji to react with.
 	/// Use None to "remove" the prior reaction.
 	emoji: string | null;
-	/// The hash of the header of the message being reacted to.
-	target: Hash;
+	/// The message being reacted to.
+	target: OpReference;
 }
 
 /**
@@ -199,10 +200,10 @@ export type MessageContentV1 = {
 	 * fetched lazily via `irohblob://`). Consumers derive the photos/file/voice
 	 * grouping from this list at render time. */
 	media: MediaBundle | null;
-	/** Hash of the operation this message replies to (a `Message` or
+	/** The operation this message replies to (a `Message` or
 	 * `EditMessage` in the same chat, any author's log). Absent on the wire
 	 * for non-replies. */
-	reply?: Hash;
+	reply?: OpReference;
 	/** Lamport counter assigned by the sender's node; the primary display
 	 * ordering criterion (timestamp and author tie-break). Absent on messages
 	 * from clients that predate the field. */
@@ -219,14 +220,14 @@ export interface GroupInfo {
 export interface EditMessagePayload {
 	/** The corrected text. Media cannot be edited. */
 	message: string;
-	/** Hash of the message (or prior edit) being edited; edits chain linearly. */
-	edit_hash: Hash;
+	/** The message (or prior edit) being edited; edits chain linearly. */
+	target: OpReference;
 }
 
 export interface DeleteMessagePayload {
 	/** The complete edit chain being deleted: the original message plus every
-	 * edit (a single hash when the message was never edited). */
-	hashes: Hash[];
+	 * edit (a single reference when the message was never edited). */
+	targets: OpReference[];
 }
 
 export type ChatPayload =

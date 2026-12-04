@@ -1,5 +1,5 @@
 import { Hash } from '../p2panda/types';
-import { ChatId, ChatReaction, OutgoingMedia } from '../types';
+import { ChatId, OutgoingMedia } from '../types';
 import { invokeAfterSetup } from '../utils/invoke-after-setup';
 
 export interface IMessagesClient {
@@ -10,7 +10,11 @@ export interface IMessagesClient {
 		reply: Hash | null,
 	): Promise<Hash>;
 	markMessagesRead(chatId: ChatId, messageHashes: Hash[]): Promise<void>;
-	sendReaction(chatId: ChatId, content: ChatReaction): Promise<void>;
+	sendReaction(
+		chatId: ChatId,
+		target: Hash,
+		emoji: string | null,
+	): Promise<void>;
 	editMessage(chatId: ChatId, editHash: Hash, message: string): Promise<Hash>;
 	deleteMessageForEveryone(chatId: ChatId, targetHash: Hash): Promise<Hash>;
 	deleteMessageForMe(chatId: ChatId, targetHash: Hash): Promise<Hash>;
@@ -38,10 +42,15 @@ export class MessagesClient implements IMessagesClient {
 		});
 	}
 
-	async sendReaction(chatId: ChatId, content: ChatReaction): Promise<void> {
+	async sendReaction(
+		chatId: ChatId,
+		target: Hash,
+		emoji: string | null,
+	): Promise<void> {
 		return invokeAfterSetup('send_reaction', {
 			chatId,
-			content,
+			target,
+			emoji,
 		});
 	}
 

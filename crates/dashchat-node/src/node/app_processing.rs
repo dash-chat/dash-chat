@@ -11,6 +11,7 @@ use tracing::{debug, error, warn};
 
 use crate::AckedOp;
 use crate::Log;
+use crate::OpReference;
 use crate::forward_edit_closure;
 use crate::node::publish::warn_if_slow;
 use crate::node::streams::{ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain};
@@ -49,6 +50,9 @@ pub struct OpNotification {
     #[serde(with = "crate::header_serde")]
     pub header: Header,
     pub payload: Option<Payload>,
+    /// What payloads name this operation by. It outlives the payload: a
+    /// tombstoned operation still has to be found by those naming it.
+    pub reference: Option<OpReference>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -392,6 +396,43 @@ impl Node {
         Ok(true)
     }
 
+    /// Enforce the tombstone of every operation `reference` names in `topic`.
+    async fn enforce_tombstones(
+        &self,
+        topic: TopicId,
+        reference: &OpReference,
+    ) -> anyhow::Result<()> {
+        let hashes = self
+            .projection
+            .resolve_op_reference(topic, reference)
+            .await?;
+        for hash in hashes {
+            self.enforce_tombstone(topic, hash).await?;
+        }
+        Ok(())
+    }
+
+    async fn warn_if_reply_invalid(
+        &self,
+        chat_id: ChatId,
+        hash: Hash,
+        reply: &OpReference,
+    ) -> anyhow::Result<()> {
+        let Some(target) = self.resolve_op_reference(chat_id, reply).await? else {
+            warn!(op = ?hash.aliased(), "message replies to an unknown message");
+            return Ok(());
+        };
+        let valid_ops = self.valid_chat_ops(chat_id).await?;
+        let candidate = crate::chat::ReplyCandidate {
+            target,
+            self_hash: Some(hash),
+        };
+        if let Err(err) = candidate.validate(&valid_ops) {
+            warn!(?err, op = ?hash.aliased(), "message carries an invalid reply annotation");
+        }
+        Ok(())
+    }
+
     /// Filter out operations whose payloads are not able to be deleted.
     pub(crate) fn is_tombstoneable(payload: &Payload) -> bool {
         matches!(
@@ -673,16 +714,9 @@ impl Node {
                 // observability: an invalid reply annotation is ignored at
                 // render time (the frontend applies the same rules), while the
                 // message carrying it is still processed and shown.
-                if let Some(target) = m.reply() {
+                if let Some(reply) = m.reply() {
                     let chat_id = ChatId::from_topic_id(topic)?;
-                    let valid_ops = self.valid_chat_ops(chat_id).await?;
-                    let candidate = crate::chat::ReplyCandidate {
-                        target,
-                        self_hash: Some(hash),
-                    };
-                    if let Err(err) = candidate.validate(&valid_ops) {
-                        warn!(?err, op = ?hash.aliased(), "message carries an invalid reply annotation");
-                    }
+                    self.warn_if_reply_invalid(chat_id, hash, reply).await?;
                 }
 
                 if let (Some(media), Some(blob_sync)) = (m.media(), &self.blob_sync) {
@@ -695,15 +729,19 @@ impl Node {
                 }
             }
 
-            Payload::Chat(ChatPayload::EditMessage { edit_hash, .. }) => {
+            Payload::Chat(ChatPayload::EditMessage { target, .. }) => {
                 // Mirror the author-side validation: an edit that breaks the
                 // linear-chain / authorship / window rules is ignored (not
                 // forwarded to the frontend) with a warning.
                 let chat_id = ChatId::from_topic_id(topic)?;
+                let Some(target) = self.resolve_op_reference(chat_id, target).await? else {
+                    warn!(op = ?hash.aliased(), "ignoring edit of an unknown message");
+                    return Ok(());
+                };
                 let valid_ops = self.valid_chat_ops(chat_id).await?;
                 let edit_ts: u64 = operation.processed().header().extensions.timestamp().into();
                 let candidate = EditCandidate {
-                    target: *edit_hash,
+                    target,
                     editor: author,
                     timestamp: edit_ts,
                     self_hash: Some(hash),
@@ -714,14 +752,14 @@ impl Node {
                 }
             }
 
-            Payload::Chat(ChatPayload::DeleteMessage { hashes }) => {
+            Payload::Chat(ChatPayload::DeleteMessage { targets }) => {
                 // Enforce the tombstones the projection just recorded, dropping
                 // the targets' payloads. The delete op's *own* payload is only a
-                // list of hashes (nothing sensitive), so we fall through to
+                // list of references (nothing sensitive), so we fall through to
                 // `notify_payload` below: the frontend needs it to learn which
                 // messages were deleted and render their placeholders.
-                for hash in hashes {
-                    self.enforce_tombstone(topic, *hash).await?;
+                for target in targets {
+                    self.enforce_tombstones(topic, target).await?;
                 }
             }
 
@@ -840,6 +878,7 @@ impl Node {
                 topic,
                 header: header.clone(),
                 payload: None,
+                reference: self.recorded_op_reference(topic, header.hash()).await?,
             }
             .into(),
         );
@@ -857,6 +896,7 @@ impl Node {
                 topic,
                 header: header.clone(),
                 payload: Some(payload.clone()),
+                reference: self.recorded_op_reference(topic, header.hash()).await?,
             }
             .into(),
         );
