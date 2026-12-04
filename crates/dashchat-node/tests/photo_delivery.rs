@@ -235,7 +235,7 @@ async fn media_of(node: &TestNode, chat: ChatId, text: &str) -> Vec<MediaMetadat
 /// missing hash from a throwaway peer nothing can dial, so it never lands.
 async fn mailbox_holds_blob(mailbox: &common::StandaloneMailbox, hash: iroh_blobs::Hash) -> bool {
     common::inspection_client(&mailbox.id, &mailbox.url)
-        .announce_blob_hashes(vec![hash], false)
+        .stored_blobs(vec![hash])
         .await
         .unwrap()
         .contains(&hash)

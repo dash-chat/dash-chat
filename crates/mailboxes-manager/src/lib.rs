@@ -14,7 +14,6 @@ mod polling;
 
 mod tracked_mailbox;
 
-pub use blobs::sync::BlobSource;
 pub use manager::Mailboxes;
 pub use operations::operation_sync_tracker::{OperationSyncState, OperationSyncTracker};
 pub use tracked_mailbox::TrackedMailbox;

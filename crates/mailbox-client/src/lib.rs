@@ -10,7 +10,6 @@ pub use health::{LastError, MailboxConnectionHealth, MailboxesConfig, SyncStatus
 
 pub use blobs::iroh_push::IrohPusher;
 pub use blobs::upload_lifecycle::BlobUploadLifecycle;
-pub use mailbox_server::RegisterPeerRequest;
 
 /// Test helpers and fixtures. Available outside `#[cfg(test)]` so dependent
 /// crates' tests can reuse utilities like `noop_upload_lifecycle`.
@@ -92,25 +91,23 @@ pub trait MailboxClient<Item: MailboxItem>: Send + Sync + 'static {
         Ok(())
     }
 
-    /// Announce blob hashes to the mailbox, returning the subset it reports
-    /// already stored. `expect_upload` tells the mailbox to defer its fetch
-    /// backstop because the bytes are about to be pushed; pass `false` when
-    /// no upload is coming so the mailbox fetches immediately.
-    ///
-    /// The default covers in-memory/test mailboxes that do not store blobs:
-    /// nothing is ever reported stored.
-    async fn announce_blob_hashes(
+    /// The subset of `hashes` this mailbox already holds.
+    async fn stored_blobs(
         &self,
-        _hashes: Vec<iroh_blobs::Hash>,
-        _expect_upload: bool,
+        hashes: Vec<iroh_blobs::Hash>,
     ) -> Result<Vec<iroh_blobs::Hash>, anyhow::Error> {
-        Ok(Vec::new())
+        let mut stored = Vec::new();
+        for hash in hashes {
+            if self.has_blob(hash).await? {
+                stored.push(hash);
+            }
+        }
+        Ok(stored)
     }
 
     /// Probe whether this mailbox already holds a single blob.
     /// The default returns `false`; HTTP-backed clients override it with a
-    /// dedicated query endpoint so this does not accidentally register the
-    /// caller as a source.
+    /// dedicated query endpoint.
     async fn has_blob(&self, _hash: iroh_blobs::Hash) -> Result<bool, anyhow::Error> {
         Ok(false)
     }
@@ -140,8 +137,7 @@ pub trait MailboxClient<Item: MailboxItem>: Send + Sync + 'static {
 #[derive(Debug, thiserror::Error)]
 pub enum BlobUploadError {
     /// The mailbox itself couldn't be reached. Every other upload in the
-    /// batch will hit the same wall; the caller should stop and let the
-    /// announce/fetch backstop take over.
+    /// batch will hit the same wall; the caller should stop.
     #[error("mailbox unreachable: {0}")]
     MailboxUnavailable(anyhow::Error),
     /// The mailbox is reachable but this blob didn't store (rejection, or a

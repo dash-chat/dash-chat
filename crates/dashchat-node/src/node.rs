@@ -38,7 +38,6 @@ use mailbox_client::MailboxesConfig;
 use mailboxes_manager::Mailboxes;
 use tokio::task::JoinHandle;
 
-use crate::NodeBlobSource;
 use crate::OnlinePeers;
 use crate::chat::{
     ChatMessageContent, ChatOp, ChatOpKind, EditCandidate, ReplyCandidate, ValidChatOps,
@@ -547,11 +546,8 @@ impl Node {
         // same filesystem path — by advancing every log's blob height past
         // its op watermark without ever announcing a blob.
         if node.blob_sync.is_some() {
-            node.mailboxes.start_blob_sync(
-                NodeBlobSource::new(node.clone()),
-                node.blob_reader(),
-                node.config.blob_sync_interval,
-            );
+            node.mailboxes
+                .start_blob_sync(node.blob_reader(), node.config.blob_sync_interval);
         }
 
         // === message ack writer === //
