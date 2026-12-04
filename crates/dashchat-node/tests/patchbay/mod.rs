@@ -144,11 +144,12 @@ impl Network {
                 let link = common::MailboxLink::spawn(&url).await;
                 node.insert_peer_addr(addr).await.unwrap();
                 let client = ToyMailboxClient::<MailboxOperation>::new(
-                    id,
+                    mailbox_client::addr_from_id(&id).unwrap(),
                     &link.url,
                     node.endpoint_id(),
                     node.unfetched_blob_tracker(),
                     node.mailboxes.upload_tracker(),
+                    node.http_client(),
                 )
                 .with_blob_reader(node.blob_reader())
                 .with_blob_pusher(node.blob_pusher().await);
