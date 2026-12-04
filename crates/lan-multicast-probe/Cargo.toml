@@ -7,6 +7,10 @@ edition = "2021"
 if-addrs = "0.15"
 local-hub-discovery = { workspace = true }
 log = "0.4"
+serde = { workspace = true }
 socket2 = "0.6"
 tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
