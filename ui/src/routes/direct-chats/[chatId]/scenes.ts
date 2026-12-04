@@ -16,6 +16,7 @@ import {
 	type MockBackend,
 	file,
 	minutesAgo,
+	mockOpReference,
 	photo,
 	voiceNote,
 } from 'dash-chat-mock';
@@ -590,7 +591,10 @@ scene('message-delivered', {
 		const backend = demoBackend();
 		backend.setWorld({
 			messageAcks: {
-				[ME.deviceId]: { hash: '', seq: Number.MAX_SAFE_INTEGER },
+				[ME.deviceId]: {
+					reference: mockOpReference(''),
+					seq: Number.MAX_SAFE_INTEGER,
+				},
 			},
 		});
 		return backend;
