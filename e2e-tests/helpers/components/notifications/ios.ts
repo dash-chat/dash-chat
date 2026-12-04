@@ -75,6 +75,7 @@ const FOREGROUND = 4;
  * tap on a notification only nudges it aside, where a swipe to the right opens
  * it. */
 export class IosNotifications extends AppiumNotificationHelper {
+	protected readonly platform = 'ios';
 	readonly readingResumesApp = true;
 
 	protected async switchToNative(): Promise<void> {

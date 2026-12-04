@@ -7,7 +7,7 @@ describe('QR scanner camera permission', () => {
 	before(async function () {
 		[agent] = await setupAgents(this, [{ platform: 'android' }]);
 		await agent.stopApp();
-		agent.denyCameraPermission();
+		agent.revokeCameraPermission();
 		await agent.startApp();
 	});
 
@@ -16,7 +16,7 @@ describe('QR scanner camera permission', () => {
 		agent.grantCameraPermission();
 	});
 
-	it('asks for camera access in place of the scanner when it is denied', async () => {
+	it('asks for camera access in place of the scanner when it has none', async () => {
 		await agent.createProfilePage.createProfile('Nora');
 		await navigateToAddContact(agent);
 		await agent.addContactPage.scanTab.click();
