@@ -679,26 +679,15 @@ export async function denyAndroidNotificationPermission(
 	);
 }
 
-/** Deny the camera for good, as two refusals in the system dialog do: the
- *  app's next request is refused without showing a dialog. Android kills the
- *  app when it loses a permission. */
-export function denyAndroidCameraPermission(udid: string): void {
-	const permission = 'android.permission.CAMERA';
-	adbShell(udid, `pm revoke ${APP_PACKAGE} ${permission}`);
-	adbShell(
-		udid,
-		`pm set-permission-flags ${APP_PACKAGE} ${permission} user-set user-fixed`,
-	);
+/** Take the camera away, as turning it off in the app's system settings
+ *  does. Android kills the app when it loses a permission. */
+export function revokeAndroidCameraPermission(udid: string): void {
+	adbShell(udid, `pm revoke ${APP_PACKAGE} android.permission.CAMERA`);
 }
 
 /** Grant the camera, as turning it on in the app's system settings does. */
 export function grantAndroidCameraPermission(udid: string): void {
-	const permission = 'android.permission.CAMERA';
-	adbShell(
-		udid,
-		`pm clear-permission-flags ${APP_PACKAGE} ${permission} user-set user-fixed`,
-	);
-	adbShell(udid, `pm grant ${APP_PACKAGE} ${permission}`);
+	adbShell(udid, `pm grant ${APP_PACKAGE} android.permission.CAMERA`);
 }
 
 /** Whether the app's main process is running. Appium's queryAppState

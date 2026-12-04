@@ -19,9 +19,10 @@ tokio = { version = "1", features = ["full"] }
 p2panda-net = { workspace = true }
 redb = "3.1"
 thiserror = { workspace = true }
-tower = "0.5"
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["trace", "cors", "timeout"] }
-tokio-util = { version = "0.7", features = ["rt"] }
+hyper = { version = "1", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio", "service", "server-graceful"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 serde = { version = "1.0", features = ["derive"] }
@@ -54,10 +55,15 @@ mailbox-server = { path = ".", features = ["test_utils"] }
 iroh = { workspace = true }
 tempfile = "3.14"
 push-notifications-client = { path = "../push-notifications-client" }
-push-notifications-server = { path = "../push-notifications-server", features = ["test-utils"] }
+push-notifications-server = { path = "../push-notifications-server", features = [
+  "test-utils",
+] }
 futures = "0.3"
 serial_test = "3"
 base64 = "0.22"
 ed25519-dalek = { workspace = true }
 reporting = { workspace = true }
 reqwest = { version = "0.12", features = ["json"] }
+
+[lints]
+workspace = true
