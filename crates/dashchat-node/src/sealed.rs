@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::{Cbor, DeviceId, TopicId};
 
 const SEAL_DOMAIN: &[u8] = b"dashchat/sealed/v1";
+const RECIPIENT_NOTE_DOMAIN: &[u8] = b"dashchat/sealed/v1/recipient-note";
 
 #[derive(Debug, thiserror::Error)]
 pub enum SealError {
@@ -79,6 +80,21 @@ impl SealContext {
     }
 }
 
+/// What the sender's note of the recipient is encrypted under and bound to:
+/// only the sender can derive the key, and only for the topic it sealed on.
+struct RecipientNote {
+    key: XAeadKey,
+    info: Vec<u8>,
+}
+
+impl RecipientNote {
+    fn new(sender_key: &SigningKey, topic: TopicId) -> Result<Self, SealError> {
+        let info = [RECIPIENT_NOTE_DOMAIN, topic.as_bytes()].concat();
+        let key = hkdf(&[], sender_key.as_bytes(), Some(&info))?;
+        Ok(Self { key, info })
+    }
+}
+
 /// A `T` encrypted between two devices. Its sender and its recipient can
 /// both open it; anyone else sees only the ciphertext.
 #[derive(Serialize, Deserialize)]
@@ -88,6 +104,10 @@ pub struct Sealed<T> {
     nonce: XAeadNonce,
     #[serde(with = "serde_bytes")]
     ciphertext: Vec<u8>,
+    /// The recipient's device id, encrypted to the sender alone. The sender
+    /// can't derive the key to `ciphertext` without knowing who it sealed to.
+    #[serde(with = "serde_bytes")]
+    recipient_note: Vec<u8>,
     #[serde(skip)]
     plaintext: PhantomData<fn() -> T>,
 }
@@ -106,16 +126,40 @@ impl<T: Cbor> Sealed<T> {
             nonce,
             Some(&context.info()),
         )?;
+        let note = RecipientNote::new(sender_key, context.topic)?;
+        let recipient_note = x_aead_encrypt(
+            &note.key,
+            context.recipient.as_bytes(),
+            nonce,
+            Some(&note.info),
+        )?;
         Ok(Self {
             nonce,
             ciphertext,
+            recipient_note,
             plaintext: PhantomData,
         })
     }
 
-    /// Decrypt with the device key of either party named in `context`, which
-    /// describes the operation that carried this value.
-    pub fn open(&self, device_key: &SigningKey, context: &SealContext) -> Result<T, SealError> {
+    /// Decrypt with the device key of the sender or the recipient. `topic`
+    /// and `sender` describe the operation that carried this value.
+    pub fn open(
+        &self,
+        device_key: &SigningKey,
+        topic: TopicId,
+        sender: DeviceId,
+    ) -> Result<T, SealError> {
+        let device = DeviceId::from(device_key.verifying_key());
+        let recipient = if device == sender {
+            self.noted_recipient(device_key, topic)?
+        } else {
+            device
+        };
+        let context = SealContext {
+            topic,
+            sender,
+            recipient,
+        };
         let plaintext = x_aead_decrypt(
             &context.key(device_key)?,
             &self.ciphertext,
@@ -123,6 +167,24 @@ impl<T: Cbor> Sealed<T> {
             Some(&context.info()),
         )?;
         Ok(T::from_bytes(&plaintext)?)
+    }
+
+    fn noted_recipient(
+        &self,
+        sender_key: &SigningKey,
+        topic: TopicId,
+    ) -> Result<DeviceId, SealError> {
+        let note = RecipientNote::new(sender_key, topic)?;
+        let recipient = x_aead_decrypt(
+            &note.key,
+            &self.recipient_note,
+            self.nonce,
+            Some(&note.info),
+        )?;
+        let recipient: [u8; 32] = recipient.try_into().map_err(|_| SealError::InvalidDevice)?;
+        let key =
+            p2panda::VerifyingKey::from_bytes(&recipient).map_err(|_| SealError::InvalidDevice)?;
+        Ok(DeviceId::from(key))
     }
 }
 
@@ -144,6 +206,7 @@ impl<T> Clone for Sealed<T> {
         Self {
             nonce: self.nonce,
             ciphertext: self.ciphertext.clone(),
+            recipient_note: self.recipient_note.clone(),
             plaintext: PhantomData,
         }
     }
@@ -151,7 +214,9 @@ impl<T> Clone for Sealed<T> {
 
 impl<T> PartialEq for Sealed<T> {
     fn eq(&self, other: &Self) -> bool {
-        self.nonce == other.nonce && self.ciphertext == other.ciphertext
+        self.nonce == other.nonce
+            && self.ciphertext == other.ciphertext
+            && self.recipient_note == other.recipient_note
     }
 }
 
@@ -205,12 +270,15 @@ mod tests {
         let note = Note("hello".into());
         let sealed = Sealed::seal(&note, &alice, &context).unwrap();
 
-        assert_eq!(sealed.open(&bobbi, &context).unwrap(), note);
-        assert_eq!(sealed.open(&alice, &context).unwrap(), note);
-        assert!(matches!(
-            sealed.open(&carol, &context),
-            Err(SealError::NotAParty)
-        ));
+        assert_eq!(
+            sealed.open(&bobbi, context.topic, context.sender).unwrap(),
+            note
+        );
+        assert_eq!(
+            sealed.open(&alice, context.topic, context.sender).unwrap(),
+            note
+        );
+        assert!(sealed.open(&carol, context.topic, context.sender).is_err());
     }
 
     #[test]
@@ -229,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn does_not_open_under_another_topic_sender_or_recipient() {
+    fn does_not_open_under_another_topic_or_sender() {
         let (alice, bobbi, mallory) = (
             SigningKey::generate(),
             SigningKey::generate(),
@@ -238,27 +306,18 @@ mod tests {
         let context = context(&alice, &bobbi);
         let sealed = Sealed::seal(&Note("hello".into()), &alice, &context).unwrap();
 
-        let other_topic = SealContext {
-            topic: topic(),
-            ..context
-        };
-        let other_sender = SealContext {
-            sender: device(&mallory),
-            ..context
-        };
-        let other_recipient = SealContext {
-            recipient: device(&mallory),
-            ..context
-        };
-        let reversed = SealContext {
-            sender: context.recipient,
-            recipient: context.sender,
-            ..context
-        };
-        assert!(sealed.open(&bobbi, &other_topic).is_err());
-        assert!(sealed.open(&bobbi, &other_sender).is_err());
-        assert!(sealed.open(&alice, &other_recipient).is_err());
-        assert!(sealed.open(&bobbi, &reversed).is_err());
+        assert!(sealed.open(&bobbi, topic(), context.sender).is_err());
+        assert!(sealed.open(&alice, topic(), context.sender).is_err());
+        assert!(
+            sealed
+                .open(&bobbi, context.topic, device(&mallory))
+                .is_err()
+        );
+        assert!(
+            sealed
+                .open(&alice, context.topic, context.recipient)
+                .is_err()
+        );
     }
 
     #[test]
@@ -284,6 +343,17 @@ mod tests {
         let received: Sealed<Note> = p2panda_core::cbor::decode_cbor(bytes.as_slice()).unwrap();
 
         assert_eq!(received, sealed);
-        assert_eq!(received.open(&bobbi, &context).unwrap(), note);
+        assert_eq!(
+            received
+                .open(&bobbi, context.topic, context.sender)
+                .unwrap(),
+            note
+        );
+        assert_eq!(
+            received
+                .open(&alice, context.topic, context.sender)
+                .unwrap(),
+            note
+        );
     }
 }

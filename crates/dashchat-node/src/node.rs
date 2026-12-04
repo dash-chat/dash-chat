@@ -25,6 +25,8 @@ use crate::{HashFnId, OpReference};
 use aliased::Aliasing;
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
+#[cfg(feature = "testing")]
+use dashchat_utils::blob_sync::BlobDownloader;
 use dashchat_utils::blob_sync::{BLOB_ENCRYPTION_OVERHEAD, MAX_BLOB_BYTES};
 use p2panda::network::MdnsDiscoveryMode;
 use p2panda::operation::{Header, LogId, Operation};
@@ -663,20 +665,16 @@ impl Node {
         Sealed::seal(plaintext, &self.node_keys.private_key, &context)
     }
 
-    /// Decrypt an inbox message that `author` published on `topic` to this
-    /// device. Fails for every message not addressed to this device.
+    /// Decrypt an inbox message that `author` published on `topic`: one
+    /// addressed to this device, or one of our own. Fails for every other
+    /// message.
     pub fn open_sealed_payload<T: Cbor>(
         &self,
         topic: TopicId,
         author: DeviceId,
         payload: &Sealed<T>,
     ) -> Result<T, SealError> {
-        let context = SealContext {
-            topic,
-            sender: author,
-            recipient: self.device_id(),
-        };
-        payload.open(&self.node_keys.private_key, &context)
+        payload.open(&self.node_keys.private_key, topic, author)
     }
 
     /// The inbox message a notification carries, when it is addressed to
@@ -834,8 +832,8 @@ impl Node {
 
     #[cfg(feature = "testing")]
     /// The node's blob downloader, for an in-process mailbox to fetch blobs
-    /// into the shared store over the node's endpoint.
-    pub fn blob_downloader(&self) -> iroh_blobs::api::downloader::Downloader {
+    /// into the shared blob store over the node's endpoint.
+    pub fn blob_downloader(&self) -> Arc<dyn BlobDownloader> {
         self.blob_sync
             .as_ref()
             .expect("blob sync is enabled for p2p (testing) nodes")
@@ -3328,4 +3326,80 @@ mod forged_contact_request_tests {
 
 fn space_group_id(topic: TopicId) -> p2panda::spaces::GroupId {
     p2panda::spaces::space_group_id(p2panda::spaces::SpaceId::from(*topic.as_bytes()))
+}
+
+#[cfg(test)]
+mod own_sealed_payload_tests {
+    use crate::contact::InboxTopic;
+    use crate::mailbox::MailboxOperation;
+    use crate::testing::*;
+    use crate::*;
+    use mailbox_client::backends::mem::MemMailbox;
+
+    async fn own_inbox_messages(
+        node: &TestNode,
+        topic: Topic<topic::kind::Inbox>,
+    ) -> Vec<InboxPlaintext> {
+        let log_id = p2panda::operation::LogId::from_topic(*topic);
+        let ops = node
+            .op_store
+            .get_log(&node.device_id(), &log_id, None)
+            .await
+            .unwrap();
+        let mut messages = vec![];
+        for op in ops {
+            let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(&op.body.unwrap().unwrap())
+            else {
+                panic!("not an inbox message");
+            };
+            messages.push(
+                node.open_sealed_payload(*topic, node.device_id(), &sealed)
+                    .unwrap(),
+            );
+        }
+        messages
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn both_sides_open_the_inbox_messages_they_sent() {
+        let mailbox = MemMailbox::<MailboxOperation>::new();
+        let config = NodeConfig::testing().no_p2p().no_blob_sync();
+        let alice = TestNode::new(config.clone(), "alice")
+            .await
+            .add_mailbox_client(mailbox.client())
+            .await;
+        let bobbi = TestNode::new(config, "bobbi")
+            .await
+            .add_mailbox_client(mailbox.client())
+            .await;
+        let bobbi_device_id = bobbi.device_id();
+
+        let qr = alice.create_add_contact_qr_code().await.unwrap();
+        bobbi.add_contact(qr.clone()).await.unwrap();
+        let alice_inbox =
+            InboxTopic::from_nonce(&qr.device_pubkey, &qr.inbox_nonce, chrono::Utc::now());
+        let requests = own_inbox_messages(&bobbi, alice_inbox.topic).await;
+        let [InboxPlaintext::ContactRequest { reply_topic, .. }] = requests.as_slice() else {
+            panic!("bobbi should open exactly its own request, got {requests:?}");
+        };
+
+        PollConfig::default()
+            .wait_for(|| async {
+                match alice.lookup_contact(bobbi_device_id).await.unwrap() {
+                    Some(_) => Ok(()),
+                    None => Err("alice hasn't received bobbi's request yet"),
+                }
+            })
+            .await
+            .unwrap();
+        alice.accept_contact(bobbi.agent_id()).await.unwrap();
+        let accepts = own_inbox_messages(&alice, *reply_topic).await;
+        assert!(
+            matches!(
+                accepts.as_slice(),
+                [InboxPlaintext::ContactRequestAccept { .. }]
+            ),
+            "alice should open exactly its own accept, got {accepts:?}"
+        );
+    }
 }

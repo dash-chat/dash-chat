@@ -7,6 +7,13 @@ import { isAppShuttingDown } from './shutdown';
 
 let installed = false;
 
+// JavaScriptCore's `stack` holds only the frames, while V8's starts with the header.
+const describeError = (err: Error): string => {
+	const header = `${err.name}: ${err.message}`;
+	if (err.stack === undefined) return header;
+	return err.stack.startsWith(header) ? err.stack : `${header}\n${err.stack}`;
+};
+
 /**
  * Forward `console.*` from the WebView through `@tauri-apps/plugin-log`
  * so JS logs land in the same stream as Rust logs.
@@ -28,7 +35,7 @@ export function forwardConsoleToTauriLog(): void {
 
 	const fmtOne = (a: unknown): string => {
 		if (typeof a === 'string') return a;
-		if (a instanceof Error) return a.stack ?? `${a.name}: ${a.message}`;
+		if (a instanceof Error) return describeError(a);
 		try {
 			return JSON.stringify(a);
 		} catch {
@@ -78,9 +85,7 @@ export function forwardConsoleToTauriLog(): void {
 let errorHandlersInstalled = false;
 
 const describe = (value: unknown): string =>
-	value instanceof Error
-		? (value.stack ?? `${value.name}: ${value.message}`)
-		: String(value);
+	value instanceof Error ? describeError(value) : String(value);
 
 // Browsers surface a ResizeObserver delivery loop as an uncaught error. It is a
 // benign scheduling notice the spec requires, not an app failure, and every
