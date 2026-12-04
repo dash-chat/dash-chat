@@ -31,8 +31,8 @@ use p2panda::network::MdnsDiscoveryMode;
 use p2panda::operation::{Header, LogId, Operation};
 use p2panda::{AccessLevel, Hash, NetworkId, Node as P2PandaNode, NodeId, RelayUrl, VerifyingKey};
 use p2panda_auth::Access;
+use p2panda_auth::group::GroupMember;
 use p2panda_auth::group::resolver::StrongRemove;
-use p2panda_auth::group::{GroupAction, GroupMember};
 use p2panda_encryption::crypto::xchacha20::XAeadNonce;
 use p2panda_encryption::data_scheme::GroupSecretId;
 use p2panda_net::discovery::DiscoveryConfig;
@@ -44,7 +44,6 @@ use mailbox_client::MailboxesConfig;
 use mailboxes_manager::Mailboxes;
 use tokio::task::JoinHandle;
 
-use crate::NodeBlobSource;
 use crate::OnlinePeers;
 use crate::chat::{
     ChatMessageContent, ChatOp, ChatOpKind, EditCandidate, ReplyCandidate, ValidChatOps,
@@ -52,14 +51,16 @@ use crate::chat::{
 };
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
-use crate::payload::{ChatPayload, InboxPayload, Payload};
+use crate::payload::{ChatPayload, InboxPlaintext, Payload};
 use crate::stores::{LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation};
 use crate::topic::{Topic, TopicId, kind};
 use crate::{
     AgentId, AsBody, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupId,
     DeviceGroupPayload, DeviceId, DirectChatId, EditMessageError, FakeAgentId, MediaBundle,
-    MediaMetadata, OutgoingFile, OutgoingMedia, PendingContactRequest, SendMessageError,
+    MediaMetadata, OutgoingFile, OutgoingMedia, PendingContactRequest, SealContext, SealError,
+    Sealed, SendMessageError,
 };
+use crate::{Cbor, NodeBlobSource};
 use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
 use tracing::error;
 
@@ -645,6 +646,45 @@ impl Node {
 
     pub fn device_id(&self) -> DeviceId {
         self.node_keys.device_id()
+    }
+
+    /// Encrypt an inbox message this device publishes on `topic`, so that
+    /// only we and `recipient` can read it.
+    fn sealed_payload<T: Cbor>(
+        &self,
+        topic: Topic<kind::Inbox>,
+        recipient: DeviceId,
+        plaintext: &T,
+    ) -> Result<Sealed<T>, SealError> {
+        let context = SealContext {
+            topic: topic.into(),
+            sender: self.device_id(),
+            recipient,
+        };
+        Sealed::seal(plaintext, &self.node_keys.private_key, &context)
+    }
+
+    /// Decrypt an inbox message that `author` published on `topic`: one
+    /// addressed to this device, or one of our own. Fails for every other
+    /// message.
+    pub fn open_sealed_payload<T: Cbor>(
+        &self,
+        topic: TopicId,
+        author: DeviceId,
+        payload: &Sealed<T>,
+    ) -> Result<T, SealError> {
+        payload.open(&self.node_keys.private_key, topic, author)
+    }
+
+    /// The inbox message a notification carries, when it is addressed to
+    /// this device.
+    pub fn inbox_message(&self, notification: &OpNotification) -> Option<InboxPlaintext> {
+        let Some(Payload::Inbox(sealed)) = &notification.payload else {
+            return None;
+        };
+        let author = DeviceId::from(notification.header.verifying_key);
+        self.open_sealed_payload(notification.topic, author, sealed)
+            .ok()
     }
 
     pub fn fake_agent_id(&self) -> FakeAgentId {
@@ -2040,14 +2080,21 @@ impl Node {
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
 
+        let request = self
+            .sealed_payload(
+                inbox_topic.topic,
+                contact.device_pubkey,
+                &InboxPlaintext::ContactRequest {
+                    profile,
+                    keybundle,
+                    agent_id: self.agent_id(),
+                    reply_topic: reply_inbox.topic.clone(),
+                },
+            )
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
         self.publish(
             inbox_topic.topic,
-            Payload::Inbox(InboxPayload::ContactRequest {
-                profile,
-                keybundle,
-                agent_id: self.agent_id(),
-                reply_topic: reply_inbox.topic.clone(),
-            }),
+            request,
             Some(&format!(
                 "add_contact/contact_request({:?})",
                 contact.device_pubkey.aliased()
@@ -2176,7 +2223,7 @@ impl Node {
             .await
     }
 
-    /// Scan our advertised inbox logs for a pending [`InboxPayload::ContactRequest`]
+    /// Scan our advertised inbox logs for a pending [`InboxPlaintext::ContactRequest`]
     /// from `agent_id`'s `device_id` and return its private reply topic, so [`Self::accept_contact`]
     /// can send our acceptance there. Returns `None` if no matching request is stored.
     async fn find_contact_request_reply_topic(
@@ -2194,11 +2241,14 @@ impl Node {
             let log_id = LogId::from_topic(*inbox.topic);
             for op in self.op_store.get_log(&device_id, &log_id, None).await? {
                 let Ok(Some(body)) = op.body else { continue };
-                let Ok(Payload::Inbox(InboxPayload::ContactRequest {
+                let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(&body) else {
+                    continue;
+                };
+                let Ok(InboxPlaintext::ContactRequest {
                     agent_id: req_agent,
                     reply_topic,
                     ..
-                })) = Payload::try_from_body(&body)
+                }) = self.open_sealed_payload(*inbox.topic, device_id, &sealed)
                 else {
                     continue;
                 };
@@ -2239,17 +2289,20 @@ impl Node {
             .keybundle()
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-        self.publish(
-            reply_topic,
-            Payload::Inbox(InboxPayload::ContactRequestAccept {
-                profile,
-                keybundle,
-                agent_id: self.agent_id(),
-            }),
-            Some("reply_to_contact_request"),
-        )
-        .await
-        .map_err(|e| Error::AuthorOperation(e.to_string()))?;
+        let accept = self
+            .sealed_payload(
+                reply_topic,
+                requester,
+                &InboxPlaintext::ContactRequestAccept {
+                    profile,
+                    keybundle,
+                    agent_id: self.agent_id(),
+                },
+            )
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
+        self.publish(reply_topic, accept, Some("reply_to_contact_request"))
+            .await
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
         // Only once published: a saved reply topic is no longer answered, so
         // saving it first would leave a retry after a failed publish silent.
         if let Err(err) = self
@@ -3082,12 +3135,18 @@ mod forged_contact_request_tests {
         mallory
             .publish(
                 alice_inbox.topic,
-                Payload::Inbox(InboxPayload::ContactRequest {
-                    profile: mallory.my_profile().await.unwrap().unwrap(),
-                    keybundle: mallory.keybundle().await.unwrap(),
-                    agent_id: bobbi.agent_id(),
-                    reply_topic: Topic::inbox(),
-                }),
+                mallory
+                    .sealed_payload(
+                        alice_inbox.topic,
+                        qr.device_pubkey,
+                        &InboxPlaintext::ContactRequest {
+                            profile: mallory.my_profile().await.unwrap().unwrap(),
+                            keybundle: mallory.keybundle().await.unwrap(),
+                            agent_id: bobbi.agent_id(),
+                            reply_topic: Topic::inbox(),
+                        },
+                    )
+                    .unwrap(),
                 None,
             )
             .await
@@ -3137,12 +3196,18 @@ mod forged_contact_request_tests {
         mallory
             .publish(
                 alice_inbox.topic,
-                Payload::Inbox(InboxPayload::ContactRequest {
-                    profile: mallory.my_profile().await.unwrap().unwrap(),
-                    keybundle: mallory.keybundle().await.unwrap(),
-                    agent_id: mallory.agent_id(),
-                    reply_topic: alice_inbox.topic,
-                }),
+                mallory
+                    .sealed_payload(
+                        alice_inbox.topic,
+                        qr.device_pubkey,
+                        &InboxPlaintext::ContactRequest {
+                            profile: mallory.my_profile().await.unwrap().unwrap(),
+                            keybundle: mallory.keybundle().await.unwrap(),
+                            agent_id: mallory.agent_id(),
+                            reply_topic: alice_inbox.topic,
+                        },
+                    )
+                    .unwrap(),
                 None,
             )
             .await
@@ -3174,4 +3239,80 @@ mod forged_contact_request_tests {
 
 fn space_group_id(topic: TopicId) -> p2panda::spaces::GroupId {
     p2panda::spaces::space_group_id(p2panda::spaces::SpaceId::from(*topic.as_bytes()))
+}
+
+#[cfg(test)]
+mod own_sealed_payload_tests {
+    use crate::contact::InboxTopic;
+    use crate::mailbox::MailboxOperation;
+    use crate::testing::*;
+    use crate::*;
+    use mailbox_client::backends::mem::MemMailbox;
+
+    async fn own_inbox_messages(
+        node: &TestNode,
+        topic: Topic<topic::kind::Inbox>,
+    ) -> Vec<InboxPlaintext> {
+        let log_id = p2panda::operation::LogId::from_topic(*topic);
+        let ops = node
+            .op_store
+            .get_log(&node.device_id(), &log_id, None)
+            .await
+            .unwrap();
+        let mut messages = vec![];
+        for op in ops {
+            let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(&op.body.unwrap().unwrap())
+            else {
+                panic!("not an inbox message");
+            };
+            messages.push(
+                node.open_sealed_payload(*topic, node.device_id(), &sealed)
+                    .unwrap(),
+            );
+        }
+        messages
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn both_sides_open_the_inbox_messages_they_sent() {
+        let mailbox = MemMailbox::<MailboxOperation>::new();
+        let config = NodeConfig::testing().no_p2p().no_blob_sync();
+        let alice = TestNode::new(config.clone(), "alice")
+            .await
+            .add_mailbox_client(mailbox.client())
+            .await;
+        let bobbi = TestNode::new(config, "bobbi")
+            .await
+            .add_mailbox_client(mailbox.client())
+            .await;
+        let bobbi_device_id = bobbi.device_id();
+
+        let qr = alice.create_add_contact_qr_code().await.unwrap();
+        bobbi.add_contact(qr.clone()).await.unwrap();
+        let alice_inbox =
+            InboxTopic::from_nonce(&qr.device_pubkey, &qr.inbox_nonce, chrono::Utc::now());
+        let requests = own_inbox_messages(&bobbi, alice_inbox.topic).await;
+        let [InboxPlaintext::ContactRequest { reply_topic, .. }] = requests.as_slice() else {
+            panic!("bobbi should open exactly its own request, got {requests:?}");
+        };
+
+        PollConfig::default()
+            .wait_for(|| async {
+                match alice.lookup_contact(bobbi_device_id).await.unwrap() {
+                    Some(_) => Ok(()),
+                    None => Err("alice hasn't received bobbi's request yet"),
+                }
+            })
+            .await
+            .unwrap();
+        alice.accept_contact(bobbi.agent_id()).await.unwrap();
+        let accepts = own_inbox_messages(&alice, *reply_topic).await;
+        assert!(
+            matches!(
+                accepts.as_slice(),
+                [InboxPlaintext::ContactRequestAccept { .. }]
+            ),
+            "alice should open exactly its own accept, got {accepts:?}"
+        );
+    }
 }

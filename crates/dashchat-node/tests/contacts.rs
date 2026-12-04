@@ -41,8 +41,8 @@ async fn test_reject_contact_request() {
         .lock()
         .await
         .watch_mapped(Duration::from_secs(30), |n: &Notification| {
-            let Some(Payload::Inbox(InboxPayload::ContactRequest { agent_id, .. })) =
-                n.op()?.payload
+            let Some(InboxPlaintext::ContactRequest { agent_id, .. }) =
+                alice.inbox_message(n.op()?)
             else {
                 return None;
             };
@@ -114,8 +114,8 @@ async fn test_reject_multiple_contact_requests() {
             .lock()
             .await
             .watch_mapped(Duration::from_secs(30), |n: &Notification| {
-                let Some(Payload::Inbox(InboxPayload::ContactRequest { agent_id, .. })) =
-                    n.op()?.payload
+                let Some(InboxPlaintext::ContactRequest { agent_id, .. }) =
+                    alice.inbox_message(n.op()?)
                 else {
                     return None;
                 };
@@ -181,8 +181,8 @@ async fn test_inbox_two_way_flow() {
         .lock()
         .await
         .watch_mapped(Duration::from_secs(30), |n: &Notification| {
-            let Some(Payload::Inbox(InboxPayload::ContactRequest { agent_id, .. })) =
-                n.op()?.payload
+            let Some(InboxPlaintext::ContactRequest { agent_id, .. }) =
+                alice.inbox_message(n.op()?)
             else {
                 return None;
             };
@@ -200,8 +200,8 @@ async fn test_inbox_two_way_flow() {
         .lock()
         .await
         .watch_mapped(Duration::from_secs(30), |n: &Notification| {
-            let Some(Payload::Inbox(InboxPayload::ContactRequestAccept { profile, .. })) =
-                n.op()?.payload.as_ref()
+            let Some(InboxPlaintext::ContactRequestAccept { profile, .. }) =
+                bobbi.inbox_message(n.op()?)
             else {
                 return None;
             };

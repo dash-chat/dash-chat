@@ -167,14 +167,23 @@ async fn notification_loop(
                     },
                     None => None,
                 };
-                let simplified_operation =
-                    match simplify(n.topic.into(), n.header.hash(), n.header.clone(), Ok(body)) {
-                        Ok(o) => o,
-                        Err(err) => {
-                            log::error!("Failed to simplify operation: {err:?}");
-                            continue;
-                        }
-                    };
+                let Some(app_node) = node_slot::current_node().await else {
+                    log::error!("No node to read the operation with");
+                    continue;
+                };
+                let simplified_operation = match simplify(
+                    &app_node.node,
+                    n.topic.into(),
+                    n.header.hash(),
+                    n.header.clone(),
+                    Ok(body),
+                ) {
+                    Ok(o) => o,
+                    Err(err) => {
+                        log::error!("Failed to simplify operation: {err:?}");
+                        continue;
+                    }
+                };
 
                 if let Err(err) = app_handle.emit("p2panda://new-operation", simplified_operation) {
                     log::error!("Failed to emit operation: {err:?}");

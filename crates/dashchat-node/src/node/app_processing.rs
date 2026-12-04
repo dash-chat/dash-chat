@@ -519,7 +519,7 @@ impl Node {
                 }
             }
 
-            Payload::Inbox(invitation) => {
+            Payload::Inbox(sealed) => {
                 let topic_id = TopicId::from(topic);
                 let all_advertised_topics = self.local_store.get_advertised_inbox_topics().await?;
                 let is_advertised_topic =
@@ -535,8 +535,15 @@ impl Node {
                     // advertised inbox we only synced as an intermediary): ignore.
                     return Ok(());
                 }
-                match invitation {
-                    InboxPayload::ContactRequest {
+                let invitation = match self.open_sealed_payload(topic_id, author, sealed) {
+                    Ok(invitation) => invitation,
+                    Err(err) => {
+                        tracing::warn!(?author, ?err, "can't open an inbox message; ignoring");
+                        return Ok(());
+                    }
+                };
+                match &invitation {
+                    InboxPlaintext::ContactRequest {
                         agent_id,
                         keybundle,
                         ..
@@ -577,7 +584,7 @@ impl Node {
                             self.save_keybundle(keybundle.clone()).await?;
                         }
                     }
-                    InboxPayload::ContactRequestAccept {
+                    InboxPlaintext::ContactRequestAccept {
                         agent_id,
                         keybundle,
                         ..

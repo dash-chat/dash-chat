@@ -1,5 +1,5 @@
 use dashchat_node::stores::Undecryptable;
-use dashchat_node::{DeviceId, Payload, SeqNum, TopicId};
+use dashchat_node::{DeviceId, Node, Payload, SeqNum, TopicId};
 use p2panda::operation::Header;
 use p2panda::{Hash, VerifyingKey};
 use p2panda_auth::group::GroupAction;
@@ -161,50 +161,46 @@ impl SimplifiedHeader {
 //     Ok(serde_json::Value::Array(values))
 // }
 
+/// The payload as the frontend reads it. `None` for an inbox message this
+/// device neither sent nor was sent.
+fn readable_payload(
+    node: &Node,
+    topic: TopicId,
+    author: DeviceId,
+    payload: Payload,
+) -> anyhow::Result<Option<serde_json::Value>> {
+    let Payload::Inbox(sealed) = &payload else {
+        return Ok(Some(serde_json::to_value(payload)?));
+    };
+    let Ok(plaintext) = node.open_sealed_payload(topic, author, sealed) else {
+        return Ok(None);
+    };
+    Ok(Some(
+        serde_json::json!({ "type": "Inbox", "payload": plaintext }),
+    ))
+}
+
 pub fn simplify(
+    node: &Node,
     topic: TopicId,
     hash: Hash,
     header: Header,
     body: Result<Option<p2panda_core::Body>, Undecryptable>,
 ) -> anyhow::Result<SimplifiedOperation> {
-    let undecryptable = body.is_err();
-    let body: Option<serde_json::Value> = match body {
+    let has_payload = !matches!(body, Ok(None));
+    let body = match body {
         Ok(Some(b)) => {
             let payload: Payload = decode_cbor(&b.to_bytes()[..])?;
-
-            // if let Payload::Chat(dashchat_node::ChatPayload::Space(spaces_messages)) = payload {
-            //     let mut all_events: Vec<SimplifiedEvent> = vec![];
-
-            //     for message in spaces_messages {
-            //         // let events = node.manager.process(&message).await?;
-            //         let map = node.nodestate.spaces_events.read().await;
-            //         let Some(events) = map.get(&message.hash) else {
-            //             continue;
-            //         };
-            //         let mut simplified_events = events
-            //             .into_iter()
-            //             .map(simplify_event)
-            //             .collect::<anyhow::Result<Vec<Option<SimplifiedEvent>>>>()?
-            //             .into_iter()
-            //             .filter_map(|e| e)
-            //             .collect();
-
-            //         all_events.append(&mut simplified_events);
-            //     }
-
-            //     Some(serde_json::to_value(all_events)?)
-            // } else {
-            Some(serde_json::to_value(payload)?)
-            // }
+            readable_payload(node, topic, header.verifying_key.into(), payload)?
         }
         Ok(None) | Err(_) => None,
     };
 
     let operation = SimplifiedOperation {
         hash,
+        undecryptable: has_payload && body.is_none(),
         header: SimplifiedHeader::from_header(topic, header),
         body,
-        undecryptable,
     };
 
     Ok(operation)
@@ -229,7 +225,7 @@ pub async fn get_log(
 
     let simplified_log = log
         .into_iter()
-        .map(|op| simplify(topic_id, op.hash, op.header, op.body))
+        .map(|op| simplify(&node, topic_id, op.hash, op.header, op.body))
         .collect::<anyhow::Result<Vec<SimplifiedOperation>>>()
         .map_err(|err| format!("{err:?}"))?;
 

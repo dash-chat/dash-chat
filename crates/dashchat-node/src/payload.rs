@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::chat::ChatId;
 use crate::topic::{Topic, kind};
-use crate::{AgentId, AsBody, Cbor, ChatMessageContent, ChatReaction, DeviceId};
+use crate::{AgentId, AsBody, Cbor, ChatMessageContent, ChatReaction, DeviceId, Sealed};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
@@ -33,9 +33,14 @@ impl Profile {
     }
 }
 
+/// What travels on an inbox topic: an [`InboxPlaintext`] only its sender and
+/// the device it is addressed to can read. Inboxes are not spaces, so nothing
+/// else encrypts them.
+pub type InboxPayload = Sealed<InboxPlaintext>;
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
-pub enum InboxPayload {
+pub enum InboxPlaintext {
     /// Invites the recipient to add the sender as a contact. `reply_topic` is a
     /// private inbox the sender created for this exchange; the recipient sends
     /// its `ContactRequestAccept` there rather than on the (possibly shared)
@@ -62,6 +67,8 @@ pub enum InboxPayload {
         agent_id: AgentId,
     },
 }
+
+impl Cbor for InboxPlaintext {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupInfo {
@@ -266,6 +273,24 @@ pub enum Payload {
 
 impl Cbor for Payload {}
 impl AsBody for Payload {}
+
+impl From<InboxPayload> for Payload {
+    fn from(payload: InboxPayload) -> Self {
+        Payload::Inbox(payload)
+    }
+}
+
+impl From<ChatPayload> for Payload {
+    fn from(payload: ChatPayload) -> Self {
+        Payload::Chat(payload)
+    }
+}
+
+impl From<DeviceGroupPayload> for Payload {
+    fn from(payload: DeviceGroupPayload) -> Self {
+        Payload::DeviceGroup(payload)
+    }
+}
 
 pub fn encode_gossip_message(header: &Header, body: Option<&Body>) -> Result<Vec<u8>, EncodeError> {
     encode_cbor(&(header.encode(), body.map(|body| body.to_bytes())))

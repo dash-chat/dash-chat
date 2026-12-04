@@ -61,15 +61,15 @@ impl Behavior {
                     hash = ?n.header.hash(),
                     "checking for contact invitation"
                 );
-                let Some(Payload::Inbox(InboxPayload::ContactRequest { agent_id, .. })) =
-                    &n.payload
+                let Some(InboxPlaintext::ContactRequest { agent_id, .. }) =
+                    self.node.inbox_message(n)
                 else {
                     return None;
                 };
-                if from.is_some_and(|from| from != *agent_id) {
+                if from.is_some_and(|from| from != agent_id) {
                     return None;
                 }
-                Some(*agent_id)
+                Some(agent_id)
             })
             .await
             .context("no contact invitation found")?;
