@@ -195,3 +195,78 @@ async fn a_preaccept_message_sits_in_its_own_log_of_the_inbox() {
     );
     assert_eq!(header.seq_num, 0);
 }
+
+async fn wait_for_accepted_chat(node: &TestNode, peer: &TestNode, expected: ChatId) {
+    PollConfig::seconds(20)
+        .wait_for(|| async {
+            let accepted = node.accepted_direct_chat(peer.device_id()).await.unwrap();
+            (accepted == Some(expected))
+                .then_some(())
+                .ok_or(format!("settled on {accepted:?}, expected {expected:?}"))
+        })
+        .await
+        .unwrap();
+}
+
+/// Nothing is settled while the request waits. Once the owner accepts, both
+/// sides hold the requester's space as the one of their direct chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_settles_both_sides_on_the_requesters_space() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let chat = request_contact(&bobbi, &alice).await;
+    wait_for_messages(&alice, chat, &[]).await;
+    bobbi.send_message_raw(chat, "hello".into()).await.unwrap();
+    wait_for_messages(&alice, chat, &["hello"]).await;
+    for (node, peer) in [(&alice, &bobbi), (&bobbi, &alice)] {
+        let accepted = node.accepted_direct_chat(peer.device_id()).await.unwrap();
+        assert_eq!(accepted, None);
+    }
+
+    alice.behavior().accept_next_contact().await.unwrap();
+
+    wait_for_accepted_chat(&alice, &bobbi, chat).await;
+    wait_for_accepted_chat(&bobbi, &alice, chat).await;
+}
+
+/// Neither taps accept: each one's request accepts the other's, without a
+/// `ContactRequestAccept` from either, and both settle on the same one of
+/// the two spaces.
+#[tokio::test(flavor = "multi_thread")]
+async fn crossed_requests_settle_both_sides_on_the_same_space() {
+    let mailbox = Mailbox::new();
+    let config = NodeConfig::testing().no_p2p().no_blob_sync();
+    let alice = TestNode::new(config.clone(), "alice").await;
+    let bobbi = TestNode::new(config, "bobbi").await;
+    let alice_chat = request_contact(&alice, &bobbi).await;
+    let bobbi_chat = request_contact(&bobbi, &alice).await;
+    let chat = preferred_direct_chat_id(&[alice_chat, bobbi_chat]).unwrap();
+
+    alice.add_mailbox_client(mailbox.client()).await;
+    bobbi.add_mailbox_client(mailbox.client()).await;
+
+    wait_for_accepted_chat(&alice, &bobbi, chat).await;
+    wait_for_accepted_chat(&bobbi, &alice, chat).await;
+
+    for (node, peer) in [(&alice, &bobbi), (&bobbi, &alice)] {
+        PollConfig::seconds(20)
+            .wait_for(|| async {
+                let contacts = node.get_contacts().await.unwrap();
+                contacts
+                    .contains(&peer.agent_id())
+                    .then_some(())
+                    .ok_or("the other never became a contact")
+            })
+            .await
+            .unwrap();
+        for reply in peer.local_store.get_reply_inbox_topics().await.unwrap() {
+            let accepts = node
+                .op_store
+                .get_log(&node.device_id(), &reply.topic.into(), None)
+                .await
+                .unwrap();
+            assert!(accepts.is_empty(), "a request already accepts the other's");
+        }
+    }
+}

@@ -903,6 +903,15 @@ impl Node {
         }
     }
 
+    /// The space our direct chat with `peer` settled on, once the contact
+    /// request between us was accepted.
+    pub async fn accepted_direct_chat(
+        &self,
+        peer: DeviceId,
+    ) -> anyhow::Result<Option<DirectChatId>> {
+        self.projection.accepted_direct_chat(peer).await
+    }
+
     #[cfg(feature = "testing")]
     pub async fn direct_chat_with(&self, other: &TestNode) -> DirectChatId {
         self.direct_chat_id(other.device_id())
