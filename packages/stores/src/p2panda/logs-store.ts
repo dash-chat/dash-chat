@@ -76,6 +76,16 @@ export class LogsStore<PAYLOAD> {
 						if (topicId !== operationTopicId) return;
 						if (author !== operation.header.verifying_key) return;
 
+						// A topic's notifications also carry operations of other logs
+						// (a direct chat's preaccept logs), whose seq numbers are not
+						// this log's. With nothing to compare against, ask the backend.
+						const known = state.value?.[0];
+						if (known === undefined) {
+							fetchLog();
+							return;
+						}
+						if (known.header.log_id !== operation.header.log_id) return;
+
 						// We already have this operation
 						if (
 							state.value?.find(

@@ -549,6 +549,8 @@ export class MockBackend {
 				return this.logOf(args.topicId as TopicId, args.author as DeviceId);
 			case 'get_authors':
 				return [...(this.logs.get(args.topicId as TopicId)?.keys() ?? [])];
+			case 'get_preaccept_ops':
+				return [];
 
 			case 'my_agent_id':
 				return this.me.agentId;
