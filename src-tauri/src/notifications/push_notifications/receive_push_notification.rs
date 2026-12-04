@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use anyhow::{anyhow, Context};
-use dashchat_node::topic::application_log_id;
+use dashchat_node::topic::{application_log_id, contact_requests_log_id};
 use dashchat_node::{AsBody, ChatPayload, Payload, SeqNum, TopicId};
 #[cfg(target_os = "android")]
 use jni::objects::JClass;
@@ -276,14 +276,14 @@ async fn handle_push_notification(
 }
 
 /// The log a push names, when its operations can be worth a notification: a
-/// space's application log, or the one log of a plain topic such as an inbox.
+/// space's application log, or an inbox's log of contact requests.
 /// Space, group and key bundle logs reach the mailbox too, and yield `None`.
 fn notifiable_log(topic_id: TopicId, log_hex: &str) -> Option<LogId> {
     let application_log = application_log_id(topic_id);
     if log_hex.is_empty() {
         return Some(application_log);
     }
-    [application_log, LogId::from_topic(topic_id)]
+    [application_log, contact_requests_log_id(topic_id)]
         .into_iter()
         .find(|log_id| dashchat_node::LogId::from(*log_id).to_hex() == log_hex)
 }

@@ -166,6 +166,26 @@ pub fn application_log_id(topic: TopicId) -> LogId {
     p2panda::spaces::application_log_id(topic.into())
 }
 
+/// The path, within an inbox topic, of the sub-log each device writes its
+/// contact requests and acceptances to.
+pub const CONTACT_REQUESTS_LOG_PATH: &str = "/contact_requests/v1";
+
+/// The log [`CONTACT_REQUESTS_LOG_PATH`] names in the inbox `topic`.
+pub fn contact_requests_log_id(topic: TopicId) -> LogId {
+    LogId::from_topic_and_path(topic, CONTACT_REQUESTS_LOG_PATH)
+}
+
+/// The path, within an inbox topic, of the sub-log that holds what `sender`
+/// writes to the inbox's owner before the two are contacts.
+pub fn preaccept_log_path(sender: crate::DeviceId) -> String {
+    format!("/preaccept/v1/{}", sender.to_hex())
+}
+
+/// The log [`preaccept_log_path`] names in `inbox`.
+pub fn preaccept_log_id(inbox: Topic<kind::Inbox>, sender: crate::DeviceId) -> LogId {
+    LogId::from_topic_and_path(inbox.into(), &preaccept_log_path(sender))
+}
+
 impl From<Topic<kind::Chat>> for LogId {
     fn from(value: Topic<kind::Chat>) -> Self {
         application_log_id(value.into())
@@ -180,7 +200,7 @@ impl From<Topic<kind::DeviceGroup>> for LogId {
 
 impl From<Topic<kind::Inbox>> for LogId {
     fn from(value: Topic<kind::Inbox>) -> Self {
-        LogId::from_topic(value.into())
+        contact_requests_log_id(value.into())
     }
 }
 
@@ -223,7 +243,7 @@ impl<K: TopicKind> Topic<K> {
 
     pub fn alias_named(self, name: &str) -> Self {
         self.id.alias_named(name);
-        LogId::from_topic(self.id).alias_named(name);
+        contact_requests_log_id(self.id).alias_named(name);
         application_log_id(self.id).alias_named(name);
         self
     }
@@ -339,6 +359,28 @@ mod tests {
 
     const TOPIC_BYTES: [u8; 32] = [0xab; 32];
     const TOPIC_HEX: &str = "abababababababababababababababababababababababababababababababab";
+
+    #[test]
+    fn preaccept_log_id_is_one_per_sender_and_inbox() {
+        let device =
+            |n: u8| crate::DeviceId::from(SigningKey::from_bytes(&[n; 32]).verifying_key());
+        let (alice, bobbi) = (device(1), device(2));
+        let inbox = Topic::inbox();
+
+        assert_eq!(
+            preaccept_log_id(inbox, alice),
+            preaccept_log_id(inbox, alice)
+        );
+        assert_ne!(
+            preaccept_log_id(inbox, alice),
+            preaccept_log_id(inbox, bobbi)
+        );
+        assert_ne!(
+            preaccept_log_id(inbox, alice),
+            preaccept_log_id(Topic::inbox(), alice)
+        );
+        assert_ne!(preaccept_log_id(inbox, alice), LogId::from(inbox));
+    }
 
     #[test]
     fn upcast_preserves_bytes() {
