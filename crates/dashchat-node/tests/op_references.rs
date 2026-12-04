@@ -35,7 +35,7 @@ async fn author_and_recipient_record_the_same_reference() {
         .initiate_and_establish_contact(&bobbi)
         .await
         .unwrap();
-    let chat_id = alice.direct_chat_with(&bobbi);
+    let chat_id = alice.direct_chat_with(&bobbi).await;
 
     let header = alice
         .send_message(chat_id, "hello", None, None)
