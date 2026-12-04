@@ -149,16 +149,10 @@ impl<T: Cbor> Sealed<T> {
         topic: TopicId,
         sender: DeviceId,
     ) -> Result<T, SealError> {
-        let device = DeviceId::from(device_key.verifying_key());
-        let recipient = if device == sender {
-            self.noted_recipient(device_key, topic)?
-        } else {
-            device
-        };
         let context = SealContext {
             topic,
             sender,
-            recipient,
+            recipient: self.recipient(device_key, topic, sender)?,
         };
         let plaintext = x_aead_decrypt(
             &context.key(device_key)?,
@@ -167,6 +161,22 @@ impl<T: Cbor> Sealed<T> {
             Some(&context.info()),
         )?;
         Ok(T::from_bytes(&plaintext)?)
+    }
+
+    /// Who this value is addressed to, as `open` takes it: the holder of
+    /// `device_key`, unless they are the sender, who noted the recipient.
+    pub fn recipient(
+        &self,
+        device_key: &SigningKey,
+        topic: TopicId,
+        sender: DeviceId,
+    ) -> Result<DeviceId, SealError> {
+        let device = DeviceId::from(device_key.verifying_key());
+        if device == sender {
+            self.noted_recipient(device_key, topic)
+        } else {
+            Ok(device)
+        }
     }
 
     fn noted_recipient(

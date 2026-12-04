@@ -15,6 +15,24 @@ use crate::{
     TopicId, forward_edit_closure,
 };
 
+/// The log on `inbox` in which `sender` writes to the inbox's owner before
+/// their contact request is accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreacceptLog {
+    pub inbox: Topic<crate::topic::kind::Inbox>,
+    pub sender: DeviceId,
+}
+
+impl PreacceptLog {
+    pub fn path(&self) -> String {
+        crate::topic::preaccept_log_path(self.sender)
+    }
+
+    pub fn log_id(&self) -> crate::LogId {
+        crate::topic::preaccept_log_id(self.inbox, self.sender).into()
+    }
+}
+
 // TODO: rework this not as migrations, but as a single schema that, when changed,
 //       triggers a re-projection of the db.
 const MIGRATIONS: &[&str] = &[
@@ -56,6 +74,16 @@ const MIGRATIONS: &[&str] = &[
         space_id BLOB NOT NULL,
         requester_device_id BLOB NOT NULL,
         PRIMARY KEY (peer_device_id, space_id)
+    )",
+    "CREATE TABLE IF NOT EXISTS accepted_direct_chats (
+        peer_device_id BLOB PRIMARY KEY,
+        space_id BLOB NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS preaccept_logs (
+        inbox_topic_id BLOB NOT NULL,
+        sender_device_id BLOB NOT NULL,
+        chat_id BLOB NOT NULL,
+        PRIMARY KEY (inbox_topic_id, sender_device_id, chat_id)
     )",
     "CREATE TABLE IF NOT EXISTS message_acks (
         topic_id BLOB NOT NULL,
@@ -291,6 +319,34 @@ impl OpProjection {
         Ok(rows
             .into_iter()
             .map(|(peer, id)| (peer, ChatId::from_topic_id(TopicId::from(id))))
+            .collect())
+    }
+
+    /// The space our direct chat with `peer` settled on, once the contact
+    /// request between us was accepted.
+    pub async fn accepted_direct_chat(&self, peer: DeviceId) -> anyhow::Result<Option<ChatId>> {
+        let row: Option<(Topic<crate::topic::kind::Untyped>,)> =
+            sqlx::query_as("SELECT space_id FROM accepted_direct_chats WHERE peer_device_id = ?")
+                .bind(peer)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|(id,)| ChatId::from_topic_id(TopicId::from(id))))
+    }
+
+    /// The preaccept logs of a direct chat: ours and the peer's, if any.
+    pub async fn preaccept_logs(&self, chat_id: ChatId) -> anyhow::Result<Vec<PreacceptLog>> {
+        let rows: Vec<(Topic<crate::topic::kind::Untyped>, DeviceId)> = sqlx::query_as(
+            "SELECT inbox_topic_id, sender_device_id FROM preaccept_logs WHERE chat_id = ?",
+        )
+        .bind(chat_id.to_vec())
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(inbox, sender)| PreacceptLog {
+                inbox: inbox.upcast(),
+                sender,
+            })
             .collect())
     }
 
@@ -537,7 +593,7 @@ impl OpProjection {
         let payload = preaccept_payload.as_ref().unwrap_or(operation.message());
         let topic = match &preaccept {
             Some(op) => {
-                self.claim_preaccept_chat(node.device_id(), author, op)
+                self.claim_preaccept_chat(node.device_id(), operation.topic(), author, op)
                     .await?;
                 op.chat_id.into()
             }
@@ -676,8 +732,6 @@ impl OpProjection {
                             .await?;
                         None
                     }
-                    // Our own contact request is sealed to its recipient, so
-                    // this is the record of the space we created for it.
                     DeviceGroupPayload::PendingContactRequest(request) => {
                         self.register_direct_chat_space(
                             node.device_id(),
@@ -719,17 +773,12 @@ impl OpProjection {
                     direct_chat_id,
                     ..
                 }) => {
-                    // We open our own request too, but without its recipient:
-                    // its space is recorded from our `PendingContactRequest`.
-                    if author != node.device_id() {
-                        self.register_direct_chat_space(
-                            node.device_id(),
-                            author,
-                            node.device_id(),
-                            direct_chat_id,
-                        )
+                    let me = node.device_id();
+                    let peer = node.0.sealed_peer(topic, author, sealed)?;
+                    let recipient = if author == me { peer } else { me };
+                    self.register_direct_chat_space(me, author, recipient, direct_chat_id)
                         .await?;
-                    }
+                    events.extend(self.resettle_accepted_direct_chat(peer).await?);
                     Some(
                         self.introduce_agent(author, agent_id, &profile, operation)
                             .await?,
@@ -737,10 +786,18 @@ impl OpProjection {
                 }
                 Ok(InboxPlaintext::ContactRequestAccept {
                     agent_id, profile, ..
-                }) => Some(
-                    self.introduce_agent(author, agent_id, &profile, operation)
-                        .await?,
-                ),
+                }) => {
+                    let me = node.device_id();
+                    let peer = node.0.sealed_peer(topic, author, sealed)?;
+                    let requester = if author == me { peer } else { me };
+                    if self.has_requested_direct_chat(requester, peer).await? {
+                        events.extend(self.accept_direct_chat(peer).await?);
+                    }
+                    Some(
+                        self.introduce_agent(author, agent_id, &profile, operation)
+                            .await?,
+                    )
+                }
                 // One that reaches here sits outside its preaccept log.
                 Ok(InboxPlaintext::Preaccept { .. }) | Err(_) => None,
             },
@@ -943,6 +1000,7 @@ impl OpProjection {
     async fn claim_preaccept_chat(
         &self,
         my_device: DeviceId,
+        inbox: TopicId,
         author: DeviceId,
         op: &crate::node::PreacceptOp,
     ) -> Result<(), ProjectionError> {
@@ -956,7 +1014,72 @@ impl OpProjection {
                 op.peer.aliased()
             )));
         }
+        sqlx::query(
+            "INSERT OR IGNORE INTO preaccept_logs (inbox_topic_id, sender_device_id, chat_id) VALUES (?, ?, ?)",
+        )
+        .bind(inbox.as_bytes().to_vec())
+        .bind(author)
+        .bind(op.chat_id.to_vec())
+        .execute(&self.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
         Ok(())
+    }
+
+    /// The contact request between us and `peer` is accepted: settle on the
+    /// space of our direct chat, the preferred one when each of us requested.
+    ///
+    /// This is the one place a direct chat becomes accepted. Both sides get
+    /// here by reducing the `ContactRequestAccept`, the owner its own; two who
+    /// requested each other get here already when the other's request arrives.
+    pub async fn accept_direct_chat(
+        &self,
+        peer: DeviceId,
+    ) -> anyhow::Result<Option<SystemNotification>> {
+        let spaces: Vec<ChatId> = self
+            .direct_chat_spaces(peer)
+            .await?
+            .into_iter()
+            .map(|(space, _)| space)
+            .collect();
+        let Some(chat_id) = crate::preferred_direct_chat_id(&spaces) else {
+            return Ok(None);
+        };
+        sqlx::query(
+            "INSERT OR REPLACE INTO accepted_direct_chats (peer_device_id, space_id) VALUES (?, ?)",
+        )
+        .bind(peer)
+        .bind(chat_id.to_vec())
+        .execute(&self.pool)
+        .await?;
+        Ok(Some(SystemNotification::DirectChatAccepted {
+            peer,
+            chat_id,
+        }))
+    }
+
+    /// Settle again on the space of an accepted direct chat, after a request
+    /// that arrived later than its acceptance named another one.
+    async fn resettle_accepted_direct_chat(
+        &self,
+        peer: DeviceId,
+    ) -> anyhow::Result<Option<SystemNotification>> {
+        let Some(settled) = self.accepted_direct_chat(peer).await? else {
+            return Ok(None);
+        };
+        let accepted = self.accept_direct_chat(peer).await?;
+        Ok(accepted.filter(|event| {
+            !matches!(event, SystemNotification::DirectChatAccepted { chat_id, .. } if *chat_id == settled)
+        }))
+    }
+
+    async fn has_requested_direct_chat(
+        &self,
+        requester: DeviceId,
+        peer: DeviceId,
+    ) -> anyhow::Result<bool> {
+        let spaces = self.direct_chat_spaces(peer).await?;
+        Ok(spaces.iter().any(|(_, by)| *by == requester))
     }
 
     /// Record the space a contact request names for the direct chat between its

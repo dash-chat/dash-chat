@@ -93,17 +93,6 @@ const MIGRATIONS: &[&str] = &[
         peer_device_id BLOB PRIMARY KEY,
         space_id BLOB NOT NULL
     )",
-    "CREATE TABLE IF NOT EXISTS preaccept_logs (
-        inbox_topic_id BLOB NOT NULL,
-        sender_device_id BLOB NOT NULL,
-        recipient_device_id BLOB NOT NULL,
-        chat_id BLOB NOT NULL,
-        PRIMARY KEY (inbox_topic_id, sender_device_id, chat_id)
-    )",
-    "CREATE TABLE IF NOT EXISTS accepted_direct_chats (
-        peer_device_id BLOB PRIMARY KEY,
-        space_id BLOB NOT NULL
-    )",
 ];
 
 fn bytes32(bytes: Vec<u8>, column: &str) -> anyhow::Result<[u8; 32]> {
@@ -128,25 +117,6 @@ impl NodeKeys {
 
     pub fn credentials(&self) -> Credentials {
         Credentials::from_keys(self.private_key.clone(), self.identity_secret.clone())
-    }
-}
-
-/// One direction of a direct chat before it is accepted: the log on `inbox`
-/// in which `sender` writes to `recipient`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PreacceptLog {
-    pub inbox: Topic<kind::Inbox>,
-    pub sender: DeviceId,
-    pub recipient: DeviceId,
-}
-
-impl PreacceptLog {
-    pub fn path(&self) -> String {
-        crate::topic::preaccept_log_path(self.sender, self.recipient)
-    }
-
-    pub fn log_id(&self) -> crate::LogId {
-        crate::topic::preaccept_log_id(self.inbox, self.sender, self.recipient).into()
     }
 }
 
@@ -365,91 +335,7 @@ impl LocalStore {
         Ok(())
     }
 
-    /// Record the space our direct chat with `peer` settled on when the
-    /// contact request was accepted. False when it was recorded already.
-    pub async fn record_accepted_direct_chat(
-        &self,
-        peer: DeviceId,
-        space: ChatId,
-    ) -> anyhow::Result<bool> {
-        if self.accepted_direct_chat(peer).await? == Some(space) {
-            return Ok(false);
-        }
-        sqlx::query(
-            "INSERT OR REPLACE INTO accepted_direct_chats (peer_device_id, space_id) VALUES (?, ?)",
-        )
-        .bind(peer)
-        .bind(space.to_vec())
-        .execute(&self.pool)
-        .await?;
-        Ok(true)
-    }
-
-    pub async fn accepted_direct_chat(&self, peer: DeviceId) -> anyhow::Result<Option<ChatId>> {
-        let row: Option<(Vec<u8>,)> =
-            sqlx::query_as("SELECT space_id FROM accepted_direct_chats WHERE peer_device_id = ?")
-                .bind(peer)
-                .fetch_optional(&self.pool)
-                .await?;
-        let Some((bytes,)) = row else {
-            return Ok(None);
-        };
-        let arr = bytes32(bytes, "accepted_direct_chats.space_id")?;
-        Ok(Some(ChatId::from_topic_id(TopicId::from(arr))))
-    }
-
-    /// Remember a preaccept log we write or read, as part of `chat_id`.
-    pub async fn record_preaccept_log(
-        &self,
-        chat_id: ChatId,
-        log: PreacceptLog,
-    ) -> anyhow::Result<()> {
-        sqlx::query(
-            "INSERT OR IGNORE INTO preaccept_logs (inbox_topic_id, sender_device_id, recipient_device_id, chat_id) VALUES (?, ?, ?, ?)",
-        )
-        .bind(log.inbox)
-        .bind(log.sender)
-        .bind(log.recipient)
-        .bind(chat_id.to_vec())
-        .execute(&self.pool)
-        .await?;
-        Ok(())
-    }
-
-    /// The preaccept logs of a direct chat: ours and the peer's, if any.
-    pub async fn preaccept_logs(&self, chat_id: ChatId) -> anyhow::Result<Vec<PreacceptLog>> {
-        let rows: Vec<(Topic<kind::Untyped>, DeviceId, DeviceId)> = sqlx::query_as(
-            "SELECT inbox_topic_id, sender_device_id, recipient_device_id FROM preaccept_logs WHERE chat_id = ?",
-        )
-        .bind(chat_id.to_vec())
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(inbox, sender, recipient)| PreacceptLog {
-                inbox: inbox.upcast(),
-                sender,
-                recipient,
-            })
-            .collect())
-    }
-
-    /// Who `sender` writes to in its preaccept log on `inbox`.
-    pub async fn preaccept_recipient(
-        &self,
-        inbox: TopicId,
-        sender: DeviceId,
-    ) -> anyhow::Result<Option<DeviceId>> {
-        let row: Option<(DeviceId,)> = sqlx::query_as(
-            "SELECT recipient_device_id FROM preaccept_logs WHERE inbox_topic_id = ? AND sender_device_id = ?",
-        )
-        .bind(inbox.as_bytes().to_vec())
-        .bind(sender)
-        .fetch_optional(&self.pool)
-        .await?;
-        Ok(row.map(|(recipient,)| recipient))
-    }
-
+    /// Inbox topics this node created and advertises via its QR code.
     pub async fn get_advertised_inbox_topics(&self) -> anyhow::Result<BTreeSet<InboxTopic>> {
         self.get_inbox_topics(InboxRole::Advertised).await
     }

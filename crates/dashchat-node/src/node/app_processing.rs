@@ -647,7 +647,11 @@ impl Node {
                             if !self.config.read_only
                                 && self.has_outgoing_pending_request(author).await?
                             {
-                                self.on_direct_chat_accepted(author).await?;
+                                if let Some(accepted) =
+                                    self.projection.accept_direct_chat(author).await?
+                                {
+                                    self.notify_system_event(accepted).await?;
+                                }
                                 let node = self.clone();
                                 let agent_id = *agent_id;
                                 tokio::spawn(async move {
@@ -696,7 +700,6 @@ impl Node {
                             // app, which re-processes this accept when it
                             // imports the extension's records.
                             if !self.config.read_only {
-                                self.on_direct_chat_accepted(author).await?;
                                 let node = self.clone();
                                 let agent_id = *agent_id;
                                 tokio::spawn(async move {
@@ -936,27 +939,6 @@ impl Node {
                 .await?;
         }
         Ok(())
-    }
-
-    /// The moment a contact request between us and `peer` counts as accepted
-    /// on this device, and the space of the direct chat is settled. Each side
-    /// gets here on its own: the requester by processing the owner's
-    /// `ContactRequestAccept`, the owner by publishing it, and either of two
-    /// who requested each other by processing the other's `ContactRequest`.
-    ///
-    /// Runs once per space. It runs again if the space changes, which happens
-    /// when the peer's own request only arrives after their acceptance.
-    pub(super) async fn on_direct_chat_accepted(&self, peer: DeviceId) -> anyhow::Result<()> {
-        let chat_id = self.known_direct_chat_id(peer).await?;
-        if !self
-            .local_store
-            .record_accepted_direct_chat(peer, chat_id)
-            .await?
-        {
-            return Ok(());
-        }
-        self.notify_system_event(SystemNotification::DirectChatAccepted { peer, chat_id })
-            .await
     }
 
     async fn notify_system_event(&self, event: SystemNotification) -> anyhow::Result<()> {

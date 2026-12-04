@@ -61,15 +61,12 @@ impl Node {
         let log = PreacceptLog {
             inbox,
             sender: self.device_id(),
-            recipient: peer,
         };
         let plaintext = InboxPlaintext::Preaccept {
             direct_chat_id: chat_id,
             payload: Payload::Chat(payload).as_bytes()?,
         };
         let sealed = self.sealed_payload(inbox, peer, &plaintext)?;
-        // Recorded first: processing our own operation looks the recipient up.
-        self.local_store.record_preaccept_log(chat_id, log).await?;
         self.publish_to_path(inbox, &log.path(), sealed).await
     }
 
@@ -99,19 +96,9 @@ impl Node {
         log_id: crate::LogId,
         sealed: &Sealed<InboxPlaintext>,
     ) -> anyhow::Result<Option<PreacceptOp>> {
-        let me = self.device_id();
-        let recipient = if author == me {
-            self.local_store.preaccept_recipient(topic, me).await?
-        } else {
-            Some(me)
-        };
-        let Some(recipient) = recipient else {
-            return Ok(None);
-        };
         let log = PreacceptLog {
             inbox: Topic::<kind::Untyped>::from(topic).upcast(),
             sender: author,
-            recipient,
         };
         if log.log_id() != log_id {
             return Ok(None);
@@ -126,14 +113,9 @@ impl Node {
         let Ok(Payload::Chat(payload)) = Payload::from_bytes(&plaintext) else {
             return Ok(None);
         };
-        if author != me {
-            self.local_store
-                .record_preaccept_log(direct_chat_id, log)
-                .await?;
-        }
         Ok(Some(PreacceptOp {
             chat_id: direct_chat_id,
-            peer: if author == me { recipient } else { author },
+            peer: self.sealed_peer(topic, author, sealed)?,
             payload,
             plaintext,
         }))
@@ -146,7 +128,7 @@ impl Node {
         chat_id: ChatId,
     ) -> anyhow::Result<Vec<(Header, ChatPayload)>> {
         let mut ops = Vec::new();
-        for log in self.local_store.preaccept_logs(chat_id).await? {
+        for log in self.projection.preaccept_logs(chat_id).await? {
             for op in self
                 .op_store
                 .get_log(&log.sender, &log.log_id(), None)

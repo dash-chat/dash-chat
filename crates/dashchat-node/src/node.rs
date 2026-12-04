@@ -699,6 +699,20 @@ impl Node {
         payload.open(&self.node_keys.private_key, topic, author)
     }
 
+    /// The other party of an inbox message `author` published on `topic`,
+    /// when we are its sender or its recipient.
+    pub(crate) fn sealed_peer<T: Cbor>(
+        &self,
+        topic: TopicId,
+        author: DeviceId,
+        payload: &Sealed<T>,
+    ) -> anyhow::Result<DeviceId> {
+        if author != self.device_id() {
+            return Ok(author);
+        }
+        Ok(payload.recipient(&self.node_keys.private_key, topic, author)?)
+    }
+
     /// The inbox message a notification carries, when it is addressed to
     /// this device.
     pub fn inbox_message(&self, notification: &OpNotification) -> Option<InboxPlaintext> {
@@ -895,7 +909,7 @@ impl Node {
         &self,
         peer: DeviceId,
     ) -> anyhow::Result<Option<DirectChatId>> {
-        self.local_store.accepted_direct_chat(peer).await
+        self.projection.accepted_direct_chat(peer).await
     }
 
     #[cfg(feature = "testing")]
@@ -2418,10 +2432,6 @@ impl Node {
                 "accepted contact but found no request to reply to"
             );
         }
-
-        self.on_direct_chat_accepted(device_pubkey)
-            .await
-            .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
 
         let direct_chat_topic = self
             .known_direct_chat_id(device_pubkey)

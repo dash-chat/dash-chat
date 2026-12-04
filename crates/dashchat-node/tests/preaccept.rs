@@ -167,7 +167,7 @@ async fn crossed_requests_deliver_both_sides_messages() {
     wait_for_messages(&alice, bobbi_chat, &["from bobbi"]).await;
 }
 
-/// A preaccept log is one per direction, apart from the contact request.
+/// A preaccept log is one per sender, apart from the contact request.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_preaccept_message_sits_in_its_own_log_of_the_inbox() {
     let mailbox = Mailbox::new();
@@ -188,7 +188,7 @@ async fn a_preaccept_message_sits_in_its_own_log_of_the_inbox() {
 
     let header = bobbi.send_message_raw(chat, "hello".into()).await.unwrap();
 
-    let path = preaccept_log_path(bobbi.device_id(), alice.device_id());
+    let path = preaccept_log_path(bobbi.device_id());
     assert_eq!(
         log_id(&header),
         LogId::from_topic_and_path(inbox.into(), &path)
