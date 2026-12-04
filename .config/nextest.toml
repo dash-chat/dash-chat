@@ -1,5 +1,8 @@
 [profile.default]
 
+# These run under the patchbay profile.
+default-filter = 'not binary(patchbay)'
+
 # Retry policy for failed tests. A non-zero value causes tests that pass on a
 # subsequent attempt to be marked as flaky. Can be overridden through the
 # `--retries` option.
@@ -197,3 +200,15 @@ slow-timeout = { period = "60s", terminate-after = 8, on-timeout = "fail" }
 [[profile.default.overrides]]
 filter = 'binary(large_group_memory)'
 slow-timeout = { period = "60s", terminate-after = 4, on-timeout = "fail" }
+
+
+# The patchbay tests build virtual networks in Linux network namespaces, which
+# needs unprivileged user namespaces and `tc` and `nft` on the PATH, so they
+# run only when asked for. Any crate can hold some, in a test binary named
+# `patchbay`: `cargo nextest run --workspace --test patchbay --profile patchbay`.
+[profile.patchbay]
+default-filter = 'binary(patchbay)'
+fail-fast = false
+# Their deadlines are measured against the wall clock.
+test-threads = 1
+slow-timeout = { period = "60s", terminate-after = 3, on-timeout = "fail" }

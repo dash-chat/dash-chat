@@ -28,7 +28,7 @@ const BACK_BRIEFLY: Duration = Duration::from_secs(10);
 async fn photo_reaches_receiver_when_sender_and_receiver_are_never_online_together() {
     setup_photo_delivery_tracing();
     let config = NodeConfig::testing().no_p2p();
-    let mailbox = common::spawn_standalone_mailbox().await;
+    let mailbox = mailbox_server::test_utils::spawn_standalone_mailbox().await;
     let link = common::MailboxLink::spawn(&mailbox.url).await;
 
     let alice = TestNode::new(config.clone(), "alice").await;
@@ -81,7 +81,7 @@ async fn photo_reaches_receiver_when_sender_and_receiver_are_never_online_togeth
 async fn photo_reaches_receiver_when_online_senders_first_transfer_fails() {
     setup_photo_delivery_tracing();
     let config = NodeConfig::testing().no_p2p();
-    let mailbox = common::spawn_standalone_mailbox().await;
+    let mailbox = mailbox_server::test_utils::spawn_standalone_mailbox().await;
     let link = common::MailboxLink::spawn(&mailbox.url).await;
 
     let alice = TestNode::new(config.clone(), "alice").await;
@@ -157,7 +157,7 @@ async fn photo_reaches_mailbox_through_a_member_after_its_sender_is_gone() {
         .unwrap();
     let carol_dir = carol.shutdown().await;
 
-    let mailbox = common::spawn_standalone_mailbox().await;
+    let mailbox = mailbox_server::test_utils::spawn_standalone_mailbox().await;
     let link = common::MailboxLink::spawn(&mailbox.url).await;
     link.throttle_uploads(WEAK_UPLINK_BYTES_PER_SEC);
     alice
@@ -233,7 +233,10 @@ async fn media_of(node: &TestNode, chat: ChatId, text: &str) -> Vec<MediaMetadat
 
 /// Whether the mailbox reports holding `hash`. Asking registers a fetch for a
 /// missing hash from a throwaway peer nothing can dial, so it never lands.
-async fn mailbox_holds_blob(mailbox: &common::StandaloneMailbox, hash: iroh_blobs::Hash) -> bool {
+async fn mailbox_holds_blob(
+    mailbox: &mailbox_server::test_utils::StandaloneMailbox,
+    hash: iroh_blobs::Hash,
+) -> bool {
     common::inspection_client(&mailbox.id, &mailbox.url)
         .announce_blob_hashes(vec![hash], false)
         .await
@@ -243,7 +246,10 @@ async fn mailbox_holds_blob(mailbox: &common::StandaloneMailbox, hash: iroh_blob
 
 /// Register `mailbox` on `node` the way the app registers the cloud mailbox,
 /// dialing address included.
-async fn connect_to_mailbox(node: &TestNode, mailbox: &common::StandaloneMailbox) {
+async fn connect_to_mailbox(
+    node: &TestNode,
+    mailbox: &mailbox_server::test_utils::StandaloneMailbox,
+) {
     node.add_mailbox_client(common::app_mailbox_client(node, &mailbox.id, &mailbox.url))
         .await;
     node.insert_peer_addr(mailbox.endpoint_addr.clone())
@@ -252,7 +258,7 @@ async fn connect_to_mailbox(node: &TestNode, mailbox: &common::StandaloneMailbox
 }
 
 async fn wait_until_mailbox_holds_message(
-    mailbox: &common::StandaloneMailbox,
+    mailbox: &mailbox_server::test_utils::StandaloneMailbox,
     topic: TopicId,
     photo: iroh_blobs::Hash,
 ) {
