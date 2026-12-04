@@ -1651,23 +1651,21 @@ impl Node {
         let chat_id = topic.into();
         let ops = self.valid_chat_ops(chat_id).await?;
         // Resolve to the original message when we can, but fall back to the raw
-        // target when its body is gone (already deleted for everyone) or never
-        // fetched — such an op isn't in `valid_chat_ops`, and delete-for-me should
-        // still just remove it locally instead of erroring. Pruning guarantees
-        // every edit in `ops` has its target, so resolution fails only when
-        // `target` itself is absent, leaving nothing to walk back through.
+        // target when its body is gone (already deleted for everyone) — such an
+        // op isn't in `valid_chat_ops`, and delete-for-me should still just
+        // remove it locally instead of erroring. Pruning guarantees every edit
+        // in `ops` has its target, so resolution fails only when `target`
+        // itself is absent, leaving nothing to walk back through.
         //
         // TODO: ACID: this is something to tighten up when revisiting tombstone logic.
-        let message_hash = resolve_message_root(&ops, &target).unwrap_or(target);
+        let root = resolve_message_root(&ops, &target).unwrap_or(target);
+        let message = self.op_reference(root).await?;
 
         let header = self
             .publish(
                 self.device_group_topic(),
                 Payload::DeviceGroup(DeviceGroupPayload::DeleteForMe(
-                    crate::payload::DeleteForMePayload {
-                        chat_id,
-                        message_hash,
-                    },
+                    crate::payload::DeleteForMePayload { chat_id, message },
                 )),
                 Some(&format!("delete_message_for_me({:?})", chat_id.aliased())),
             )
@@ -2515,11 +2513,20 @@ impl Node {
     ) -> Result<(), Error> {
         use crate::payload::ReadMessagesPayload;
 
+        let mut messages = Vec::with_capacity(message_hashes.len());
+        for hash in message_hashes {
+            let reference = self
+                .recorded_op_reference(hash)
+                .await
+                .map_err(|e| Error::AuthorOperation(e.to_string()))?;
+            messages.extend(reference);
+        }
+
         self.publish(
             self.device_group_topic(),
             Payload::DeviceGroup(DeviceGroupPayload::ReadMessages(ReadMessagesPayload {
                 chat_id,
-                message_hashes,
+                messages,
             })),
             Some(&format!("mark_messages_read({:?})", chat_id.aliased())),
         )

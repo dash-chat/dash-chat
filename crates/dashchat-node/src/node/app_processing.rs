@@ -396,6 +396,19 @@ impl Node {
         Ok(true)
     }
 
+    /// Enforce the tombstones of `root` and every edit of it.
+    async fn enforce_tombstone_chain(
+        &self,
+        topic: TopicId,
+        valid_ops: &ValidChatOps,
+        root: Hash,
+    ) -> anyhow::Result<()> {
+        for hash in forward_edit_closure(valid_ops, root) {
+            self.enforce_tombstone(topic, hash).await?;
+        }
+        Ok(())
+    }
+
     /// Enforce the tombstone of every operation `reference` names in `topic`.
     async fn enforce_tombstones(
         &self,
@@ -772,8 +785,13 @@ impl Node {
                 // tombstone set and drops the message from its chat view.
                 let chat_topic: TopicId = delete.chat_id.into();
                 let valid_ops = self.valid_chat_ops(delete.chat_id).await?;
-                for hash in forward_edit_closure(&valid_ops, delete.message_hash) {
-                    self.enforce_tombstone(chat_topic, hash).await?;
+                let roots = self
+                    .projection
+                    .resolve_op_reference(chat_topic, &delete.message)
+                    .await?;
+                for root in roots {
+                    self.enforce_tombstone_chain(chat_topic, &valid_ops, root)
+                        .await?;
                 }
             }
 

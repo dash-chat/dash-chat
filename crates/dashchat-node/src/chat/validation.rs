@@ -59,10 +59,6 @@ impl ValidChatOps {
         Self(ops.into_iter().collect())
     }
 
-    pub(crate) fn contains(&self, hash: &Hash) -> bool {
-        self.0.contains_key(hash)
-    }
-
     // Strip edit and delete ops that don't pass validation so callers
     // always work with a consistent, cheat-proof view. An invalid op (wrong
     // author, expired window, or broken chain) must not poison the scan for
