@@ -230,8 +230,9 @@ async fn accepting_settles_both_sides_on_the_requesters_space() {
     wait_for_accepted_chat(&bobbi, &alice, chat).await;
 }
 
-/// Neither taps accept: each one's request accepts the other's, and both
-/// settle on the same one of the two spaces.
+/// Neither taps accept: each one's request accepts the other's, without a
+/// `ContactRequestAccept` from either, and both settle on the same one of
+/// the two spaces.
 #[tokio::test(flavor = "multi_thread")]
 async fn crossed_requests_settle_both_sides_on_the_same_space() {
     let mailbox = Mailbox::new();
@@ -247,4 +248,25 @@ async fn crossed_requests_settle_both_sides_on_the_same_space() {
 
     wait_for_accepted_chat(&alice, &bobbi, chat).await;
     wait_for_accepted_chat(&bobbi, &alice, chat).await;
+
+    for (node, peer) in [(&alice, &bobbi), (&bobbi, &alice)] {
+        PollConfig::seconds(20)
+            .wait_for(|| async {
+                let contacts = node.get_contacts().await.unwrap();
+                contacts
+                    .contains(&peer.agent_id())
+                    .then_some(())
+                    .ok_or("the other never became a contact")
+            })
+            .await
+            .unwrap();
+        for reply in peer.local_store.get_reply_inbox_topics().await.unwrap() {
+            let accepts = node
+                .op_store
+                .get_log(&node.device_id(), &reply.topic.into(), None)
+                .await
+                .unwrap();
+            assert!(accepts.is_empty(), "a request already accepts the other's");
+        }
+    }
 }
