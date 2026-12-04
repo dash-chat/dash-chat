@@ -42,9 +42,10 @@ const SHADE_RENDER_TIMEOUT = 5_000;
 const NOTIFICATION_ROW = 'com.android.systemui:id/expandableNotificationRow';
 
 /** The shade's clear-all affordance, by the ids the stock UI and the OEM
- * skins give it. */
+ * skins give it. Not `btn_clear_all`: that one sits on the silent section's
+ * header, ahead of the real one in the tree, and clears only that section. */
 const CLEAR_ALL =
-	'new UiSelector().resourceIdMatches(".*(clear_all|dismiss_text).*")';
+	'new UiSelector().resourceIdMatches("^(?!.*btn_clear_all).*(clear_all|dismiss_text).*")';
 
 /** This app's active notifications, parsed from `dumpsys notification
  * --noredact`. A record with no title is a group summary — the plugin posts
