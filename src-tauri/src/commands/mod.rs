@@ -6,7 +6,6 @@ pub mod devices;
 pub mod profile;
 
 pub mod chats;
-#[cfg(not(mobile))]
 pub mod lan_multicast;
 pub mod mailbox_state;
 pub mod media;

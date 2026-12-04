@@ -116,15 +116,10 @@ impl Node {
         if log.log_id() != log_id {
             return Ok(None);
         }
-        let context = SealContext {
-            topic,
-            sender: author,
-            recipient,
-        };
         let Ok(InboxPlaintext::Preaccept {
             direct_chat_id,
             payload: plaintext,
-        }) = sealed.open(&self.node_keys.private_key, &context)
+        }) = sealed.open(&self.node_keys.private_key, topic, author)
         else {
             return Ok(None);
         };

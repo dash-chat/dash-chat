@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
 import { logsToMessages, opsInCausalOrder } from '../src/chats/messages-store';
-import { mockOpReference } from '../src/mock/op-reference';
-import type { SimplifiedOperation } from '../src/p2panda/simplified-types';
+import type {
+	OpReference,
+	SimplifiedOperation,
+} from '../src/p2panda/simplified-types';
 import type { DeviceId, Hash } from '../src/p2panda/types';
 import { type ChatPayload, type Payload, hasBody } from '../src/types';
 
@@ -15,6 +17,10 @@ const DEVICE_AGENTS = {
 	[SLOW_CLOCK]: 'slow-agent',
 };
 const DEVICE_NAMES = { [FAST_CLOCK]: 'Fast', [SLOW_CLOCK]: 'Slow' };
+
+function mockOpReference(hash: Hash): OpReference {
+	return { hash_fn: 1, digest: Array.from(hash, c => c.charCodeAt(0)) };
+}
 
 function chatOp(
 	hash: Hash,

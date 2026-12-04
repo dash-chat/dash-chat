@@ -3,7 +3,6 @@ import { TestHelper } from './test-helper';
 
 export class WelcomePage extends TestHelper {
 	title = this.el(tid('welcome-title'));
-	termsLink = this.el(tid('welcome-terms-link'));
 	continueButton = this.el(tid('welcome-continue-btn'));
 
 	async ready() {

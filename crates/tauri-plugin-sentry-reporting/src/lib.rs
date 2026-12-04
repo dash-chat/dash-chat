@@ -7,6 +7,7 @@
 
 mod attachment;
 mod client;
+mod contact_email;
 mod crash;
 mod envelope;
 mod error;
@@ -68,6 +69,7 @@ pub fn init<R: Runtime>(config: Config) -> TauriPlugin<R> {
             crash::pending_crash_report,
             crash::send_pending_crash_report,
             crash::discard_pending_crash_report,
+            contact_email::set_contact_email,
         ])
         .setup(move |app, _api| {
             app.manage(state);
