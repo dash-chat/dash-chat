@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use dashchat_node::{mailbox::MailboxOperation, testing::*, *};
 use mailbox_client::backends::toy::ToyMailboxClient;
 
@@ -70,11 +68,8 @@ async fn no_p2p_cannot_sync_after_mailbox_removed() {
 /// the mailbox is provably the only possible relay — mirroring
 /// `tests/mailbox_blob_sync.rs` but with `no_p2p` nodes.
 ///
-/// With p2p (and its random-walk discovery) disabled, the mailbox cannot learn
-/// Alice's iroh address on its own. Alice registers it via the mailbox's
-/// `/peers/register` endpoint, which the in-process server forwards back to the
-/// relay node's address book so its blob fetcher can dial her. This is the
-/// regression test for the mailbox-client-discovery path under `no_p2p`.
+/// With p2p (and its random-walk discovery) disabled, Alice uploads the photo
+/// to the mailbox herself.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_p2p_exchanges_media_through_mailbox_only() {
     dashchat_node::testing::setup_tracing(&["dashchat=info", "mailbox_server=info"], true);
@@ -89,35 +84,25 @@ async fn no_p2p_exchanges_media_through_mailbox_only() {
     let mailbox_addr = relay.iroh_endpoint().await.unwrap().addr();
 
     let mailbox_dir = tempfile::tempdir().unwrap();
-    let server = common::spawn_relay_mailbox(
-        &relay,
-        mailbox_dir.path().join("mailbox.redb"),
-        mailbox_server::FetchConfig {
-            concurrency: 4,
-            attempt_timeout: Duration::from_secs(10),
-            pass_interval: Duration::from_secs(2),
-            retry_cooldown: Duration::from_secs(2),
-        },
-    )
-    .await;
+    let server = common::spawn_relay_mailbox(&relay, mailbox_dir.path().join("mailbox.redb")).await;
     let url = server.url.clone();
 
     let config = NodeConfig::testing().no_p2p();
 
     let alice = TestNode::new(config.clone(), "alice").await;
     alice
-        .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            mailbox_id.clone(),
-            &url,
-            alice.endpoint_id(),
-            std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
-            alice.mailboxes.upload_tracker(),
-        ))
+        .add_mailbox_client(
+            ToyMailboxClient::<MailboxOperation>::new(
+                mailbox_id.clone(),
+                &url,
+                alice.endpoint_id(),
+                std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
+                alice.mailboxes.upload_tracker(),
+            )
+            .with_blob_reader(alice.blob_reader()),
+        )
         .await;
     alice.insert_peer_addr(mailbox_addr.clone()).await.unwrap();
-    // Alice tells the mailbox her dialing address so its fetcher can reach her
-    // while she is the only blob source.
-    alice.register_with_mailbox(&url).await.unwrap();
 
     let bobbi = TestNode::new(config.clone(), "bobbi").await;
     bobbi
@@ -243,33 +228,25 @@ async fn stale_mailbox_addr_is_refreshed_on_reregister() {
     let mailbox_addr = relay.iroh_endpoint().await.unwrap().addr();
 
     let mailbox_dir = tempfile::tempdir().unwrap();
-    let server = common::spawn_relay_mailbox(
-        &relay,
-        mailbox_dir.path().join("mailbox.redb"),
-        mailbox_server::FetchConfig {
-            concurrency: 4,
-            attempt_timeout: Duration::from_secs(10),
-            pass_interval: Duration::from_secs(2),
-            retry_cooldown: Duration::from_secs(2),
-        },
-    )
-    .await;
+    let server = common::spawn_relay_mailbox(&relay, mailbox_dir.path().join("mailbox.redb")).await;
     let url = server.url.clone();
 
     let config = NodeConfig::testing().no_p2p();
 
     let alice = TestNode::new(config.clone(), "alice").await;
     alice
-        .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            mailbox_id.clone(),
-            &url,
-            alice.endpoint_id(),
-            alice.unfetched_blob_tracker(),
-            alice.mailboxes.upload_tracker(),
-        ))
+        .add_mailbox_client(
+            ToyMailboxClient::<MailboxOperation>::new(
+                mailbox_id.clone(),
+                &url,
+                alice.endpoint_id(),
+                alice.unfetched_blob_tracker(),
+                alice.mailboxes.upload_tracker(),
+            )
+            .with_blob_reader(alice.blob_reader()),
+        )
         .await;
     alice.insert_peer_addr(mailbox_addr.clone()).await.unwrap();
-    alice.register_with_mailbox(&url).await.unwrap();
 
     let bobbi = TestNode::new(config.clone(), "bobbi").await;
     bobbi

@@ -2,17 +2,14 @@
 //!
 //! This module provides `BlobDelivery`: the blob counterpart to
 //! [`crate::operations::operation_delivery::OperationDelivery`]. One instance is the
-//! delivery relationship with one mailbox: it announces blob hashes (so the
-//! mailbox knows to fetch them as a backstop) and streams the bytes the
-//! mailbox reports lacking — an iroh push first, an HTTP upload as the
+//! delivery relationship with one mailbox: it announces blob hashes and streams
+//! the bytes the mailbox reports lacking — an iroh push first, an HTTP upload as the
 //! fallback — with claims and retry backoffs handled through the injected
 //! [`BlobUploadLifecycle`].
 //!
 //! Unlike operations, blobs are unordered and content-addressed: the
-//! outstanding set is a list of hashes, not a watermark, and delivery has a
-//! third party — the mailbox can pull the bytes from us over iroh when
-//! neither push transport lands them. The announce (`publish`) therefore has
-//! two phases, both visible: tell the mailbox what exists, then upload what
+//! outstanding set is a list of hashes, not a watermark. The announce (`publish`)
+//! has two phases, both visible: ask the mailbox what it holds, then upload what
 //! it lacks.
 
 use std::sync::Arc;
@@ -20,7 +17,7 @@ use std::sync::Arc;
 use crate::{BlobReader, BlobUploadError, BlobUploadLifecycle, UnfetchedBlobTracker};
 
 /// Outbound delivery of blobs to ONE mailbox, driving the client's blob
-/// primitives (`announce_blob_hashes`, then `push_blob` with `upload_blob`
+/// primitives (`stored_blobs`, then `push_blob` with `upload_blob`
 /// as the fallback).
 #[derive(Clone)]
 pub struct BlobDelivery<Item: crate::MailboxItem> {
@@ -60,10 +57,8 @@ impl<Item: crate::MailboxItem> BlobDelivery<Item> {
     /// tracker, then push the bytes it reports it lacks in a detached
     /// best-effort task.
     ///
-    /// The announce goes first and is awaited: it is what atomically locks in
-    /// the delivery (the mailbox now knows to fetch these hashes as a
-    /// backstop, and its reply is the ground truth for what follows). Only
-    /// then do we stream the bytes the mailbox reported it lacks — spawned,
+    /// The announce goes first and is awaited: its reply is the ground truth
+    /// for what follows. Only then do we stream the bytes the mailbox reported it lacks — spawned,
     /// so a batch of large blobs never stalls the caller, and scoped to
     /// `not_stored`, so we never re-upload blobs the mailbox already holds.
     ///
@@ -88,8 +83,8 @@ impl<Item: crate::MailboxItem> BlobDelivery<Item> {
         if hashes.is_empty() {
             return Ok(Vec::new());
         }
-        // A forwarded op's blob this device hasn't fetched is left out: the
-        // mailbox would dial us for bytes we don't have.
+        // A forwarded op's blob this device hasn't fetched is left out: there
+        // are no bytes here to push.
         if let Some(reader) = &reader {
             let mut held = Vec::new();
             for hash in hashes {
@@ -99,14 +94,7 @@ impl<Item: crate::MailboxItem> BlobDelivery<Item> {
             }
             hashes = held;
         }
-        // Tell the mailbox to defer its fetch backstop only when we can
-        // actually stream the bytes; a reader-less publish never uploads, so
-        // the mailbox should fetch from us right away.
-        let expect_upload = reader.is_some();
-        let already_stored = self
-            .client
-            .announce_blob_hashes(hashes.clone(), expect_upload)
-            .await?;
+        let already_stored = self.client.stored_blobs(hashes.clone()).await?;
         let not_stored: Vec<_> = hashes
             .into_iter()
             .filter(|h| !already_stored.contains(h))
@@ -131,9 +119,8 @@ impl<Item: crate::MailboxItem> BlobDelivery<Item> {
     /// holds it). We keep going through the batch as long as delivery is
     /// feasible: a blob whose delivery fails is left in the tracker and the
     /// batch moves on, but the moment the mailbox itself is unreachable we
-    /// stop — the remaining blobs stay queued for the mailbox's fetch
-    /// backstop rather than burning through the batch against a dead
-    /// endpoint.
+    /// stop rather than burn through the batch against a dead endpoint; the
+    /// remaining blobs stay in the tracker for the next sync.
     fn spawn_upload(&self, reader: Arc<dyn BlobReader>, hashes: Vec<iroh_blobs::Hash>) {
         // Claimed up front, so a later sync doesn't start the ones this task
         // hasn't reached yet alongside it over the same uplink. The lifecycle
@@ -212,7 +199,7 @@ impl<Item: crate::MailboxItem> BlobDelivery<Item> {
                 DeliverOutcome::Delivered
             }
             Err(BlobUploadError::MailboxUnavailable(err)) => {
-                tracing::warn!(%hash, ?err, "mailbox unreachable; aborting remaining uploads, relying on announce/fetch backstop");
+                tracing::warn!(%hash, ?err, "mailbox unreachable; aborting remaining uploads");
                 DeliverOutcome::MailboxUnavailable
             }
             Err(BlobUploadError::Blob(err)) => {
@@ -331,10 +318,9 @@ mod tests {
             Ok(FetchResponse(Default::default()))
         }
 
-        async fn announce_blob_hashes(
+        async fn stored_blobs(
             &self,
             _hashes: Vec<iroh_blobs::Hash>,
-            _expect_upload: bool,
         ) -> Result<Vec<iroh_blobs::Hash>, anyhow::Error> {
             Ok(Vec::new()) // nothing already stored
         }

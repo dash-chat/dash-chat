@@ -16,7 +16,7 @@ use tokio::time::Instant;
 use tracing::Instrument;
 
 use crate::blobs::blob_sync_tracker::BlobSyncTracker;
-use crate::blobs::sync::{BlobSource, sync_blobs_to_mailboxes};
+use crate::blobs::sync::sync_blobs_to_mailboxes;
 use crate::blobs::upload_tracker::BlobUploadTracker;
 use crate::mailbox_registry::MailboxRegistry;
 use crate::operations::operation_sync_tracker::OperationSyncTracker;
@@ -267,8 +267,8 @@ where
     /// mailbox might be missing (op-log-height candidates plus outstanding
     /// tracker rows) and upload the bytes it reports it lacks. Advances
     /// per-log blob heights off the mailbox's announce response.
-    pub async fn sync_blobs(&self, source: Arc<dyn BlobSource>, reader: Arc<dyn BlobReader>) {
-        sync_blobs_to_mailboxes(self, source, reader).await;
+    pub async fn sync_blobs(&self, reader: Arc<dyn BlobReader>) {
+        sync_blobs_to_mailboxes(self, reader).await;
     }
 
     /// Wake the blob sync loop out-of-band: unpause, a new blob landed —
@@ -292,23 +292,16 @@ where
 
     /// Spawn the loop that syncs blobs to mailboxes: on `interval`, and
     /// immediately whenever a pass is due (startup, mailbox connected,
-    /// `notify_blobs_changed`). The caller supplies the node-side
-    /// capabilities: `source` refreshes our dialing address with a mailbox
-    /// before push attempts, `reader` serves blob bytes we hold. Stopped by
-    /// `close()`. `source` and `reader` must be cheaply clonable handles —
-    /// the loop forwards them by value.
-    pub fn start_blob_sync(
-        &self,
-        source: Arc<dyn BlobSource>,
-        reader: Arc<dyn BlobReader>,
-        interval: Duration,
-    ) {
+    /// `notify_blobs_changed`). `reader` serves blob bytes we hold. Stopped by
+    /// `close()`. `reader` must be a cheaply clonable handle — the loop
+    /// forwards it by value.
+    pub fn start_blob_sync(&self, reader: Arc<dyn BlobReader>, interval: Duration) {
         let this = self.clone();
         let trigger = self.blob_sync_trigger.clone();
         let handle = tokio::spawn(
             async move {
                 // Fire once at startup.
-                this.sync_blobs(source.clone(), reader.clone()).await;
+                this.sync_blobs(reader.clone()).await;
                 let mut ticker = tokio::time::interval(interval);
                 ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                 loop {
@@ -316,7 +309,7 @@ where
                         _ = ticker.tick() => {}
                         _ = trigger.notified() => {}
                     }
-                    this.sync_blobs(source.clone(), reader.clone()).await;
+                    this.sync_blobs(reader.clone()).await;
                 }
             }
             .instrument(tracing::info_span!("blob sync")),
@@ -1046,21 +1039,13 @@ mod tests {
             Ok(FetchResponse(BTreeMap::new()))
         }
 
-        async fn announce_blob_hashes(
+        async fn stored_blobs(
             &self,
             _hashes: Vec<iroh_blobs::Hash>,
-            _expect_upload: bool,
         ) -> Result<Vec<iroh_blobs::Hash>, anyhow::Error> {
             self.announces.fetch_add(1, Ordering::Relaxed);
             Ok(Vec::new()) // nothing stored yet, so the tracker row persists
         }
-    }
-
-    struct NoopBlobSource;
-
-    #[async_trait::async_trait]
-    impl BlobSource for NoopBlobSource {
-        async fn prepare_upload_to(&self, _url: &str) {}
     }
 
     // -- blob-height reconcile tests --
@@ -1237,10 +1222,9 @@ mod tests {
             ) -> Result<FetchResponse<BlobMsg>, anyhow::Error> {
                 Ok(FetchResponse(BTreeMap::new()))
             }
-            async fn announce_blob_hashes(
+            async fn stored_blobs(
                 &self,
                 hashes: Vec<iroh_blobs::Hash>,
-                _: bool,
             ) -> Result<Vec<iroh_blobs::Hash>, anyhow::Error> {
                 Ok(hashes
                     .into_iter()
@@ -1256,7 +1240,7 @@ mod tests {
         .await;
 
         let reader: Arc<dyn BlobReader> = Arc::new(StubHoldingReader);
-        mgr.sync_blobs(Arc::new(NoopBlobSource), reader).await;
+        mgr.sync_blobs(reader).await;
 
         let state = mgr
             .blob_tracker()
@@ -1286,7 +1270,7 @@ mod tests {
         let mgr: Mailboxes<BlobMsg, BlobStoreStub> =
             Mailboxes::spawn(op_store.clone(), test_sync_tracker(), test_config());
         let reader: Arc<dyn BlobReader> = Arc::new(StubHoldingReader);
-        mgr.start_blob_sync(Arc::new(NoopBlobSource), reader, Duration::from_secs(3600));
+        mgr.start_blob_sync(reader, Duration::from_secs(3600));
 
         let mailbox_id: MailboxId = "mbx-blob-wake".into();
         let announces = Arc::new(AtomicU32::new(0));
@@ -1319,10 +1303,9 @@ mod tests {
                     // healthy, no local ops required of it).
                     Ok(FetchResponse(BTreeMap::new()))
                 }
-                async fn announce_blob_hashes(
+                async fn stored_blobs(
                     &self,
                     _: Vec<iroh_blobs::Hash>,
-                    _: bool,
                 ) -> Result<Vec<iroh_blobs::Hash>, anyhow::Error> {
                     self.announces.fetch_add(1, Ordering::Relaxed);
                     Ok(Vec::new())
@@ -1422,10 +1405,9 @@ mod tests {
                 ) -> Result<FetchResponse<BlobMsg>, anyhow::Error> {
                     Ok(FetchResponse(BTreeMap::new()))
                 }
-                async fn announce_blob_hashes(
+                async fn stored_blobs(
                     &self,
                     _: Vec<iroh_blobs::Hash>,
-                    _: bool,
                 ) -> Result<Vec<iroh_blobs::Hash>, anyhow::Error> {
                     self.announces.fetch_add(1, Ordering::Relaxed);
                     Ok(Vec::new())
@@ -1444,8 +1426,7 @@ mod tests {
         let reader: Arc<dyn BlobReader> = Arc::new(StubHoldingReader);
 
         // Active: announced.
-        mgr.sync_blobs(Arc::new(NoopBlobSource), reader.clone())
-            .await;
+        mgr.sync_blobs(reader.clone()).await;
         assert_eq!(
             announces.load(Ordering::Relaxed),
             1,
@@ -1461,7 +1442,7 @@ mod tests {
             mailbox_client::SyncStatus::Degraded
         );
 
-        mgr.sync_blobs(Arc::new(NoopBlobSource), reader).await;
+        mgr.sync_blobs(reader).await;
         assert_eq!(
             announces.load(Ordering::Relaxed),
             1,
@@ -1474,7 +1455,7 @@ mod tests {
             mailbox_client::SyncStatus::Stopped
         );
         let reader: Arc<dyn BlobReader> = Arc::new(StubHoldingReader);
-        mgr.sync_blobs(Arc::new(NoopBlobSource), reader).await;
+        mgr.sync_blobs(reader).await;
         assert_eq!(
             announces.load(Ordering::Relaxed),
             1,
@@ -1531,10 +1512,9 @@ mod tests {
             ) -> Result<FetchResponse<BlobMsg>, anyhow::Error> {
                 Ok(FetchResponse(BTreeMap::new()))
             }
-            async fn announce_blob_hashes(
+            async fn stored_blobs(
                 &self,
                 _: Vec<iroh_blobs::Hash>,
-                _: bool,
             ) -> Result<Vec<iroh_blobs::Hash>, anyhow::Error> {
                 Ok(Vec::new())
             }
@@ -1546,7 +1526,7 @@ mod tests {
         .await;
 
         let reader: Arc<dyn BlobReader> = Arc::new(StubHoldingReader);
-        mgr.sync_blobs(Arc::new(NoopBlobSource), reader).await;
+        mgr.sync_blobs(reader).await;
 
         let state = mgr
             .blob_tracker()
@@ -1609,10 +1589,9 @@ mod tests {
             ) -> Result<FetchResponse<BlobMsg>, anyhow::Error> {
                 Ok(FetchResponse(BTreeMap::new()))
             }
-            async fn announce_blob_hashes(
+            async fn stored_blobs(
                 &self,
                 hashes: Vec<iroh_blobs::Hash>,
-                _: bool,
             ) -> Result<Vec<iroh_blobs::Hash>, anyhow::Error> {
                 self.announced.lock().unwrap().push(hashes.clone());
                 Ok(hashes)
@@ -1627,7 +1606,7 @@ mod tests {
         .await;
 
         let reader: Arc<dyn BlobReader> = Arc::new(StubHoldingReader);
-        mgr.sync_blobs(Arc::new(NoopBlobSource), reader).await;
+        mgr.sync_blobs(reader).await;
 
         assert!(
             announced
@@ -1702,10 +1681,9 @@ mod tests {
             ) -> Result<FetchResponse<BlobMsg>, anyhow::Error> {
                 Ok(FetchResponse(BTreeMap::new()))
             }
-            async fn announce_blob_hashes(
+            async fn stored_blobs(
                 &self,
                 hashes: Vec<iroh_blobs::Hash>,
-                _: bool,
             ) -> Result<Vec<iroh_blobs::Hash>, anyhow::Error> {
                 self.announces.fetch_add(1, Ordering::Relaxed);
                 Ok(hashes)
@@ -1720,7 +1698,7 @@ mod tests {
         .await;
 
         let reader: Arc<dyn BlobReader> = Arc::new(StubHoldingReader);
-        mgr.sync_blobs(Arc::new(NoopBlobSource), reader).await;
+        mgr.sync_blobs(reader).await;
 
         let _ = blob;
         assert_eq!(
@@ -1741,7 +1719,7 @@ mod tests {
 
         // Second pass: nothing new to announce.
         let reader: Arc<dyn BlobReader> = Arc::new(StubHoldingReader);
-        mgr.sync_blobs(Arc::new(NoopBlobSource), reader).await;
+        mgr.sync_blobs(reader).await;
         assert_eq!(
             announces.load(Ordering::Relaxed),
             1,
@@ -1752,7 +1730,7 @@ mod tests {
     /// The loop spawned by `start_blob_sync` runs a pass at startup,
     /// again whenever `notify_blobs_changed()` is called, and again when
     /// `register()` gives a tracked-with-unfetched-blobs mailbox a live
-    /// client. Each pass reaches the mailbox's `announce_blob_hashes`
+    /// client. Each pass reaches the mailbox's `stored_blobs`
     /// (awaited synchronously in the pass), so the announce count directly
     /// measures passes-run.
     #[tokio::test(start_paused = true)]
@@ -1770,14 +1748,14 @@ mod tests {
         });
         // Long interval so the ticker never fires during the test; every
         // pass is attributable to a named trigger.
-        mgr.start_blob_sync(Arc::new(NoopBlobSource), reader, Duration::from_secs(3600));
+        mgr.start_blob_sync(reader, Duration::from_secs(3600));
 
         // Startup pass: no mailboxes registered yet, nothing to announce.
         tokio::task::yield_now().await;
 
         let (client, announces) = BlobTrackClient::new(&id);
         mgr.register(client).await;
-        // The register-triggered pass runs `announce_blob_hashes` inline inside
+        // The register-triggered pass runs `stored_blobs` inline inside
         // the loop, whose spawn-and-wake spans a couple of schedulings; yield
         // twice so it runs to completion before we read the counter.
         tokio::task::yield_now().await;

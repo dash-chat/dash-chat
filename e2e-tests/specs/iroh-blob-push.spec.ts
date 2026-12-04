@@ -50,7 +50,6 @@ describe('Iroh blob push', () => {
 		if (isRemoteMailbox()) this.skip();
 		await restartMailboxWithFlags({
 			disableBlobHttpUpload: true,
-			disableBlobFetch: true,
 		});
 		[alice, bob] = await setupAgents(this, [
 			{ platform: 'any' },

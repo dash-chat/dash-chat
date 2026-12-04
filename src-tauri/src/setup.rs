@@ -69,29 +69,6 @@ pub(crate) async fn track_cloud_mailbox_with_timeout(
     }
 }
 
-/// Track the cloud mailbox (so we can fetch from it) and additionally register
-/// our own dialing address with it so its blob fetch pool can dial us to fetch
-/// blobs we publish. The endpoint-online wait and self-registration are only
-/// needed when we act as a blob *source*, so the iOS push extension — which only
-/// fetches and runs under a ~30s budget — calls [`track_cloud_mailbox`] directly
-/// to avoid the up-to-10s `wait_endpoint_online` stall.
-pub(crate) async fn register_cloud_mailbox(node: &Node) -> anyhow::Result<()> {
-    let mailbox_url = track_cloud_mailbox(node).await?;
-    // Tell the mailbox our own dialing address so its blob fetch pool can reach
-    // us as a source (without this the mailbox knows our EndpointId from blip
-    // uploads but cannot dial us). Wait for the relay first so the address we
-    // send includes our relay URL; otherwise a NAT'd mailbox cannot dial us
-    // back. On failure we return Err so the retry wrapper runs us again.
-    dashchat_utils::endpoint::wait_endpoint_online(
-        node.config.use_relay,
-        &node.iroh_endpoint().await?,
-        std::time::Duration::from_secs(10),
-    )
-    .await?;
-    node.register_with_mailbox(&mailbox_url).await?;
-    Ok(())
-}
-
 pub async fn async_setup(app_handle: AppHandle) -> anyhow::Result<()> {
     crate::logger::install_app_logger(&app_handle)?;
     crate::device_info::log_device_info(&app_handle);

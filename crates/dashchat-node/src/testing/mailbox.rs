@@ -183,7 +183,6 @@ async fn register_served_mailbox(node: &crate::Node, url: &str) {
             .with_blob_pusher(node.blob_pusher().await),
         )
         .await;
-    node.register_with_mailbox(url).await.unwrap();
 }
 
 fn spawn_local_mailbox_enabled() -> bool {
@@ -248,14 +247,13 @@ impl MailboxClient<MailboxOperation> for TestMailboxClient {
         }
     }
 
-    async fn announce_blob_hashes(
+    async fn stored_blobs(
         &self,
         hashes: Vec<iroh_blobs::Hash>,
-        expect_upload: bool,
     ) -> Result<Vec<iroh_blobs::Hash>, anyhow::Error> {
         match self {
-            Self::Mem(client) => client.announce_blob_hashes(hashes, expect_upload).await,
-            Self::Toy(client) => client.announce_blob_hashes(hashes, expect_upload).await,
+            Self::Mem(client) => client.stored_blobs(hashes).await,
+            Self::Toy(client) => client.stored_blobs(hashes).await,
         }
     }
 }

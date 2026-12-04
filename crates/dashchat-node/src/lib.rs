@@ -8,7 +8,6 @@ mod network_change_notifier;
 pub mod node;
 mod payload;
 pub mod stores;
-mod sync;
 pub mod topic;
 pub mod util;
 
@@ -27,7 +26,6 @@ pub use dashchat_utils::SeqNum;
 // depend on p2panda; this fails to compile if the two ever diverge in width.
 const _: fn(p2panda_core::SeqNum) -> SeqNum = std::convert::identity;
 
-pub use crate::sync::NodeBlobSource;
 pub use chat::*;
 pub use contact::AddContactQrCode;
 pub use error::{
