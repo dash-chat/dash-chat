@@ -302,6 +302,7 @@ pub struct Node {
     // Items largely to do with creation of direct chat space
     direct_chat_admission: Arc<Mutex<()>>,
     profile_push: Arc<Mutex<()>>,
+    preaccept_replay: Arc<Mutex<()>>,
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
@@ -536,6 +537,7 @@ impl Node {
             message_ack_handle: Default::default(),
             direct_chat_admission: Default::default(),
             profile_push: Default::default(),
+            preaccept_replay: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
         };
@@ -2892,6 +2894,10 @@ impl Node {
                 error!(?err, "failed to look up the chats my profile goes to");
                 failures += 1;
             }
+        }
+
+        for peer in self.projection.preaccept_peers().await? {
+            self.spawn_preaccept_replay(peer);
         }
 
         match self.chat_topics().await {

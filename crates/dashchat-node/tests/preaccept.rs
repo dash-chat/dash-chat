@@ -142,7 +142,8 @@ async fn a_message_can_be_edited_and_deleted_before_accepting() {
 }
 
 /// Each scanned the other's code, so each created a space and wrote into
-/// their own before the other's request arrived. Both messages arrive.
+/// their own before the other's request arrived. Both messages end up in the
+/// space the two settle on, whichever space they were written for.
 #[tokio::test(flavor = "multi_thread")]
 async fn crossed_requests_deliver_both_sides_messages() {
     let mailbox = Mailbox::new();
@@ -151,6 +152,7 @@ async fn crossed_requests_deliver_both_sides_messages() {
     let bobbi = TestNode::new(config, "bobbi").await;
     let alice_chat = request_contact(&alice, &bobbi).await;
     let bobbi_chat = request_contact(&bobbi, &alice).await;
+    let chat = preferred_direct_chat_id(&[alice_chat, bobbi_chat]).unwrap();
     alice
         .send_message_raw(alice_chat, "from alice".into())
         .await
@@ -163,8 +165,104 @@ async fn crossed_requests_deliver_both_sides_messages() {
     alice.add_mailbox_client(mailbox.client()).await;
     bobbi.add_mailbox_client(mailbox.client()).await;
 
-    wait_for_messages(&bobbi, alice_chat, &["from alice"]).await;
-    wait_for_messages(&alice, bobbi_chat, &["from bobbi"]).await;
+    for node in [&alice, &bobbi] {
+        wait_for_messages(node, chat, &["from alice", "from bobbi"]).await;
+        wait_for_replayed(node, &[alice_chat, bobbi_chat]).await;
+    }
+}
+
+/// Nothing of the chats is read from a preaccept log any more.
+async fn wait_for_replayed(node: &TestNode, chats: &[ChatId]) {
+    PollConfig::seconds(20)
+        .wait_for(|| async {
+            let mut left = 0;
+            for chat in chats {
+                left += node.preaccept_chat_ops(*chat).await.unwrap().len();
+            }
+            (left == 0).then_some(()).ok_or(format!(
+                "{left} operations are still read from preaccept logs"
+            ))
+        })
+        .await
+        .unwrap();
+}
+
+async fn space_log(node: &TestNode, chat: ChatId, author: &TestNode) -> Vec<Header> {
+    let log_id = application_log_id(chat.into());
+    let author = author.device_id();
+    let log = node.op_store.get_log(&author, &log_id, None).await;
+    log.unwrap().into_iter().map(|op| op.header).collect()
+}
+
+/// Once accepted, the requester publishes what they wrote before into the
+/// space, dated as first written, so each message shows once on both sides
+/// and under the same reference as before.
+#[tokio::test(flavor = "multi_thread")]
+async fn messages_from_before_accepting_are_replayed_into_the_space() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let chat = request_contact(&bobbi, &alice).await;
+    let first = bobbi.send_message_raw(chat, "first".into()).await.unwrap();
+    let second = bobbi.send_message_raw(chat, "second".into()).await.unwrap();
+    wait_for_messages(&alice, chat, &["first", "second"]).await;
+    let reference = alice.op_reference(chat, first.hash()).await.unwrap();
+
+    alice.accept_contact(bobbi.agent_id()).await.unwrap();
+
+    for node in [&alice, &bobbi] {
+        wait_for_replayed(node, &[chat]).await;
+        wait_for_messages(node, chat, &["first", "second"]).await;
+        let replayed = space_log(node, chat, &bobbi).await;
+        let written: Vec<u64> = [&first, &second]
+            .iter()
+            .map(|header| header.extensions.timestamp().into())
+            .collect();
+        let dated: Vec<u64> = replayed
+            .iter()
+            .map(|header| header.extensions.timestamp().into())
+            .filter(|timestamp| written.contains(timestamp))
+            .collect();
+        assert_eq!(dated, written);
+        let copy = replayed
+            .iter()
+            .find(|header| u64::from(header.extensions.timestamp()) == written[0])
+            .unwrap();
+        assert_ne!(copy.hash(), first.hash());
+        assert_eq!(node.op_reference(chat, copy.hash()).await.unwrap(), reference);
+    }
+}
+
+/// An edit made before accepting is replayed after the message it edits, and
+/// the message can be edited on from its copy in the space.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_edit_from_before_accepting_is_replayed_with_its_message() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let chat = request_contact(&bobbi, &alice).await;
+    let message = bobbi.send_message_raw(chat, "frist".into()).await.unwrap();
+    let edit = bobbi
+        .edit_message(chat, message.hash(), "first")
+        .await
+        .unwrap();
+    wait_for_messages(&alice, chat, &["frist"]).await;
+
+    alice.accept_contact(bobbi.agent_id()).await.unwrap();
+
+    for node in [&alice, &bobbi] {
+        wait_for_replayed(node, &[chat]).await;
+        wait_for_messages(node, chat, &["frist"]).await;
+    }
+    let replayed = space_log(&bobbi, chat, &bobbi).await;
+    let edit_copy = replayed
+        .iter()
+        .find(|header| header.extensions.timestamp() == edit.extensions.timestamp())
+        .unwrap();
+    bobbi
+        .edit_message(chat, edit_copy.hash(), "first!")
+        .await
+        .unwrap();
 }
 
 /// A preaccept log is one per sender, apart from the contact request.
