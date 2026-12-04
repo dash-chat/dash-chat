@@ -1,6 +1,7 @@
 mod app_processing;
 mod device_group;
 mod message_acks;
+mod preaccept;
 mod profile;
 pub(crate) mod publish;
 mod report;
@@ -48,7 +49,7 @@ use tokio::task::JoinHandle;
 use crate::OnlinePeers;
 use crate::chat::{
     ChatMessageContent, ChatOp, ChatOpKind, EditCandidate, ReplyCandidate, ValidChatOps,
-    collect_deletable_edit_chain, resolve_message_root,
+    collect_deletable_edit_chain, preferred_direct_chat_id, resolve_message_root,
 };
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
@@ -66,6 +67,7 @@ use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
 use tracing::error;
 
 pub use app_processing::{Notification, OpNotification, SystemNotification};
+pub(crate) use preaccept::PreacceptOp;
 
 #[derive(Clone, Debug)]
 pub struct NodeConfig {
@@ -298,7 +300,6 @@ pub struct Node {
     message_ack_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
 
     // Items largely to do with creation of direct chat space
-    space_members_changed: Arc<tokio::sync::Notify>,
     direct_chat_admission: Arc<Mutex<()>>,
 
     device_group_topic: DeviceGroupId,
@@ -532,7 +533,6 @@ impl Node {
             network_change_handle: Default::default(),
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
-            space_members_changed: Default::default(),
             direct_chat_admission: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
@@ -697,6 +697,20 @@ impl Node {
         payload: &Sealed<T>,
     ) -> Result<T, SealError> {
         payload.open(&self.node_keys.private_key, topic, author)
+    }
+
+    /// The other party of an inbox message `author` published on `topic`,
+    /// when we are its sender or its recipient.
+    pub(crate) fn sealed_peer<T: Cbor>(
+        &self,
+        topic: TopicId,
+        author: DeviceId,
+        payload: &Sealed<T>,
+    ) -> anyhow::Result<DeviceId> {
+        if author != self.device_id() {
+            return Ok(author);
+        }
+        Ok(payload.recipient(&self.node_keys.private_key, topic, author)?)
     }
 
     /// The inbox message a notification carries, when it is addressed to
@@ -878,15 +892,24 @@ impl Node {
     /// has requested contact.
     ///
     /// When both did, each created a space. Until the two get reconciled, both
-    /// sides settle on the one requested by the lower device id.
+    /// sides settle on the [`preferred_direct_chat_id`] of them.
     pub async fn direct_chat_id(&self, peer: DeviceId) -> anyhow::Result<Option<DirectChatId>> {
         let spaces = self.projection.direct_chat_spaces(peer).await?;
-        let preferred_requester = self.device_id().min(peer);
-        Ok(spaces
-            .iter()
-            .find(|(_, requester)| *requester == preferred_requester)
-            .or(spaces.first())
-            .map(|(space, _)| *space))
+        let space_ids: Vec<DirectChatId> = spaces.iter().map(|(space, _)| *space).collect();
+        match preferred_direct_chat_id(&space_ids) {
+            Some(space) => Ok(Some(space)),
+            // Our own request, if it has not been processed.
+            None => self.local_store.created_direct_chat_space(peer).await,
+        }
+    }
+
+    /// The space our direct chat with `peer` settled on, once the contact
+    /// request between us was accepted.
+    pub async fn accepted_direct_chat(
+        &self,
+        peer: DeviceId,
+    ) -> anyhow::Result<Option<DirectChatId>> {
+        self.projection.accepted_direct_chat(peer).await
     }
 
     #[cfg(feature = "testing")]
@@ -960,13 +983,19 @@ impl Node {
             return Ok(());
         }
         let space = self.streams.space(chat_id.into()).await?;
+
         self.add_member_to_space(&space, *peer, AccessLevel::Write)
             .await?;
+        // TODO(ACID): Ensure the self-demotion happens ASAP if interrupted.
+        let myself = *self.device_id();
+        space
+            .run(async move |s| s.demote(myself, AccessLevel::Write).await)
+            .await??;
         Ok(())
     }
 
     /// Run [`Self::admit_to_direct_chat`] in the background, since the key
-    /// bundle of someone whose code we scanned only arrives with their answer.
+    /// bundle of someone whose code we scanned arrives via sync at a later time.
     pub(crate) async fn spawn_direct_chat_admission(&self, peer: DeviceId, chat_id: DirectChatId) {
         let node = self.clone();
         tokio::spawn(async move {
@@ -976,30 +1005,13 @@ impl Node {
         });
     }
 
-    /// Wait until the creator of the space `chat_id` has added us to it.
-    async fn admitted_to_space(&self, chat_id: ChatId) -> anyhow::Result<()> {
-        loop {
-            let changed = self.space_members_changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            let members = self.space_members(chat_id.into()).await?;
-            if members
-                .iter()
-                .any(|(member, _)| *member == self.device_id())
-            {
-                return Ok(());
-            }
-            changed.await;
-        }
-    }
-
     /// Push our profile to a space once we are a member of it: until its
     /// creator has admitted us we cannot publish in it.
     async fn spawn_profile_push_once_admitted(&self, chat_id: ChatId) {
         let node = self.clone();
         tokio::spawn(async move {
             let pushed = async {
-                node.admitted_to_space(chat_id).await?;
+                node.streams.space(chat_id.into()).await?.joined().await?;
                 node.publish_my_profile_to(chat_id).await
             };
             if let Err(err) = pushed.await {
@@ -1518,6 +1530,11 @@ impl Node {
                 messages.push(crate::chat::testing::ChatMessage::new(message, &header));
             }
         }
+        for (header, payload) in self.preaccept_chat_ops(chat_id).await? {
+            if let ChatPayload::Message(message) = payload {
+                messages.push(crate::chat::testing::ChatMessage::new(message, &header));
+            }
+        }
 
         Ok(messages)
     }
@@ -1582,7 +1599,7 @@ impl Node {
         let topic = topic.into();
 
         let header = self
-            .publish(topic, Payload::Chat(ChatPayload::Message(message)), None)
+            .publish_chat(topic, ChatPayload::Message(message))
             .await?;
 
         Ok(header)
@@ -1615,7 +1632,7 @@ impl Node {
             target: self.op_reference(target).await?,
         };
         let header = self
-            .publish(topic, Payload::Chat(ChatPayload::Reaction(reaction)), None)
+            .publish_chat(topic, ChatPayload::Reaction(reaction))
             .await?;
 
         Ok(header)
@@ -1645,13 +1662,12 @@ impl Node {
         .validate(&valid_ops)?;
 
         let header = self
-            .publish(
+            .publish_chat(
                 topic,
-                Payload::Chat(ChatPayload::EditMessage {
+                ChatPayload::EditMessage {
                     message: message.into(),
                     target: self.op_reference(edit_hash).await?,
-                }),
-                None,
+                },
             )
             .await?;
 
@@ -1698,13 +1714,12 @@ impl Node {
         message: impl Into<String>,
     ) -> anyhow::Result<Header> {
         let header = self
-            .publish(
+            .publish_chat(
                 topic.into(),
-                Payload::Chat(ChatPayload::EditMessage {
+                ChatPayload::EditMessage {
                     message: message.into(),
                     target,
-                }),
-                None,
+                },
             )
             .await?;
 
@@ -1742,11 +1757,7 @@ impl Node {
         }
 
         let header = self
-            .publish(
-                topic,
-                Payload::Chat(ChatPayload::DeleteMessage { targets }),
-                None,
-            )
+            .publish_chat(topic, ChatPayload::DeleteMessage { targets })
             .await?;
 
         Ok(header)
@@ -1810,11 +1821,7 @@ impl Node {
         targets: BTreeSet<OpReference>,
     ) -> anyhow::Result<Header> {
         let header = self
-            .publish(
-                topic.into(),
-                Payload::Chat(ChatPayload::DeleteMessage { targets }),
-                None,
-            )
+            .publish_chat(topic.into(), ChatPayload::DeleteMessage { targets })
             .await?;
 
         Ok(header)
@@ -1839,24 +1846,37 @@ impl Node {
                 let Ok(Payload::Chat(chat)) = Payload::try_from_body(body) else {
                     continue;
                 };
-                let Some(kind) = self.chat_op_kind(topic, chat).await? else {
-                    continue;
-                };
-                ops.insert(
-                    op.header.hash(),
-                    ChatOp {
-                        author: DeviceId::from(op.header.verifying_key),
-                        timestamp: op.header.extensions.timestamp().into(),
-                        seq_num: op.header.seq_num,
-                        kind,
-                    },
-                );
+                if let Some(chat_op) = self.chat_op(topic, &op.header, chat).await? {
+                    ops.insert(op.header.hash(), chat_op);
+                }
+            }
+        }
+        for (header, chat) in self.preaccept_chat_ops(topic).await? {
+            if let Some(chat_op) = self.chat_op(topic, &header, chat).await? {
+                ops.insert(header.hash(), chat_op);
             }
         }
 
         let mut ops = ValidChatOps::new(ops);
         ops.prune();
         Ok(ops)
+    }
+
+    async fn chat_op(
+        &self,
+        chat_id: ChatId,
+        header: &Header,
+        payload: ChatPayload,
+    ) -> anyhow::Result<Option<ChatOp>> {
+        Ok(self
+            .chat_op_kind(chat_id, payload)
+            .await?
+            .map(|kind| ChatOp {
+                author: DeviceId::from(header.verifying_key),
+                timestamp: header.extensions.timestamp().into(),
+                seq_num: header.seq_num,
+                kind,
+            }))
     }
 
     /// The facts validation needs about a chat payload, with the operations
@@ -2302,16 +2322,9 @@ impl Node {
                 },
             )
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-        self.publish(
-            inbox_topic.topic,
-            request,
-            Some(&format!(
-                "add_contact/contact_request({:?})",
-                contact.device_pubkey.aliased()
-            )),
-        )
-        .await
-        .map_err(|e| Error::AuthorOperation(e.to_string()))?;
+        self.publish_contact_exchange(inbox_topic.topic, request)
+            .await
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
 
         // Our request lives only on this (possibly shared) inbox, so we keep
         // serving it across restarts — but only until the owner accepts or the
@@ -2488,7 +2501,7 @@ impl Node {
         // have would take it over: such a request is not answered.
         let mut latest = None;
         for inbox in self.local_store.get_advertised_inbox_topics().await? {
-            let log_id = LogId::from_topic(*inbox.topic);
+            let log_id = crate::topic::contact_requests_log_id(*inbox.topic);
             for op in self.op_store.get_log(&device_id, &log_id, None).await? {
                 let Ok(Some(body)) = op.body else { continue };
                 let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(&body) else {
@@ -2550,7 +2563,7 @@ impl Node {
                 },
             )
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-        self.publish(reply_topic, accept, Some("reply_to_contact_request"))
+        self.publish_contact_exchange(reply_topic, accept)
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
         // Only once published: a saved reply topic is no longer answered, so
@@ -3412,7 +3425,7 @@ mod forged_contact_request_tests {
         let alice_inbox =
             InboxTopic::from_nonce(&qr.device_pubkey, &qr.inbox_nonce, chrono::Utc::now());
         mallory
-            .publish(
+            .publish_contact_exchange(
                 alice_inbox.topic,
                 mallory
                     .sealed_payload(
@@ -3427,7 +3440,6 @@ mod forged_contact_request_tests {
                         },
                     )
                     .unwrap(),
-                None,
             )
             .await
             .unwrap();
@@ -3474,7 +3486,7 @@ mod forged_contact_request_tests {
             InboxTopic::from_nonce(&qr.device_pubkey, &qr.inbox_nonce, chrono::Utc::now());
         mallory.initialize_stream(*alice_inbox.topic).await.unwrap();
         mallory
-            .publish(
+            .publish_contact_exchange(
                 alice_inbox.topic,
                 mallory
                     .sealed_payload(
@@ -3489,7 +3501,6 @@ mod forged_contact_request_tests {
                         },
                     )
                     .unwrap(),
-                None,
             )
             .await
             .unwrap();
@@ -3534,7 +3545,7 @@ mod own_sealed_payload_tests {
         node: &TestNode,
         topic: Topic<topic::kind::Inbox>,
     ) -> Vec<InboxPlaintext> {
-        let log_id = p2panda::operation::LogId::from_topic(*topic);
+        let log_id = crate::topic::contact_requests_log_id(*topic);
         let ops = node
             .op_store
             .get_log(&node.device_id(), &log_id, None)

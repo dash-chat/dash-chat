@@ -161,7 +161,6 @@ export function demoBackend(): MockBackend {
 				payload: {
 					agent_id: EVE.agentId,
 					reply_topic: ME.inboxTopic,
-					recipient: ME.deviceId,
 					direct_chat_id: chatIdForDevices(ME.deviceId, EVE.deviceId),
 					profile: {
 						name: EVE.name,

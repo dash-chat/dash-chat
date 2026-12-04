@@ -662,10 +662,23 @@ mod tests {
             .await
             .unwrap()
             .into_iter()
-            .find(|op| op.hash == header.hash())
-            .unwrap();
-        let payload = Payload::try_from_body(&op.body.unwrap().unwrap()).unwrap();
+            .find(|op| op.hash == header.hash());
+        let payload = match op {
+            Some(op) => Payload::try_from_body(&op.body.unwrap().unwrap()).unwrap(),
+            None => preaccept_payload(node, chat, &header).await,
+        };
         (header, payload)
+    }
+
+    /// The payload of an operation `node` wrote before its request was
+    /// accepted, which the sync loop hands over unwrapped.
+    async fn preaccept_payload(node: &TestNode, chat: ChatId, header: &Header) -> Payload {
+        let ops = node.preaccept_chat_ops(chat).await.unwrap();
+        let (_, payload) = ops
+            .into_iter()
+            .find(|(op, _)| op.hash() == header.hash())
+            .unwrap();
+        Payload::Chat(payload)
     }
 
     async fn wait_until_member(node: &TestNode, chat: ChatId) {
@@ -839,7 +852,6 @@ mod tests {
     /// Someone who scanned our code, and whom we have not accepted, writes to
     /// us. Their request is theirs to make, so nothing is announced.
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "TODO: pre-accept: the requester cannot publish into the direct chat space before the acceptor creates it"]
     async fn stays_silent_for_someone_who_scanned_us() {
         let mailbox = TestMailbox::from_env();
         let alice = TestNode::new(NodeConfig::testing(), "alice")
@@ -879,7 +891,7 @@ mod tests {
         inbox: TopicId,
         index: usize,
     ) -> (Header, Payload) {
-        let log_id = LogId::from_topic(inbox);
+        let log_id = dashchat_node::topic::contact_requests_log_id(inbox);
         PollConfig::seconds(30)
             .wait_for(|| async {
                 let log = node.op_store.get_log(&author, &log_id, None).await.unwrap();

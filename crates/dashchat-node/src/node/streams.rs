@@ -81,6 +81,14 @@ impl Space {
         &self.tx
     }
 
+    /// Wait, for as long as it takes, until p2panda reports us joined.
+    pub async fn joined(&self) -> Result<(), StreamsError> {
+        match self.joined.clone().await {
+            Some(_) => Ok(()),
+            None => Err(StreamsError::SpaceNotJoined(self.topic)),
+        }
+    }
+
     /// Run a Space function on its own task and await it.
     ///
     /// p2panda's state futures are deep and can easily overflow the stack.
@@ -511,9 +519,26 @@ impl TopicStreams {
     ) -> Result<ProcessFuture, StreamsError> {
         let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
         let process_fut = match publisher {
-            Publisher::Stream(tx) => self.publish_plain(&tx, payload).await?,
+            Publisher::Stream(tx) => self.publish_plain(&tx, "", payload).await?,
             Publisher::Space(space) => self.publish_encrypted(&space, payload).await?,
         };
+        process_fut.hash().alias_numbered();
+        Ok(process_fut)
+    }
+
+    /// Publish a payload into the sub-log at `path` of a subscribed topic instead of the
+    /// topic's default log. A space keeps its own logs, so only a plain topic takes a path.
+    pub(crate) async fn publish_to_path(
+        &self,
+        topic: Topic,
+        path: &str,
+        payload: Payload,
+    ) -> Result<ProcessFuture, StreamsError> {
+        let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
+        let Publisher::Stream(tx) = publisher else {
+            return Err(StreamsError::NotAPlainTopic(topic));
+        };
+        let process_fut = self.publish_plain(&tx, path, payload).await?;
         process_fut.hash().alias_numbered();
         Ok(process_fut)
     }
@@ -521,6 +546,7 @@ impl TopicStreams {
     async fn publish_plain(
         &self,
         tx: &StreamPublisher<Payload>,
+        path: &str,
         payload: Payload,
     ) -> Result<ProcessFuture, StreamsError> {
         let (processed_tx, processed_rx) = oneshot::channel();
@@ -528,7 +554,7 @@ impl TopicStreams {
         // `publish_with` calls back before the operation enters the pipeline, so the entry
         // is in place before the drain can see the operation.
         let published = tx
-            .publish_with(payload, |hash| {
+            .publish_to_path_with(path, payload, |hash| {
                 self.in_process.lock().unwrap().insert(hash, processed_tx);
                 registered = Some(hash);
             })
@@ -855,6 +881,9 @@ pub enum StreamsError {
     #[error("topic is already subscribed to as a normal stream, not a space")]
     NotASpace(Topic),
 
+    #[error("topic is a space, which keeps its own logs")]
+    NotAPlainTopic(Topic),
+
     #[error("topic must be subscribed to first")]
     NotSubscribed(p2panda::Topic),
 
@@ -901,6 +930,7 @@ mod tests {
     use std::sync::Arc;
 
     use futures::future::join_all;
+    use p2panda::operation::LogId;
     use p2panda::{Node, Topic};
 
     use crate::node::streams::{ProcessError, ProcessorEvent, StreamsError, TopicDrain};
@@ -1044,6 +1074,38 @@ mod tests {
             assert_eq!(pair[1].backlink, Some(pair[0].hash()));
         }
         assert_eq!(headers.len(), 10);
+        drain_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn publish_to_path_keeps_its_own_log_in_the_topic() {
+        let topic = Topic::random();
+        let other_log = LogId::from_topic_and_path(topic, "/other");
+        let node = Node::builder().offline().spawn().await.unwrap();
+        let (streams, drain) = TopicStreams::new(node, None);
+        let drain_task = spawn_acking_drain(drain);
+        streams.subscribe(topic).await.unwrap();
+
+        let mut published = Vec::new();
+        for path in [None, Some("/other"), Some("/other"), None] {
+            let process_fut = match path {
+                Some(path) => streams.publish_to_path(topic, path, chat("hi")).await,
+                None => streams.publish(topic, chat("hi")).await,
+            };
+            let header = process_fut.unwrap().await.unwrap();
+            published.push((header.extensions.log_id(), header.seq_num));
+        }
+
+        let default_log = LogId::from_topic(topic);
+        assert_eq!(
+            published,
+            vec![
+                (default_log, 0),
+                (other_log, 0),
+                (other_log, 1),
+                (default_log, 1)
+            ]
+        );
         drain_task.abort();
     }
 

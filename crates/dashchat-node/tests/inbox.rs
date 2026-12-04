@@ -514,12 +514,10 @@ async fn test_crossed_requests_settle_on_one_direct_chat_space() {
 
     let chat = alice.direct_chat_with(&bobbi).await;
     assert_eq!(chat, bobbi.direct_chat_with(&alice).await);
-    let requested_by_lower_device = if alice.device_id() < bobbi.device_id() {
-        alice_chat
-    } else {
-        bobbi_chat
-    };
-    assert_eq!(chat, requested_by_lower_device);
+    assert_eq!(
+        Some(chat),
+        preferred_direct_chat_id(&[alice_chat, bobbi_chat])
+    );
 
     poll.wait_for(|| async {
         alice

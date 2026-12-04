@@ -40,7 +40,7 @@ impl Profile {
 /// else encrypts them.
 pub type InboxPayload = Sealed<InboxPlaintext>;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum InboxPlaintext {
     /// Invites the recipient to add the sender as a contact. `reply_topic` is a
@@ -69,6 +69,18 @@ pub enum InboxPlaintext {
         profile: Profile,
         keybundle: p2panda::spaces::Member,
         agent_id: AgentId,
+    },
+    /// A chat operation written into a direct chat before its contact request
+    /// was accepted. It lives in the sender's preaccept log of the recipient's
+    /// inbox (see [`crate::topic::preaccept_log_path`]), since the recipient
+    /// takes no part in the chat's space yet.
+    Preaccept {
+        /// The space the sender created for the direct chat.
+        direct_chat_id: ChatId,
+        /// The [`Payload::Chat`] exactly as the sender encoded it, so that it
+        /// keeps its [`OpReference`] once republished into the space.
+        #[serde(with = "serde_bytes")]
+        payload: Vec<u8>,
     },
 }
 

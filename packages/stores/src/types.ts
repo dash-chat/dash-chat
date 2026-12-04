@@ -288,6 +288,7 @@ export type TombstoneReason = 'DeletedForEveryone' | 'DeletedForMe';
 export type SystemEvent =
 	| { type: 'GroupChatAdded'; payload: { chat_id: ChatId } }
 	| { type: 'GroupMembersChanged'; payload: { chat_id: ChatId } }
+	| { type: 'DirectChatAccepted'; payload: { peer: DeviceId; chat_id: ChatId } }
 	| { type: 'AgentsIntroduced'; payload: { agents: Record<DeviceId, AgentId> } }
 	| {
 			type: 'ProfileChanged';
@@ -353,7 +354,6 @@ export type InboxPayload = {
 		profile: Profile;
 		agent_id: AgentId;
 		reply_topic: TopicId;
-		recipient: DeviceId;
 		direct_chat_id: ChatId;
 	};
 };

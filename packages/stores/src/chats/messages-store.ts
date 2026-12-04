@@ -67,6 +67,14 @@ export type Bodyless = {
 	seqNum: number;
 };
 
+/** What a direct chat holds from before its contact request was accepted. */
+export interface PreacceptSource {
+	/** The operations of both sides' preaccept logs. */
+	ops: () => ReactivePromise<SimplifiedOperation<Payload>[]>;
+	/** Whether the request has been accepted since. */
+	accepted: () => ReactivePromise<boolean>;
+}
+
 // The messages of a single chat, direct or group alike: the message log with
 // reactions and read-tracking, plus the actions to publish into it.
 export class MessagesStore {
@@ -80,18 +88,35 @@ export class MessagesStore {
 		public readOnly: () => ReactivePromise<boolean>,
 		/** The chat's group-control ops, which decide when we were a member. */
 		public controlOps: () => ReactivePromise<SimplifiedOperation<Payload>[]>,
+		/** Set for a direct chat, whose first operations sit in preaccept logs. */
+		public preaccept?: PreacceptSource,
 	) {}
 
-	opsByTimestamp = reactive(async () => {
+	private preacceptOps = reactive(async () =>
+		this.preaccept === undefined ? [] : await this.preaccept.ops(),
+	);
+
+	/** The chat's own logs and, in a direct chat, what was written before its
+	 * contact request was accepted. A preaccept operation republished into the
+	 * chat keeps its reference, and counts once, as the chat's copy. */
+	ops = reactive(async () => {
 		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
-		return Object.values(logs)
-			.flat()
-			.sort(
-				(a, b) =>
-					a.header.timestamp - b.header.timestamp ||
-					a.hash.localeCompare(b.hash),
-			);
+		return withPreacceptOps(
+			Object.values(logs).flat(),
+			await this.preacceptOps(),
+		);
 	});
+
+	private devices = reactive(
+		async () => new Set((await this.ops()).map(op => op.header.verifying_key)),
+	);
+
+	opsByTimestamp = reactive(async () =>
+		[...(await this.ops())].sort(
+			(a, b) =>
+				a.header.timestamp - b.header.timestamp || a.hash.localeCompare(b.hash),
+		),
+	);
 
 	opsAuthoredWhileAMember = reactive(async () =>
 		dropOpsAuthoredWhileNotAMember(
@@ -104,9 +129,8 @@ export class MessagesStore {
 	/** The chat's visible ops, each after the ops it references. Reactions sit at
 	 * the end, so this is an order to apply them in, not to display them in. */
 	causalOps = reactive(async () => {
-		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
 		const deviceAgents = await this.contactsStore.agentsForDevices(
-			new Set(Object.keys(logs)),
+			await this.devices(),
 		);
 		return opsInCausalOrder(
 			await this.dropOpsAuthoredWhileBlocked(
@@ -117,11 +141,10 @@ export class MessagesStore {
 	});
 
 	messages = reactive(async () => {
-		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
 		const causalOps = await this.causalOps();
 		const tombstones = await this.tombstoneStore.tombstones(this.chatId);
 		const deviceAgents = await this.contactsStore.agentsForDevices(
-			new Set(Object.keys(logs)),
+			await this.devices(),
 		);
 		const deviceNames = await this.deviceNames();
 		const myDeviceId = await this.contactsStore.myDeviceId();
@@ -131,8 +154,23 @@ export class MessagesStore {
 			deviceAgents,
 			deviceNames,
 		);
+		const preacceptHashes = new Set(
+			(await this.preacceptOps()).map(op => op.hash),
+		);
+		const accepted =
+			this.preaccept === undefined ? true : await this.preaccept.accepted();
 		for (const message of Object.values(messages)) {
 			if (message.author !== myDeviceId) continue;
+			if (preacceptHashes.has(message.hash)) {
+				message.deliveryStatus =
+					await this.messageAckStore.preacceptDeliveryStatus(
+						message.author,
+						message.logId,
+						message.seqNum,
+						accepted,
+					);
+				continue;
+			}
 			message.deliveryStatus = await this.messageAckStore.deliveryStatus(
 				this.chatId,
 				message.author,
@@ -187,9 +225,8 @@ export class MessagesStore {
 	/** Profile name of each device that has authored in this chat, for the
 	 * devices whose author's profile is known. */
 	deviceNames = reactive(async (): Promise<Record<DeviceId, string>> => {
-		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
 		const deviceAgents = await this.contactsStore.agentsForDevices(
-			new Set(Object.keys(logs)),
+			await this.devices(),
 		);
 		const profiles = await this.contactsStore.profilesForAgents(
 			new Set(Object.values(deviceAgents)),
@@ -203,9 +240,8 @@ export class MessagesStore {
 	});
 
 	members = reactive(async (): Promise<Array<AgentId>> => {
-		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
 		const deviceAgents = await this.contactsStore.agentsForDevices(
-			new Set(Object.keys(logs)),
+			await this.devices(),
 		);
 		return Array.from(new Set(Object.values(deviceAgents)));
 	});
@@ -346,6 +382,24 @@ function blockedAt(history: BlockHistoryEvent[], timestamp: number): boolean {
 		blocked = event.blocked;
 	}
 	return blocked;
+}
+
+/** `chatOps` and the `preacceptOps` that are not among them by reference. */
+export function withPreacceptOps(
+	chatOps: SimplifiedOperation<Payload>[],
+	preacceptOps: SimplifiedOperation<Payload>[],
+): SimplifiedOperation<Payload>[] {
+	const republished = new Set(
+		chatOps.flatMap(op => (op.reference ? [opReferenceKey(op.reference)] : [])),
+	);
+	return [
+		...chatOps,
+		...preacceptOps.filter(
+			op =>
+				op.reference === undefined ||
+				!republished.has(opReferenceKey(op.reference)),
+		),
+	];
 }
 
 /** Reactions go last because they carry no lamport to place them after their
