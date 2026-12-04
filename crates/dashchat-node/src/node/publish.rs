@@ -25,6 +25,16 @@ impl Node {
         self.publish_at(topic, Some(path), payload.into()).await
     }
 
+    /// Publish a contact request or its acceptance on an inbox topic.
+    pub(super) async fn publish_contact_exchange(
+        &self,
+        topic: Topic<kind::Inbox>,
+        sealed: Sealed<InboxPlaintext>,
+    ) -> Result<Header, anyhow::Error> {
+        self.publish_to_path(topic, crate::topic::CONTACT_REQUESTS_LOG_PATH, sealed)
+            .await
+    }
+
     #[tracing::instrument(skip_all, fields(me=?self.device_id().aliased()))]
     async fn publish_at<K: TopicKind>(
         &self,
@@ -72,12 +82,12 @@ impl Node {
 impl Node {
     /// Get the application LogId for a topic, i.e. where messages go for this topic.
     /// For Space-based topics, this will be the application log of the space.
-    /// For other topics, this will be the log id derived from the topic itself.
+    /// For inbox topics, this will be the log of contact requests.
     pub async fn app_message_log_id(&self, topic: TopicId) -> anyhow::Result<LogId> {
         Ok(if self.local_store.is_space(topic).await? {
             crate::topic::application_log_id(topic)
         } else {
-            LogId::from_topic(topic)
+            crate::topic::contact_requests_log_id(topic)
         })
     }
 }
