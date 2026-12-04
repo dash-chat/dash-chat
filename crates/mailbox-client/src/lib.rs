@@ -19,13 +19,21 @@ pub mod testing;
 
 use std::collections::{BTreeMap, HashMap};
 
-use once_cell::sync::Lazy;
-
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub static HTTP_CLIENT: Lazy<netwatch_http_client::Client> = Lazy::new(|| {
-    netwatch_http_client::Client::new(configure_http_client).expect("Failed to build HTTP client")
-});
+pub use netwatch_http_client::Client as HttpClient;
+
+pub fn http_client() -> Result<HttpClient, reqwest::Error> {
+    HttpClient::new(configure_http_client)
+}
+
+/// The address of a mailbox known only by its id: it names the mailbox without
+/// saying where to dial it.
+pub fn addr_from_id(id: &MailboxId) -> anyhow::Result<iroh::EndpointAddr> {
+    Ok(iroh::EndpointAddr::new(mailbox_server::decode_mailbox_id(
+        id,
+    )?))
+}
 
 fn configure_http_client() -> reqwest::ClientBuilder {
     let builder = reqwest::Client::builder()
@@ -84,6 +92,13 @@ pub trait MailboxClient<Item: MailboxItem>: Send + Sync + 'static {
         &self,
         request: FetchRequest<Item>,
     ) -> Result<FetchResponse<Item>, anyhow::Error>;
+
+    /// Hand the mailbox our dialing address so it can dial us when fetching
+    /// blobs we published. The default no-op covers in-memory/test mailboxes,
+    /// which never dial.
+    async fn register_peer(&self, _addr: iroh::EndpointAddr) -> Result<(), anyhow::Error> {
+        Ok(())
+    }
 
     /// Report one or more devices to this mailbox's `/report` endpoint. The
     /// default no-op covers in-memory/test mailboxes that have no server to

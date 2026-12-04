@@ -5,7 +5,7 @@ use mailbox_client::{
 };
 use std::sync::{Arc, Mutex as StdMutex};
 
-use crate::mailbox::{MailboxOperation, fetch_mailbox_health};
+use crate::mailbox::MailboxOperation;
 
 /// A mailbox for tests, built by [`TestMailbox::from_env`]: an in-memory
 /// mailbox by default, a standalone in-process mailbox server when
@@ -108,8 +108,8 @@ impl TestMailbox {
     pub async fn id(&self) -> MailboxId {
         match self {
             Self::Mem(mb) => mb.client().id(),
-            Self::Cloud { url } => fetch_mailbox_health(url).await.unwrap().mailbox_id,
-            Self::Local(local) => fetch_mailbox_health(&local.url).await.unwrap().mailbox_id,
+            Self::Cloud { url } => inspection_client(url).await.id(),
+            Self::Local(local) => inspection_client(&local.url).await.id(),
         }
     }
 
@@ -143,8 +143,9 @@ impl TestMailbox {
 /// server is listening before test setup tries to use it.
 pub async fn wait_for_mailbox_health(url: &str) {
     let health = format!("{url}/health");
+    let http = mailbox_client::http_client().unwrap();
     for _ in 0..100 {
-        if let Ok(resp) = mailbox_client::HTTP_CLIENT.get(&health).send().await {
+        if let Ok(resp) = http.get(&health).send().await {
             if resp.status().is_success() {
                 return;
             }
@@ -155,35 +156,35 @@ pub async fn wait_for_mailbox_health(url: &str) {
 }
 
 async fn inspection_client(url: &str) -> ToyMailboxClient<MailboxOperation> {
-    let health = fetch_mailbox_health(url).await.unwrap();
-    ToyMailboxClient::new(
-        health.mailbox_id,
+    ToyMailboxClient::connect(
         url,
         iroh::SecretKey::generate().public(),
         Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
         mailbox_client::testing::noop_upload_lifecycle(),
+        Arc::new(mailbox_client::http_client().unwrap()),
     )
+    .await
+    .unwrap()
 }
 
 async fn register_served_mailbox(node: &crate::Node, url: &str) {
-    let health = fetch_mailbox_health(url).await.unwrap();
-    node.insert_peer_addr(health.endpoint_addr.clone())
+    let mailbox = ToyMailboxClient::<MailboxOperation>::connect(
+        url,
+        node.endpoint_id(),
+        node.unfetched_blob_tracker(),
+        node.mailboxes.upload_tracker(),
+        Arc::new(mailbox_client::http_client().unwrap()),
+    )
+    .await
+    .unwrap();
+    node.insert_peer_addr(mailbox.endpoint_addr().clone())
         .await
         .unwrap();
-    node.mailboxes
-        .register(
-            ToyMailboxClient::<MailboxOperation>::new(
-                health.mailbox_id.clone(),
-                url,
-                node.endpoint_id(),
-                node.unfetched_blob_tracker(),
-                node.mailboxes.upload_tracker(),
-            )
-            .with_blob_reader(node.blob_reader())
-            .with_blob_pusher(node.blob_pusher().await),
-        )
-        .await;
-    node.register_with_mailbox(url).await.unwrap();
+    let mailbox = mailbox
+        .with_blob_reader(node.blob_reader())
+        .with_blob_pusher(node.blob_pusher().await);
+    node.mailboxes.register(mailbox.clone()).await;
+    node.register_with_mailbox(&mailbox).await.unwrap();
 }
 
 fn spawn_local_mailbox_enabled() -> bool {
