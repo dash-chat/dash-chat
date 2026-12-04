@@ -434,4 +434,13 @@ async fn a_request_written_after_the_others_expired_replaces_it() {
 
     wait_for_accepted_chat(&alice, &bobbi, alice_chat).await;
     wait_for_accepted_chat(&bobbi, &alice, alice_chat).await;
+    for (node, peer) in [(&alice, &bobbi), (&bobbi, &alice)] {
+        let chat = node.direct_chat_id(peer.device_id()).await.unwrap();
+        assert_eq!(chat, Some(alice_chat));
+    }
+    bobbi
+        .send_message_raw(alice_chat, "hello".into())
+        .await
+        .unwrap();
+    wait_for_messages(&alice, alice_chat, &["hello"]).await;
 }
