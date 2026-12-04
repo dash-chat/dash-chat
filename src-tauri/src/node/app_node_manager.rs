@@ -177,6 +177,7 @@ async fn notification_loop(
                     n.header.hash(),
                     n.header.clone(),
                     Ok(body),
+                    n.reference.clone(),
                 ) {
                     Ok(o) => o,
                     Err(err) => {
@@ -200,6 +201,7 @@ async fn notification_loop(
                         topic,
                         header,
                         payload: None,
+                        reference: None,
                     };
                     crate::notifications::show_sync_notification(&app_handle, &op).await;
                 }

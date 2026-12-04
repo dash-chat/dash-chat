@@ -21,6 +21,7 @@ use crate::membership::{action_adds_member, membership_action};
 use crate::node::streams::{Space, TopicStreams};
 #[cfg(feature = "testing")]
 use crate::testing::TestNode;
+use crate::{HashFnId, OpReference};
 use aliased::Aliasing;
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
@@ -1425,6 +1426,11 @@ impl Node {
             .validate(&valid_ops)?;
         }
 
+        let reply = match reply {
+            Some(target) => Some(self.op_reference(target).await?),
+            None => None,
+        };
+
         let meta = if let Some(media) = media {
             Some(
                 self.store_media(chat_id.into(), SENTINEL_OP_HASH, media)
@@ -1484,9 +1490,14 @@ impl Node {
     pub async fn add_reaction(
         &self,
         topic: impl Into<ChatId>,
-        reaction: ChatReaction,
+        target: Hash,
+        emoji: Option<String>,
     ) -> anyhow::Result<Header> {
         let topic = topic.into();
+        let reaction = ChatReaction {
+            emoji,
+            target: self.op_reference(target).await?,
+        };
         let header = self
             .publish(topic, Payload::Chat(ChatPayload::Reaction(reaction)), None)
             .await?;
@@ -1522,13 +1533,42 @@ impl Node {
                 topic,
                 Payload::Chat(ChatPayload::EditMessage {
                     message: message.into(),
-                    edit_hash,
+                    target: self.op_reference(edit_hash).await?,
                 }),
                 None,
             )
             .await?;
 
         Ok(header)
+    }
+
+    /// The stable reference to an operation we have processed, for naming it
+    /// in a payload.
+    pub async fn op_reference(&self, hash: Hash) -> anyhow::Result<OpReference> {
+        self.recorded_op_reference(hash)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no reference recorded for operation {hash}"))
+    }
+
+    /// The stable reference to an operation, `None` if we have not processed it.
+    pub async fn recorded_op_reference(&self, hash: Hash) -> anyhow::Result<Option<OpReference>> {
+        self.projection
+            .op_reference(hash, HashFnId::ContentV1)
+            .await
+    }
+
+    /// The operation `reference` names in a chat, if we have processed one.
+    /// The earliest published when it was published into the chat repeatedly.
+    async fn resolve_op_reference(
+        &self,
+        chat_id: ChatId,
+        reference: &OpReference,
+    ) -> anyhow::Result<Option<Hash>> {
+        let resolved = self
+            .projection
+            .resolve_op_reference(chat_id.into(), reference)
+            .await?;
+        Ok(resolved.into_iter().next())
     }
 
     /// Publish an edit without validating it. For testing the receiving-side
@@ -1538,7 +1578,7 @@ impl Node {
     pub async fn edit_message_raw(
         &self,
         topic: impl Into<ChatId>,
-        edit_hash: Hash,
+        target: OpReference,
         message: impl Into<String>,
     ) -> anyhow::Result<Header> {
         let header = self
@@ -1546,7 +1586,7 @@ impl Node {
                 topic.into(),
                 Payload::Chat(ChatPayload::EditMessage {
                     message: message.into(),
-                    edit_hash,
+                    target,
                 }),
                 None,
             )
@@ -1580,10 +1620,15 @@ impl Node {
         }
         .validate(&ops)?;
 
+        let mut targets = BTreeSet::new();
+        for hash in hashes {
+            targets.insert(self.op_reference(hash).await?);
+        }
+
         let header = self
             .publish(
                 topic,
-                Payload::Chat(ChatPayload::DeleteMessage { hashes }),
+                Payload::Chat(ChatPayload::DeleteMessage { targets }),
                 None,
             )
             .await?;
@@ -1648,12 +1693,12 @@ impl Node {
     pub async fn delete_message_raw(
         &self,
         topic: impl Into<ChatId>,
-        hashes: BTreeSet<Hash>,
+        targets: BTreeSet<OpReference>,
     ) -> anyhow::Result<Header> {
         let header = self
             .publish(
                 topic.into(),
-                Payload::Chat(ChatPayload::DeleteMessage { hashes }),
+                Payload::Chat(ChatPayload::DeleteMessage { targets }),
                 None,
             )
             .await?;
@@ -1680,11 +1725,8 @@ impl Node {
                 let Ok(Payload::Chat(chat)) = Payload::try_from_body(body) else {
                     continue;
                 };
-                let kind = match chat {
-                    ChatPayload::Message(m) => ChatOpKind::Message { reply: m.reply() },
-                    ChatPayload::EditMessage { edit_hash, .. } => ChatOpKind::Edit(edit_hash),
-                    ChatPayload::DeleteMessage { hashes } => ChatOpKind::Delete(hashes),
-                    _ => ChatOpKind::Other,
+                let Some(kind) = self.chat_op_kind(topic, chat).await? else {
+                    continue;
                 };
                 ops.insert(
                     op.header.hash(),
@@ -1701,6 +1743,40 @@ impl Node {
         let mut ops = ValidChatOps::new(ops);
         ops.prune();
         Ok(ops)
+    }
+
+    /// The facts validation needs about a chat payload, with the operations
+    /// it refers to resolved. `None` for an edit or delete whose target we
+    /// don't know: it can't be valid.
+    async fn chat_op_kind(
+        &self,
+        chat_id: ChatId,
+        payload: ChatPayload,
+    ) -> anyhow::Result<Option<ChatOpKind>> {
+        Ok(match payload {
+            ChatPayload::Message(m) => {
+                let reply = match m.reply() {
+                    Some(target) => self.resolve_op_reference(chat_id, target).await?,
+                    None => None,
+                };
+                Some(ChatOpKind::Message { reply })
+            }
+            ChatPayload::EditMessage { target, .. } => self
+                .resolve_op_reference(chat_id, &target)
+                .await?
+                .map(ChatOpKind::Edit),
+            ChatPayload::DeleteMessage { targets } => {
+                let mut hashes = BTreeSet::new();
+                for target in &targets {
+                    let Some(hash) = self.resolve_op_reference(chat_id, target).await? else {
+                        return Ok(None);
+                    };
+                    hashes.insert(hash);
+                }
+                Some(ChatOpKind::Delete(hashes))
+            }
+            _ => Some(ChatOpKind::Other),
+        })
     }
 
     /// Return every edit operation in the topic that passes validation — i.e.
@@ -1722,16 +1798,20 @@ impl Node {
                 let Ok(Some(body)) = &op.body else {
                     continue;
                 };
-                let Ok(Payload::Chat(ChatPayload::EditMessage { message, edit_hash })) =
+                let Ok(Payload::Chat(ChatPayload::EditMessage { message, .. })) =
                     Payload::try_from_body(body)
                 else {
                     continue;
                 };
                 let op_hash = op.header.hash();
-                if valid_ops.contains(&op_hash) {
+                if let Some(ChatOp {
+                    kind: ChatOpKind::Edit(target),
+                    ..
+                }) = valid_ops.get(&op_hash)
+                {
                     edits.push(crate::chat::ValidEdit {
                         op_hash,
-                        target: edit_hash,
+                        target: *target,
                         text: message,
                     });
                 }

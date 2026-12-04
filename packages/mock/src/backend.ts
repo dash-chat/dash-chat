@@ -28,6 +28,8 @@ import {
 } from 'dash-chat-stores';
 import type { WifiNetwork } from 'tauri-plugin-wifi-api';
 
+import { hashOfMockOpReference, mockOpReference } from './op-reference';
+
 export interface Person {
 	agentId: AgentId;
 	deviceId: DeviceId;
@@ -221,7 +223,13 @@ export class MockBackend {
 			topic_id: topic,
 			auth,
 		};
-		const operation: Operation = { body, hash: hash(header), header };
+		const headerHash = hash(header);
+		const operation: Operation = {
+			body,
+			hash: headerHash,
+			header,
+			reference: mockOpReference(headerHash),
+		};
 		log.push(operation);
 		this.outbox.event('p2panda://new-operation', operation);
 		this.emitTombstonesOf(operation);
@@ -249,7 +257,14 @@ export class MockBackend {
 		return this.chatOperation(
 			author.deviceId,
 			chatId,
-			{ type: 'Message', payload: { message, media, reply } },
+			{
+				type: 'Message',
+				payload: {
+					message,
+					media,
+					reply: reply ? mockOpReference(reply) : undefined,
+				},
+			},
 			timestamp,
 		);
 	}
@@ -264,7 +279,7 @@ export class MockBackend {
 		return this.chatOperation(
 			author.deviceId,
 			chatId,
-			{ type: 'Reaction', payload: { emoji, target } },
+			{ type: 'Reaction', payload: { emoji, target: mockOpReference(target) } },
 			timestamp,
 		);
 	}
@@ -280,7 +295,10 @@ export class MockBackend {
 		return this.chatOperation(
 			author.deviceId,
 			chatId,
-			{ type: 'EditMessage', payload: { message, edit_hash: target } },
+			{
+				type: 'EditMessage',
+				payload: { message, target: mockOpReference(target) },
+			},
 			timestamp,
 		);
 	}
@@ -295,7 +313,10 @@ export class MockBackend {
 		return this.chatOperation(
 			author.deviceId,
 			chatId,
-			{ type: 'DeleteMessage', payload: { hashes } },
+			{
+				type: 'DeleteMessage',
+				payload: { targets: hashes.map(mockOpReference) },
+			},
 			timestamp,
 		);
 	}
@@ -606,16 +627,16 @@ export class MockBackend {
 					payload: {
 						message: args.message as string,
 						media: null,
-						reply: (args.reply as Hash | null) ?? undefined,
+						reply: args.reply ? mockOpReference(args.reply as Hash) : undefined,
 					},
 				});
 			case 'send_reaction':
 				this.writeToChat(args.chatId as ChatId, {
 					type: 'Reaction',
-					payload: args.content as Extract<
-						ChatPayload,
-						{ type: 'Reaction' }
-					>['payload'],
+					payload: {
+						emoji: args.emoji as string | null,
+						target: mockOpReference(args.target as Hash),
+					},
 				});
 				return undefined;
 			case 'edit_message':
@@ -623,17 +644,17 @@ export class MockBackend {
 					type: 'EditMessage',
 					payload: {
 						message: args.message as string,
-						edit_hash: args.editHash as Hash,
+						target: mockOpReference(args.editHash as Hash),
 					},
 				});
 			case 'delete_message':
 				return this.writeToChat(args.chatId as ChatId, {
 					type: 'DeleteMessage',
 					payload: {
-						hashes: this.myEditChain(
+						targets: this.myEditChain(
 							args.chatId as ChatId,
 							args.targetHash as Hash,
-						),
+						).map(mockOpReference),
 					},
 				});
 			case 'delete_message_for_me': {
@@ -709,7 +730,7 @@ export class MockBackend {
 			if (body?.type !== 'Chat' || body.payload.type !== 'EditMessage') {
 				return chain;
 			}
-			chain.push(body.payload.payload.edit_hash);
+			chain.push(hashOfMockOpReference(body.payload.payload.target));
 		}
 	}
 
@@ -721,7 +742,7 @@ export class MockBackend {
 			if (
 				body?.type === 'Chat' &&
 				body.payload.type === 'EditMessage' &&
-				closure.includes(body.payload.payload.edit_hash)
+				closure.includes(hashOfMockOpReference(body.payload.payload.target))
 			) {
 				closure.push(operation.hash);
 			}
@@ -733,8 +754,8 @@ export class MockBackend {
 		const tombstones: Tombstones = {};
 		for (const { body } of this.operationsOf(chatId)) {
 			if (body?.type === 'Chat' && body.payload.type === 'DeleteMessage') {
-				for (const deleted of body.payload.payload.hashes) {
-					tombstones[deleted] = 'DeletedForEveryone';
+				for (const deleted of body.payload.payload.targets) {
+					tombstones[hashOfMockOpReference(deleted)] = 'DeletedForEveryone';
 				}
 			}
 		}
@@ -761,7 +782,7 @@ export class MockBackend {
 				type: 'Tombstones',
 				payload: {
 					topic: header.topic_id,
-					hashes: body.payload.payload.hashes,
+					hashes: body.payload.payload.targets.map(hashOfMockOpReference),
 					reason: 'DeletedForEveryone',
 				},
 			});

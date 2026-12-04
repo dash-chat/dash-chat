@@ -1,19 +1,20 @@
-use p2panda::Hash;
 use p2panda_encryption::crypto::xchacha20::XAeadNonce;
 use p2panda_encryption::data_scheme::GroupSecretId;
 use serde::{Deserialize, Serialize};
+
+use crate::OpReference;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ChatMessageContentV1 {
     pub message: String,
     pub media: Option<MediaBundle>,
-    /// Hash of the operation this message replies to: a `Message` or
+    /// The operation this message replies to: a `Message` or
     /// `EditMessage` in the same topic (any author's log). When the target has
     /// been edited, an honest node replies to the latest edit it knows of.
     /// Absent on the wire for non-replies, so old clients keep decoding V1
     /// messages unchanged (and silently drop the reply on newer ones).
     #[serde(default)]
-    pub reply: Option<Hash>,
+    pub reply: Option<OpReference>,
     /// Lamport timestamp, used to ensure that new messages published after
     /// existing messages are ordered after them, regardless of wall timestamp.
     #[serde(default)]
@@ -242,7 +243,7 @@ impl ChatMessageContent {
     pub fn new(
         message: impl Into<String>,
         media: Option<MediaBundle>,
-        reply: Option<Hash>,
+        reply: Option<OpReference>,
         lamport: u64,
     ) -> Self {
         ChatMessageContentV1 {
@@ -270,8 +271,8 @@ impl ChatMessageContent {
         self.media.as_ref()
     }
 
-    pub fn reply(&self) -> Option<Hash> {
-        self.reply
+    pub fn reply(&self) -> Option<&OpReference> {
+        self.reply.as_ref()
     }
 }
 
@@ -289,8 +290,8 @@ pub struct ChatReaction {
     /// The emoji to react with.
     /// Use None to "remove" the prior reaction.
     pub emoji: Option<String>,
-    /// The hash of the header of the message being reacted to.
-    pub target: Hash,
+    /// The message being reacted to.
+    pub target: OpReference,
 }
 
 #[cfg(feature = "testing")]
@@ -341,20 +342,19 @@ mod tests {
     use p2panda_core::cbor::{decode_cbor, encode_cbor};
 
     use super::*;
+    use crate::HashFnId;
 
     #[test]
     fn chat_message_v1_reply_roundtrip() {
-        let target = Hash::from_bytes([7; 32]);
-        let v1 = ChatMessageContent::new("hello", None, Some(target), 0);
+        let target = OpReference {
+            hash_fn: HashFnId::ContentV1,
+            digest: vec![7; 32],
+        };
+        let v1 = ChatMessageContent::new("hello", None, Some(target.clone()), 0);
         let bytes = encode_cbor(&v1).unwrap();
         let decoded: ChatMessageContent = decode_cbor(bytes.as_slice()).unwrap();
         assert_eq!(decoded, v1);
-        assert_eq!(decoded.reply(), Some(target));
-
-        // The frontend reads the reply hash from JSON, where it must be a hex
-        // string (matching the `Hash` TS type), not a byte array.
-        let json = serde_json::to_value(&v1).unwrap();
-        assert_eq!(json["reply"], serde_json::json!(target.to_hex()));
+        assert_eq!(decoded.reply(), Some(&target));
     }
 
     #[test]

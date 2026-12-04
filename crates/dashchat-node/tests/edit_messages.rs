@@ -109,13 +109,7 @@ async fn cannot_edit_a_non_message_payload() {
 
     let msg = alice.send_message_raw(chat_id, "hi".into()).await.unwrap();
     let reaction = alice
-        .add_reaction(
-            chat_id,
-            ChatReaction {
-                emoji: Some("👍".into()),
-                target: msg.hash(),
-            },
-        )
+        .add_reaction(chat_id, msg.hash(), Some("👍".into()))
         .await
         .unwrap();
 
@@ -195,12 +189,13 @@ async fn competing_edits_resolve_deterministically_on_both_nodes() {
     // bypasses author-side validation. A conforming client can never publish
     // these, but a modified peer could — the receiver-side tie-break must still
     // make every node agree on the same survivor.
+    let original_reference = alice.op_reference(original.hash()).await.unwrap();
     let edit_a = alice
-        .edit_message_raw(chat_id, original.hash(), "edit-a")
+        .edit_message_raw(chat_id, original_reference.clone(), "edit-a")
         .await
         .unwrap();
     alice
-        .edit_message_raw(chat_id, original.hash(), "edit-b")
+        .edit_message_raw(chat_id, original_reference, "edit-b")
         .await
         .unwrap();
 
@@ -243,8 +238,9 @@ async fn receiver_ignores_invalid_edit() {
 
     // Bobbi injects an edit of alice's message, bypassing author-side
     // validation. He is not the author, so it must be ignored everywhere.
+    let reference = alice.op_reference(msg.hash()).await.unwrap();
     bobbi
-        .edit_message_raw(chat_id, msg.hash(), "hijacked")
+        .edit_message_raw(chat_id, reference, "hijacked")
         .await
         .unwrap();
 

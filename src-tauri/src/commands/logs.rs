@@ -1,5 +1,5 @@
 use dashchat_node::stores::Undecryptable;
-use dashchat_node::{DeviceId, Node, Payload, SeqNum, TopicId};
+use dashchat_node::{DeviceId, Node, OpReference, Payload, SeqNum, TopicId};
 use p2panda::operation::Header;
 use p2panda::{Hash, VerifyingKey};
 use p2panda_auth::group::GroupAction;
@@ -29,6 +29,9 @@ pub struct SimplifiedOperation {
     pub hash: Hash,
     pub header: SimplifiedHeader,
     pub body: Option<serde_json::Value>,
+    /// What payloads name this operation by. Kept when the body is deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<OpReference>,
     /// The operation has a payload, which does not decrypt.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub undecryptable: bool,
@@ -186,6 +189,7 @@ pub fn simplify(
     hash: Hash,
     header: Header,
     body: Result<Option<p2panda_core::Body>, Undecryptable>,
+    reference: Option<OpReference>,
 ) -> anyhow::Result<SimplifiedOperation> {
     let has_payload = !matches!(body, Ok(None));
     let body = match body {
@@ -201,6 +205,7 @@ pub fn simplify(
         undecryptable: has_payload && body.is_none(),
         header: SimplifiedHeader::from_header(topic, header),
         body,
+        reference,
     };
 
     Ok(operation)
@@ -223,11 +228,16 @@ pub async fn get_log(
         .await
         .map_err(|e| format!("Failed to get log: {e:?}"))?;
 
-    let simplified_log = log
-        .into_iter()
-        .map(|op| simplify(&node, topic_id, op.hash, op.header, op.body))
-        .collect::<anyhow::Result<Vec<SimplifiedOperation>>>()
-        .map_err(|err| format!("{err:?}"))?;
+    let mut simplified_log = Vec::with_capacity(log.len());
+    for op in log {
+        let reference = node
+            .recorded_op_reference(op.hash)
+            .await
+            .map_err(|err| format!("{err:?}"))?;
+        let simplified = simplify(&node, topic_id, op.hash, op.header, op.body, reference)
+            .map_err(|err| format!("{err:?}"))?;
+        simplified_log.push(simplified);
+    }
 
     Ok(simplified_log)
 }
