@@ -83,6 +83,9 @@ pub enum SystemNotification {
         hashes: BTreeSet<Hash>,
         reason: TombstoneReason,
     },
+    /// The contact request between us and `peer` was accepted, by either
+    /// side: `chat_id` is the space their direct chat takes place in.
+    DirectChatAccepted { peer: DeviceId, chat_id: ChatId },
     /// New delivery acknowledgements were recorded for a chat topic. `acks`
     /// carries only the entries that changed, already filtered to ackers of a
     /// different agent than the author, so consumers can fold it into their
@@ -603,7 +606,7 @@ impl Node {
                     .await?
                     .iter()
                     .any(|it| *it.topic == topic_id);
-                if !is_advertised_topic && !is_reply {
+                if !is_advertised_topic && !is_reply && author != self.device_id() {
                     // not for me (e.g. another scanner's request on a shared
                     // advertised inbox we only synced as an intermediary): ignore.
                     return Ok(());
@@ -618,11 +621,7 @@ impl Node {
                 match &invitation {
                     // One that reaches here sits outside its preaccept log.
                     InboxPlaintext::Preaccept { .. } => {}
-                    InboxPlaintext::ContactRequest {
-                        agent_id,
-                        keybundle,
-                        ..
-                    } => {
+                    InboxPlaintext::ContactRequest { keybundle, .. } => {
                         // A request arrived on our advertised inbox. Perform no
                         // network side-effects (bootstrap registration) and
                         // disclose nothing about us until the user explicitly
@@ -634,29 +633,24 @@ impl Node {
                         // the requester's agent_id directly rather than trusting
                         // the embedded QR code's agent_id.
                         if is_advertised_topic && author != self.device_id() {
-                            // Mutual add: if we also sent this peer a contact
-                            // request, their incoming request is an implicit
-                            // acceptance — complete the exchange automatically
-                            // rather than waiting for a manual tap. Spawned so we
-                            // don't await publishing (which needs this same
-                            // processor) and deadlock. A read-only node (the push
-                            // extension) leaves the accept to the app.
-                            if !self.config.read_only
-                                && self.has_outgoing_pending_request(author).await?
-                            {
-                                let node = self.clone();
-                                let agent_id = *agent_id;
-                                tokio::spawn(async move {
-                                    if let Err(err) = node.accept_contact(agent_id).await {
-                                        tracing::warn!(
-                                            ?err,
-                                            "failed to auto-accept mutual contact request"
-                                        );
-                                    }
-                                });
-                            }
-
                             self.save_keybundle(keybundle.clone()).await?;
+                        }
+                        // Mutual add: each of us requested the other in time,
+                        // so each request accepts the other and neither is
+                        // answered with a `ContactRequestAccept`. Whichever of
+                        // the two requests we process second gets us here. A
+                        // read-only node (the push extension) leaves this to
+                        // the app.
+                        let peer = self.sealed_peer(topic_id, author, sealed)?;
+                        let crossed = self
+                            .projection
+                            .requests_crossed(self.device_id(), peer)
+                            .await?;
+                        if crossed && !self.config.read_only {
+                            if let Some(agent_id) = self.lookup_contact(peer).await? {
+                                self.establish_contact(peer).await?;
+                                self.spawn_complete_accepted_request(peer, agent_id);
+                            }
                         }
                     }
                     InboxPlaintext::ContactRequestAccept {
@@ -692,33 +686,7 @@ impl Node {
                             // app, which re-processes this accept when it
                             // imports the extension's records.
                             if !self.config.read_only {
-                                let node = self.clone();
-                                let agent_id = *agent_id;
-                                tokio::spawn(async move {
-                                    // The accept op can be processed more than once
-                                    // (it is replayed when its ack fails), and each
-                                    // processing lands here; record the contact only
-                                    // the first time.
-                                    match node.accepted_contact_agent_ids().await {
-                                        Ok(ids) if ids.contains(&agent_id) => return,
-                                        Ok(_) => {}
-                                        Err(err) => {
-                                            tracing::warn!(
-                                                ?err,
-                                                "failed to check recorded contacts"
-                                            );
-                                            return;
-                                        }
-                                    }
-                                    if let Err(err) =
-                                        node.complete_accepted_request(author, agent_id).await
-                                    {
-                                        tracing::error!(
-                                            ?err,
-                                            "failed to complete our accepted contact request"
-                                        );
-                                    }
-                                });
+                                self.spawn_complete_accepted_request(author, *agent_id);
                             }
                         }
                     }
@@ -931,6 +899,26 @@ impl Node {
                 .await?;
         }
         Ok(())
+    }
+
+    /// [`Self::complete_accepted_request`], unless `agent_id` is a contact
+    /// already: what accepts a request can be processed more than once.
+    /// Spawned, because publishing needs the processor this is called from.
+    fn spawn_complete_accepted_request(&self, peer: DeviceId, agent_id: AgentId) {
+        let node = self.clone();
+        tokio::spawn(async move {
+            match node.accepted_contact_agent_ids().await {
+                Ok(ids) if ids.contains(&agent_id) => return,
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(?err, "failed to check recorded contacts");
+                    return;
+                }
+            }
+            if let Err(err) = node.complete_accepted_request(peer, agent_id).await {
+                tracing::error!(?err, "failed to complete an accepted contact request");
+            }
+        });
     }
 
     async fn notify_system_event(&self, event: SystemNotification) -> anyhow::Result<()> {
