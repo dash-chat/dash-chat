@@ -81,6 +81,7 @@ p2p = []
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 patchbay = "0.7"
+patchbay-utils = { workspace = true }
 ctor = "1"
 
 [lints]

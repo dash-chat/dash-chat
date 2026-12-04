@@ -60,62 +60,6 @@ pub async fn spawn_relay_mailbox(
     server
 }
 
-/// A standalone mailbox server with its own iroh endpoint and blob store, as
-/// the cloud mailbox runs. Stops when dropped.
-pub struct StandaloneMailbox {
-    pub url: String,
-    pub id: mailbox_client::MailboxId,
-    pub endpoint_addr: iroh::EndpointAddr,
-    _dir: tempfile::TempDir,
-    _stop: tokio::sync::oneshot::Sender<()>,
-}
-
-pub async fn spawn_standalone_mailbox() -> StandaloneMailbox {
-    spawn_standalone_mailbox_on(std::net::Ipv4Addr::LOCALHOST.into()).await
-}
-
-/// A standalone mailbox reachable at `ip`, for a mailbox other hosts dial.
-pub async fn spawn_standalone_mailbox_on(ip: std::net::IpAddr) -> StandaloneMailbox {
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("mailbox.redb");
-    let listener = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    tokio::spawn(async move {
-        let signal = async move {
-            let _ = stopped.await;
-        };
-        if let Err(err) = mailbox_server::spawn_server(
-            db_path,
-            listener,
-            *dashchat_utils::NETWORK_ID,
-            None,
-            signal,
-        )
-        .await
-        {
-            tracing::error!("standalone test mailbox failed: {err:?}");
-        }
-    });
-    wait_for_mailbox_health(&url).await;
-    let mailbox = ToyMailboxClient::<MailboxOperation>::connect(
-        &url,
-        iroh::SecretKey::generate().public(),
-        Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
-        mailbox_client::testing::noop_upload_lifecycle(),
-        Arc::new(mailbox_client::http_client().unwrap()),
-    )
-    .await
-    .unwrap();
-    StandaloneMailbox {
-        url,
-        id: mailbox_client::MailboxClient::id(&mailbox),
-        endpoint_addr: mailbox.endpoint_addr().clone(),
-        _dir: dir,
-        _stop: stop,
-    }
-}
-
 /// A TCP proxy in front of a mailbox's HTTP port, standing in for a sender's
 /// uplink to it: what the sender sends through it can be slowed down, and the
 /// connections open through it dropped.
@@ -236,4 +180,30 @@ pub fn inspection_client(
         mailbox_client::testing::noop_upload_lifecycle(),
         std::sync::Arc::new(mailbox_client::http_client().unwrap()),
     )
+}
+
+/// Registers `mailbox` on `node` the way the app registers the cloud mailbox.
+pub async fn add_mailbox(node: TestNode, mailbox: mailbox_server::test_utils::StandaloneMailbox) {
+    node.insert_peer_addr(mailbox.endpoint_addr.clone())
+        .await
+        .unwrap();
+    let client = ToyMailboxClient::<MailboxOperation>::new(
+        mailbox.endpoint_addr,
+        &mailbox.url,
+        node.endpoint_id(),
+        node.unfetched_blob_tracker(),
+        node.mailboxes.upload_tracker(),
+        node.http_client(),
+    )
+    .with_blob_reader(node.blob_reader())
+    .with_blob_pusher(node.blob_pusher().await);
+    node.add_mailbox_client(client).await;
+}
+
+pub fn config_fetching_blobs_as_the_app() -> dashchat_node::NodeConfig {
+    let mut config = dashchat_node::NodeConfig::testing();
+    // The test settings give a fetch 3 s, which carries next to nothing over a
+    // slow link.
+    config.blob_fetch = dashchat_utils::FetchConfig::default();
+    config
 }

@@ -40,10 +40,15 @@ iroh-blobs = "0.104.0"
 hex = "0.4"
 
 [features]
-test_utils = ["dep:axum-test", "dep:tempfile"]
+test_utils = ["dep:axum-test", "dep:tempfile", "dep:reqwest"]
 
 [dependencies.axum-test]
 version = "18"
+optional = true
+
+[dependencies.reqwest]
+version = "0.12"
+features = ["json"]
 optional = true
 
 [dependencies.tempfile]
