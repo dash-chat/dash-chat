@@ -81,6 +81,14 @@ impl Space {
         &self.tx
     }
 
+    /// Wait, for as long as it takes, until p2panda reports us joined.
+    pub async fn joined(&self) -> Result<(), StreamsError> {
+        match self.joined.clone().await {
+            Some(_) => Ok(()),
+            None => Err(StreamsError::SpaceNotJoined(self.topic)),
+        }
+    }
+
     /// Run a Space function on its own task and await it.
     ///
     /// p2panda's state futures are deep and can easily overflow the stack.

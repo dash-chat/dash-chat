@@ -48,7 +48,7 @@ use tokio::task::JoinHandle;
 use crate::OnlinePeers;
 use crate::chat::{
     ChatMessageContent, ChatOp, ChatOpKind, EditCandidate, ReplyCandidate, ValidChatOps,
-    collect_deletable_edit_chain, resolve_message_root,
+    collect_deletable_edit_chain, preferred_direct_chat_id, resolve_message_root,
 };
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
@@ -298,7 +298,6 @@ pub struct Node {
     message_ack_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
 
     // Items largely to do with creation of direct chat space
-    space_members_changed: Arc<tokio::sync::Notify>,
     direct_chat_admission: Arc<Mutex<()>>,
 
     device_group_topic: DeviceGroupId,
@@ -532,7 +531,6 @@ impl Node {
             network_change_handle: Default::default(),
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
-            space_members_changed: Default::default(),
             direct_chat_admission: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
@@ -878,15 +876,15 @@ impl Node {
     /// has requested contact.
     ///
     /// When both did, each created a space. Until the two get reconciled, both
-    /// sides settle on the one requested by the lower device id.
+    /// sides settle on the [`preferred_direct_chat_id`] of them.
     pub async fn direct_chat_id(&self, peer: DeviceId) -> anyhow::Result<Option<DirectChatId>> {
         let spaces = self.projection.direct_chat_spaces(peer).await?;
-        let preferred_requester = self.device_id().min(peer);
-        Ok(spaces
-            .iter()
-            .find(|(_, requester)| *requester == preferred_requester)
-            .or(spaces.first())
-            .map(|(space, _)| *space))
+        let space_ids: Vec<DirectChatId> = spaces.iter().map(|(space, _)| *space).collect();
+        match preferred_direct_chat_id(&space_ids) {
+            Some(space) => Ok(Some(space)),
+            // Our own request, if it has not been processed.
+            None => self.local_store.created_direct_chat_space(peer).await,
+        }
     }
 
     #[cfg(feature = "testing")]
@@ -960,13 +958,19 @@ impl Node {
             return Ok(());
         }
         let space = self.streams.space(chat_id.into()).await?;
+
         self.add_member_to_space(&space, *peer, AccessLevel::Write)
             .await?;
+        // TODO(ACID): Ensure the self-demotion happens ASAP if interrupted.
+        let myself = *self.device_id();
+        space
+            .run(async move |s| s.demote(myself, AccessLevel::Write).await)
+            .await??;
         Ok(())
     }
 
     /// Run [`Self::admit_to_direct_chat`] in the background, since the key
-    /// bundle of someone whose code we scanned only arrives with their answer.
+    /// bundle of someone whose code we scanned arrives via sync at a later time.
     pub(crate) async fn spawn_direct_chat_admission(&self, peer: DeviceId, chat_id: DirectChatId) {
         let node = self.clone();
         tokio::spawn(async move {
@@ -976,30 +980,13 @@ impl Node {
         });
     }
 
-    /// Wait until the creator of the space `chat_id` has added us to it.
-    async fn admitted_to_space(&self, chat_id: ChatId) -> anyhow::Result<()> {
-        loop {
-            let changed = self.space_members_changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            let members = self.space_members(chat_id.into()).await?;
-            if members
-                .iter()
-                .any(|(member, _)| *member == self.device_id())
-            {
-                return Ok(());
-            }
-            changed.await;
-        }
-    }
-
     /// Push our profile to a space once we are a member of it: until its
     /// creator has admitted us we cannot publish in it.
     async fn spawn_profile_push_once_admitted(&self, chat_id: ChatId) {
         let node = self.clone();
         tokio::spawn(async move {
             let pushed = async {
-                node.admitted_to_space(chat_id).await?;
+                node.streams.space(chat_id.into()).await?.joined().await?;
                 node.publish_my_profile_to(chat_id).await
             };
             if let Err(err) = pushed.await {

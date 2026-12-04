@@ -643,8 +643,13 @@ impl OpProjection {
                         self.save_agent_mapping(author, me).await?;
                         self.reduce_profile(author, profile, operation).await?
                     }
-                    DeviceGroupPayload::AddContact { agent_id, .. } => {
+                    DeviceGroupPayload::AddContact {
+                        agent_id,
+                        direct_chat_topic_id,
+                    } => {
                         self.ensure_agent(*agent_id).await?;
+                        self.register_contact_direct_chat(*agent_id, *direct_chat_topic_id)
+                            .await?;
                         None
                     }
                     // Our own contact request is sealed to its recipient, so
@@ -940,6 +945,32 @@ impl OpProjection {
         .bind(requester)
         .execute(&self.pool)
         .await?;
+        Ok(())
+    }
+
+    /// Record a contact's direct chat from our own contact marker, so the chat
+    /// outlives the contact request that named it, which expires with its inbox.
+    async fn register_contact_direct_chat(
+        &self,
+        agent_id: AgentId,
+        space: ChatId,
+    ) -> anyhow::Result<()> {
+        if self.direct_chat_peer(space).await?.is_some() {
+            return Ok(());
+        }
+        // TODO(ACID): the marker names neither the contact's device nor who
+        // requested. A replay without the request takes them as the requester,
+        // and records nothing if their device is not known either.
+        for peer in self.lookup_devices_by_agent_id(agent_id).await? {
+            sqlx::query(
+                "INSERT OR IGNORE INTO direct_chat_spaces (peer_device_id, space_id, requester_device_id) VALUES (?, ?, ?)",
+            )
+            .bind(peer)
+            .bind(space.to_vec())
+            .bind(peer)
+            .execute(&self.pool)
+            .await?;
+        }
         Ok(())
     }
 
@@ -1361,6 +1392,19 @@ mod tests {
             avatar: None,
             about: None,
         }
+    }
+
+    #[tokio::test]
+    async fn test_contact_marker_records_a_direct_chat_no_request_named() {
+        let db = projection().await;
+        let (peer, chat) = (device(10), ChatId::from_topic_id([7; 32].into()));
+        db.save_agent_mapping(peer, agent(1)).await.unwrap();
+
+        db.register_contact_direct_chat(agent(1), chat)
+            .await
+            .unwrap();
+
+        assert_eq!(db.direct_chat_peer(chat).await.unwrap(), Some(peer));
     }
 
     /// A profile only lands when newer than the device's, and an agent's
