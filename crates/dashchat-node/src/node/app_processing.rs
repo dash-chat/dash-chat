@@ -113,22 +113,32 @@ impl Node {
     }
 
     /// Create a space we own, persist it for restart, and import its mailbox stream.
-    ///
-    /// Idempotent, safe to repeat at any point of failure.
-    #[tracing::instrument(skip(self), fields(topic = ?topic.aliased()))]
-    pub(crate) async fn register_and_create_space<K: AutoRegisteredTopic>(
+    pub(crate) async fn create_and_register_space(&self) -> anyhow::Result<(ChatId, Space)> {
+        let (chat_id, space) = self.streams.create_space().await?;
+        self.register_created_space(chat_id, space).await
+    }
+
+    #[cfg(feature = "testing")]
+    pub(crate) async fn create_and_register_space_at(
         &self,
-        topic: Topic<K>,
-    ) -> anyhow::Result<Space> {
-        let space = if self.streams.has_space(*topic).await? {
-            self.streams.join_space(*topic).await?
-        } else {
-            self.streams.create_space(*topic).await?
-        };
-        self.local_store.register_space_as_subscribed(topic).await?;
-        self.import_mailbox_stream(*topic).await?;
-        self.notify_topic_subscribed(*topic).await;
-        Ok(space)
+        chat_id: ChatId,
+    ) -> anyhow::Result<(ChatId, Space)> {
+        let (_, space) = self.streams.create_space_at(*chat_id).await?;
+        self.register_created_space(chat_id, space).await
+    }
+
+    async fn register_created_space(
+        &self,
+        chat_id: ChatId,
+        space: Space,
+    ) -> anyhow::Result<(ChatId, Space)> {
+        let topic: TopicId = chat_id.into();
+        self.local_store
+            .register_space_as_subscribed(chat_id)
+            .await?;
+        self.import_mailbox_stream(topic).await?;
+        self.notify_topic_subscribed(topic).await;
+        Ok((chat_id, space))
     }
 
     pub(crate) async fn join_presence(&self, chat_id: ChatId) -> anyhow::Result<()> {
@@ -235,6 +245,7 @@ impl Node {
                             node.notify(SystemNotification::Membership { topic: topic.into(), header }.into());
                         }
                         Some(ProcessorEvent::SpaceMembersChanged { topic }) => {
+                            node.space_members_changed.notify_waiters();
                             if let Err(err) = node.notify_group_members_changed(topic).await {
                                 warn!(topic = ?topic.aliased(), ?err, "failed to announce a membership change");
                             }
@@ -689,32 +700,14 @@ impl Node {
                                             return;
                                         }
                                     }
-                                    let topic_id =
-                                        node.direct_chat_topic(crate::FakeAgentId::from(author));
-                                    if let Err(err) = node.join_space(topic_id).await {
+                                    if let Err(err) =
+                                        node.complete_accepted_request(author, agent_id).await
+                                    {
                                         tracing::error!(
                                             ?err,
-                                            "direct chat space was subscribed improperly, can't proceed"
-                                        );
-                                        return;
-                                    }
-                                    if let Err(err) =
-                                        node.publish_add_contact(agent_id, topic_id).await
-                                    {
-                                        tracing::warn!(?err, "failed to record accepted contact");
-                                        return;
-                                    }
-                                    if let Err(err) = node.publish_my_profile_to(topic_id).await {
-                                        tracing::warn!(
-                                            ?err,
-                                            "failed to push my profile to the new direct chat"
+                                            "failed to complete our accepted contact request"
                                         );
                                     }
-                                    // Messages they sent before we recorded the
-                                    // acceptance were processed but dropped by the
-                                    // ack filter; now that they are a contact,
-                                    // cover them.
-                                    node.mark_ack_topic_dirty(topic_id);
                                 });
                             }
                         }
@@ -728,7 +721,7 @@ impl Node {
                 // render time (the frontend applies the same rules), while the
                 // message carrying it is still processed and shown.
                 if let Some(reply) = m.reply() {
-                    let chat_id = ChatId::from_topic_id(topic)?;
+                    let chat_id = ChatId::from_topic_id(topic);
                     self.warn_if_reply_invalid(chat_id, hash, reply).await?;
                 }
 
@@ -746,7 +739,7 @@ impl Node {
                 // Mirror the author-side validation: an edit that breaks the
                 // linear-chain / authorship / window rules is ignored (not
                 // forwarded to the frontend) with a warning.
-                let chat_id = ChatId::from_topic_id(topic)?;
+                let chat_id = ChatId::from_topic_id(topic);
                 let Some(target) = self.resolve_op_reference(chat_id, target).await? else {
                     warn!(op = ?hash.aliased(), "ignoring edit of an unknown message");
                     return Ok(());
@@ -809,11 +802,7 @@ impl Node {
         if let Payload::Chat(chat_payload) = &payload {
             if !matches!(chat_payload, ChatPayload::MessageAck { .. }) && author != self.device_id()
             {
-                // Non-fatal: failing here must not fail (and so replay) the op.
-                match ChatId::from_topic_id(topic) {
-                    Ok(chat_id) => self.mark_ack_topic_dirty(chat_id),
-                    Err(err) => warn!(?err, "chat payload on non-chat topic; not marking for ack"),
-                }
+                self.mark_ack_topic_dirty(ChatId::from_topic_id(topic));
             }
         }
 
@@ -922,12 +911,9 @@ impl Node {
     }
 
     /// Tell the frontend a group chat's membership changed. Membership changes
-    /// of other spaces (direct chats, the device group — whose topic need not
-    /// even parse as a chat id) are of no interest to it.
+    /// of other spaces (direct chats, the device group) are of no interest to it.
     async fn notify_group_members_changed(&self, topic: TopicId) -> anyhow::Result<()> {
-        let Ok(chat_id) = ChatId::from_topic_id(topic) else {
-            return Ok(());
-        };
+        let chat_id = ChatId::from_topic_id(topic);
         if self.projection.is_group_chat(chat_id).await? {
             self.notify_system_event(SystemNotification::GroupMembersChanged { chat_id })
                 .await?;
