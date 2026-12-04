@@ -524,7 +524,6 @@ impl Node {
         source: &Source,
     ) -> anyhow::Result<()> {
         self.register_bootstrap(operation, source).await?;
-        let topic = operation.topic();
         let header = operation.processed().header();
 
         // If an operation is invalidated by the projection layer, we don't process it,
@@ -553,6 +552,16 @@ impl Node {
             }
         }
 
+        // A preaccept operation is processed as the chat operation it carries,
+        // in the direct chat it was written for.
+        let preaccept = self.preaccept_op(operation).await?;
+        let topic = match &preaccept {
+            Some(op) => op.chat_id.into(),
+            None => operation.topic(),
+        };
+        let preaccept_payload = preaccept.map(|op| Payload::Chat(op.payload));
+        let is_preaccept = preaccept_payload.is_some();
+
         // If a receiver is processing this, the tombstone may have been processed prior,
         // so we want to drop the payload now and not process it.
         if self.enforce_tombstone(topic, operation.id()).await? {
@@ -563,7 +572,7 @@ impl Node {
 
         let hash = operation.id();
         let author = DeviceId::from(operation.author());
-        let payload = operation.message();
+        let payload = preaccept_payload.as_ref().unwrap_or(operation.message());
 
         match &payload {
             Payload::Chat(ChatPayload::JoinGroup { chat_id, .. }) => {
@@ -607,6 +616,8 @@ impl Node {
                     }
                 };
                 match &invitation {
+                    // One that reaches here sits outside its preaccept log.
+                    InboxPlaintext::Preaccept { .. } => {}
                     InboxPlaintext::ContactRequest {
                         agent_id,
                         keybundle,
@@ -799,7 +810,9 @@ impl Node {
         }
 
         if let Payload::Chat(chat_payload) = &payload {
-            if !matches!(chat_payload, ChatPayload::MessageAck { .. }) && author != self.device_id()
+            if !matches!(chat_payload, ChatPayload::MessageAck { .. })
+                && author != self.device_id()
+                && !is_preaccept
             {
                 self.mark_ack_topic_dirty(ChatId::from_topic_id(topic));
             }
