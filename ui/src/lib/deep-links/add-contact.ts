@@ -30,6 +30,31 @@ export async function addContactFromDeepLink(
 	await addContactFromCode(contactsStore, code);
 }
 
+/** Add the contact behind `link` and open its chat. Throws an
+ * `AddContactError`. */
+export async function addContactFromLink(
+	contactsStore: ContactsStore,
+	link: string,
+): Promise<void> {
+	const code = extractCodeFromDeepLink(link.trim());
+	// Not `link`: whatever QR code was scanned would end up in the logs.
+	if (code === null) throw { kind: 'InvalidContactCode', message: '' };
+	await addContactAndOpenChat(contactsStore, code);
+}
+
+async function addContactAndOpenChat(
+	contactsStore: ContactsStore,
+	code: string,
+): Promise<void> {
+	addContactPending.value = true;
+	try {
+		const result = await contactsStore.client.addContact(code);
+		await goto(`/direct-chats/${result.chatId}`);
+	} finally {
+		addContactPending.value = false;
+	}
+}
+
 // A duplicate delivery of the same code (a re-delivered deep link, a double
 // tap) arrives while the first one is still being handled — drop it. A
 // genuine repeat click lands after handling finished and passes through.
@@ -41,36 +66,37 @@ export async function addContactFromCode(
 ): Promise<void> {
 	if (code === inFlightCode) return;
 	inFlightCode = code;
-	addContactPending.value = true;
 	try {
-		const result = await contactsStore.client.addContact(code);
-		await goto(`/direct-chats/${result.chatId}`);
+		await addContactAndOpenChat(contactsStore, code);
 	} catch (e) {
 		console.error(e);
-		const error = e as AddContactError;
-		switch (error.kind) {
-			case 'ProfileNotCreated':
-				showToast(m.errorAddContactProfileRequired(), 'error');
-				break;
-			case 'CannotAddSelf':
-				showToast(m.cantAddYourselfAsContact(), 'error');
-				break;
-			case 'InvalidContactCode':
-				showToast(m.errorAddContactInvalidLink(), 'error');
-				break;
-			case 'InitializeTopic':
-			case 'AuthorOperation':
-			case 'CreateQrCode':
-			case 'CreateDirectChat':
-			case 'StoreContact':
-				showToast(m.errorAddContact(), 'error');
-				break;
-			default:
-				showToast(m.errorUnexpected(), 'unexpected', e);
-		}
+		const message = addContactErrorMessage(e as AddContactError);
+		if (message === undefined) showToast(m.errorUnexpected(), 'unexpected', e);
+		else showToast(message, 'error');
 	} finally {
 		inFlightCode = null;
-		addContactPending.value = false;
+	}
+}
+
+/** `undefined` for an error the user can't act on, which is theirs to report. */
+export function addContactErrorMessage(
+	error: AddContactError,
+): string | undefined {
+	switch (error.kind) {
+		case 'ProfileNotCreated':
+			return m.errorAddContactProfileRequired();
+		case 'CannotAddSelf':
+			return m.cantAddYourselfAsContact();
+		case 'InvalidContactCode':
+			return m.errorAddContactInvalidLink();
+		case 'InitializeTopic':
+		case 'AuthorOperation':
+		case 'CreateQrCode':
+		case 'CreateDirectChat':
+		case 'StoreContact':
+			return m.errorAddContact();
+		default:
+			return undefined;
 	}
 }
 

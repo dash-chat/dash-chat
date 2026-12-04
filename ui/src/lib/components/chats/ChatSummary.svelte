@@ -113,6 +113,8 @@
 					</span>
 				{:else if summary.lastEvent.kind === 'contact_request'}
 					{m.messageRequest()}
+				{:else if summary.lastEvent.kind === 'contact_request_sent'}
+					{m.contactRequestSent()}
 				{:else if summary.lastEvent.kind === 'contact_added'}
 					{m.contactAccepted()}
 				{:else if summary.lastEvent.kind === 'message'}

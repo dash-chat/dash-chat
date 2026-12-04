@@ -47,8 +47,7 @@ async fn build_feedback(state: &SentryState, feedback: Feedback) -> anyhow::Resu
     };
     event.tags.insert("reason".into(), feedback.reason);
     let event = state
-        .client
-        .prepare_event(event, None)
+        .redacted_with_contact_email(event)
         .context("the feedback could not be redacted")?;
 
     let mut attachments = Vec::new();
@@ -117,7 +116,7 @@ mod tests {
 
     use tauri::async_runtime::block_on;
 
-    use crate::testing::plugin;
+    use crate::testing::{config, plugin, CONTACT_EMAIL};
 
     fn screenshot() -> Screenshot {
         Screenshot {
@@ -133,6 +132,10 @@ mod tests {
             screenshots,
             include_logs,
         };
+        serialized(state, feedback)
+    }
+
+    fn serialized(state: &SentryState, feedback: Feedback) -> String {
         let envelope = block_on(build_feedback(state, feedback)).expect("no envelope built");
         let mut bytes = Vec::new();
         envelope.to_writer(&mut bytes).unwrap();
@@ -176,6 +179,40 @@ mod tests {
             !neither.contains(r#""type":"attachment""#),
             "got: {neither}"
         );
+        assert!(!neither.contains(r#""user""#), "got: {neither}");
+    }
+
+    #[test]
+    fn a_feedback_carries_the_contact_email_and_no_other_address() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("app.log"), "mail from other@example.org\n").unwrap();
+        let mut config = config(dir.path());
+        config
+            .redact
+            .push(regex::Regex::new(r"[\w.+-]+@[\w-]+(\.[\w-]+)+").unwrap());
+        crate::contact_email::save(dir.path(), Some(CONTACT_EMAIL)).unwrap();
+        let state = SentryState::new(config);
+
+        let sent = serialized(
+            &state,
+            Feedback {
+                reason: "bug".into(),
+                message: "write to friend@example.org or me@example.org".into(),
+                screenshots: vec![],
+                include_logs: true,
+            },
+        );
+
+        assert!(
+            sent.contains(&format!(r#""user":{{"email":"{CONTACT_EMAIL}"}}"#)),
+            "got: {sent}"
+        );
+        assert!(
+            sent.contains(r#""message":"write to [REDACTED] or [REDACTED]""#),
+            "got: {sent}"
+        );
+        assert!(sent.contains("mail from [REDACTED]"), "got: {sent}");
+        assert_eq!(sent.matches(CONTACT_EMAIL).count(), 1, "got: {sent}");
     }
 
     #[test]

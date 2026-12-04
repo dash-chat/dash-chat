@@ -63,6 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(ServerConfig {
             disable_blob_http_upload: args.disable_blob_http_upload,
             disable_blob_fetch: args.disable_blob_fetch,
+            ..Default::default()
         }),
         signal,
     )

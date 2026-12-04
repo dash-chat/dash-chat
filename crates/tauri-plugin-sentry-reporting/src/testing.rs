@@ -24,6 +24,8 @@ pub(crate) fn config(dir: &Path) -> Config {
     }
 }
 
+pub(crate) const CONTACT_EMAIL: &str = "me@example.org";
+
 pub(crate) fn log_saying(body: &str) -> Log {
     Log {
         level: LogLevel::Info,

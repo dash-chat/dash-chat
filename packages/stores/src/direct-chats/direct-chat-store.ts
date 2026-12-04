@@ -206,7 +206,7 @@ export class DirectChatStore {
 						}
 					: outgoingRequest !== undefined
 						? {
-								kind: 'contact_request',
+								kind: 'contact_request_sent',
 								timestamp: outgoingRequest.timestamp,
 							}
 						: {

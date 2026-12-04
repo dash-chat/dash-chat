@@ -100,6 +100,8 @@ pnpm install
 This is a pnpm workspace with multiple packages:
 - **ui/**: Svelte 5 + TypeScript frontend (SvelteKit application)
 - **packages/stores/**: Shared TypeScript stores for state management
+- **packages/mock/**: The fake backend the browser preview and the translation scenes run on: it answers the Tauri commands, streams and events the app's real clients use, as the device of whoever it is constructed for
+- **packages/i18n-screenshots/**: Takes the screenshots translators see, with the keys of the strings each shows, and syncs them to Weblate
 - **e2e-tests/**: WebdriverIO E2E test suite
 - **crates/dashchat-node/**: Core p2p backend logic (Rust)
 - **crates/mailbox-server/**: HTTP server for offline message storage
@@ -151,7 +153,7 @@ The Rust workspace is one Cargo workspace covering the Tauri app crate (`src-tau
 - UI built with Konsta UI components (mobile-first design)
 - Internationalization using @inlang/paraglide-js
 - Image compression before upload
-- **iOS theme action buttons**: On actual iOS devices, primary action buttons (Save, Done, Create, Add, Next) appear as a `<Link>` in the Navbar's `right` snippet. On all other platforms (including macOS desktop), they appear as a bottom action pill: use the `FixedActionButton` component (`ui/src/lib/components/FixedActionButton.svelte`), which also glides with the virtual keyboard. Use `import { isIos } from '$lib/utils/environment'` and `{#if isIos}` in the navbar right snippet and `{#if !isIos}` around the `FixedActionButton`. Apply disabled styling via `rightClass="ios-right-disabled"` on the Navbar (defined in `app.css`).
+- **iOS theme action buttons**: On actual iOS devices, primary action buttons (Save, Done, Create, Add, Next) appear as a `<Link>` in the Navbar's `right` snippet. On all other platforms (including macOS desktop), they appear as a bottom action pill: use the `FixedActionButton` component (`ui/src/lib/components/FixedActionButton.svelte`), which also glides with the virtual keyboard. Use `import { isIos } from '$lib/utils/environment'` and `{#if isIos}` in the navbar right snippet and `{#if !isIos}` around the `FixedActionButton`. Apply disabled styling via `rightClass="ios-right-disabled"` on the Navbar (defined in `app.css`). The onboarding steps, Create Profile included, are the exception: they show one wide bottom button (`FixedActionButton` with `wide`) on every platform.
 
 ### Desktop Layout
 
@@ -167,11 +169,16 @@ Pages like `/`, `/settings`, and `/new-message` always render their mobile conte
 
 ### UI Navigation Map
 
-The app uses SvelteKit file-based routing. On first launch the user sees the Create Profile screen; after creating a profile the home page (`/`) is the root. The theme (Material or iOS) determines whether some actions use buttons/FABs (Material) or navbar links (iOS).
+The app uses SvelteKit file-based routing. On first launch the user walks through onboarding, which ends at the Create Profile screen; after creating a profile the home page (`/`) is the root. The theme (Material or iOS) determines whether some actions use buttons/FABs (Material) or navbar links (iOS).
 
 ```
-Create Profile (first launch only)
-  └─ / (Home — chat list)
+Onboarding (first launch only; steps of one component, not routes)
+  Welcome
+  └─ [continue] ──► Work In Progress
+       └─ [continue] ──► Stay connected (optional contact email)
+            ├─ [terms link] ──► Terms & Privacy Policy ──[back]──► Stay connected
+            └─ [continue] ──► Create Profile
+                 └─ [create] ──► / (Home — chat list)
 
 / (Home)
   ├─ [settings tab] ────── /settings          (bottom tab bar: Chats / Settings)
@@ -449,7 +456,11 @@ The `tauri-plugin-virtual-keyboard` plugin (source: `https://github.com/dash-cha
  
 ## Localization
 
-Translations managed through Weblate: https://hosted.weblate.org/projects/dash-chat
+Translations managed through Weblate: https://nuance.weblate.cloud/projects/dash-chat
+
+**Translation screenshots:** each string gets a screenshot on Weblate, taken by *scenes*: Playwright tests in a `scenes.ts` next to each route, written as `scene(name, { backend, route, prepare, device })` (`ui/src/lib/scenes/`): `backend` builds the `MockBackend` the app runs on (`demoBackend` and the other worlds in `ui/src/lib/demo/demo-world.ts`), the app opens at `route`, `prepare(page)` does what a user would, and the screenshot is taken. `just i18n screenshots` takes them all (`SCENES=a,b` for some, `--ui` to watch), saving to `.dbs/translation-screenshots/`; `just i18n sync-screenshots` also uploads them to Weblate (needs `WEBLATE_TOKEN`).
+
+**REQUIREMENT:** every string in `en.json` must be shown by a scene: the run fails on one that is not, unless it is listed in `ui/src/lib/scenes/strings-without-screenshot.json`. A listed string that a scene does show fails the run too, so the list only shrinks. When you add a string, add or extend a scene that shows it.
 
 **IMPORTANT:** Never modify non-English translation files. They are managed exclusively through Weblate and any manual changes will be overwritten. Only the English source strings (`en.json`) should be edited in code.
 

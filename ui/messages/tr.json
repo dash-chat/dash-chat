@@ -411,5 +411,7 @@
     "testBanner": "Erken erişim denemesi",
     "feedback": "Geri bildirim",
     "reportSent": "Bildirim gönderildi. Teşekkürler!",
-    "reportQueued": "Bildirim kaydedildi. Yeniden çevrim içi olduğunuzda gönderilecek."
+    "reportQueued": "Bildirim kaydedildi. Yeniden çevrim içi olduğunuzda gönderilecek.",
+    "developer": "Geliştirici ayarları",
+    "developerModeEnabled": "Geliştirici kipi açık"
 }

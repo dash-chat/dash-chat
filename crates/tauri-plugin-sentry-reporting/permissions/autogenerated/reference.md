@@ -9,6 +9,7 @@ Allows submitting error reports and feedback to Sentry.
 - `allow-pending-crash-report`
 - `allow-send-pending-crash-report`
 - `allow-discard-pending-crash-report`
+- `allow-set-contact-email`
 
 ## Permission Table
 
@@ -145,6 +146,32 @@ Enables the send_pending_crash_report command without any pre-configured scope.
 <td>
 
 Denies the send_pending_crash_report command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`sentry-reporting:allow-set-contact-email`
+
+</td>
+<td>
+
+Enables the set_contact_email command without any pre-configured scope.
+
+</td>
+</tr>
+
+<tr>
+<td>
+
+`sentry-reporting:deny-set-contact-email`
+
+</td>
+<td>
+
+Denies the set_contact_email command without any pre-configured scope.
 
 </td>
 </tr>

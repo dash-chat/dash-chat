@@ -9,6 +9,7 @@ use push_notifications_client::types::{FcmToken, TopicId, VerifyingKey};
 use push_notifications_server::driver::mem::MemDb;
 use push_notifications_server::fcm_client::{MockFcm, SendResult};
 use serde_json::json;
+use tokio_util::sync::CancellationToken;
 
 /// Starts a push notifications server with the given mock FCM on a random port.
 /// Returns the base URL (e.g. "http://127.0.0.1:12345").
@@ -47,6 +48,7 @@ async fn start_mailbox_server(
         push_tasks.clone(),
         blob_sync,
         mailbox_server::ServerConfig::default(),
+        CancellationToken::new(),
     );
     let config = TestServerConfig {
         transport: Some(Transport::HttpRandomPort),

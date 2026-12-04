@@ -690,13 +690,17 @@ impl OpProjection {
                     direct_chat_id,
                     ..
                 }) => {
-                    self.register_direct_chat_space(
-                        node.device_id(),
-                        author,
-                        node.device_id(),
-                        direct_chat_id,
-                    )
-                    .await?;
+                    // We open our own request too, but without its recipient:
+                    // its space is recorded from our `PendingContactRequest`.
+                    if author != node.device_id() {
+                        self.register_direct_chat_space(
+                            node.device_id(),
+                            author,
+                            node.device_id(),
+                            direct_chat_id,
+                        )
+                        .await?;
+                    }
                     Some(
                         self.introduce_agent(author, agent_id, &profile, operation)
                             .await?,
