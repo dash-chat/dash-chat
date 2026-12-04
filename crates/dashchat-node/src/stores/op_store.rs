@@ -126,6 +126,18 @@ impl OpStore {
         Ok(read.collect())
     }
 
+    /// The payload of `op` exactly as its author encoded it, decrypted if the operation was
+    /// published into a space. `None` when it carries no payload we can read.
+    pub(crate) async fn plaintext(
+        &self,
+        op: Operation,
+    ) -> anyhow::Result<Option<p2panda_core::Body>> {
+        match self.read(vec![op]).await?.pop() {
+            Some(read) => Ok(read.body?),
+            None => Ok(None),
+        }
+    }
+
     /// Decrypt the payload of each encrypted operation.
     //
     // TODO: once we have a projection of valid, processed operations that caches their plaintext,

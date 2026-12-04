@@ -18,6 +18,7 @@ mod id;
 pub mod mailbox;
 pub mod membership;
 mod online_peers;
+mod op_reference;
 
 pub mod compat;
 #[cfg(feature = "testing")]
@@ -40,6 +41,7 @@ pub use error::{
 pub use id::*;
 pub use node::{Node, NodeConfig, Notification, OpNotification, SystemNotification};
 pub use online_peers::OnlinePeers;
+pub use op_reference::{HashFnId, OpReference};
 pub use p2panda::SigningKey;
 pub use p2panda_spaces::ActorId;
 pub use payload::*;
