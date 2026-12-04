@@ -161,8 +161,8 @@ impl SimplifiedHeader {
 //     Ok(serde_json::Value::Array(values))
 // }
 
-/// The payload as the frontend reads it. `None` for an inbox message that is
-/// not addressed to this device.
+/// The payload as the frontend reads it. `None` for an inbox message this
+/// device neither sent nor was sent.
 fn readable_payload(
     node: &Node,
     topic: TopicId,
