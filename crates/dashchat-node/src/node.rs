@@ -301,6 +301,7 @@ pub struct Node {
 
     // Items largely to do with creation of direct chat space
     direct_chat_admission: Arc<Mutex<()>>,
+    preaccept_replay: Arc<Mutex<()>>,
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
@@ -534,6 +535,7 @@ impl Node {
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
             direct_chat_admission: Default::default(),
+            preaccept_replay: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
         };
@@ -2924,6 +2926,10 @@ impl Node {
             .await?
         {
             self.spawn_direct_chat_admission(peer, direct_chat_id).await;
+        }
+
+        for peer in self.projection.preaccept_peers().await? {
+            self.spawn_preaccept_replay(peer);
         }
 
         match self.chat_topics().await {
