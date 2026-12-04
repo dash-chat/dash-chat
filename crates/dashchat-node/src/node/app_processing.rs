@@ -643,6 +643,9 @@ impl Node {
                             // Neither answers with a `ContactRequestAccept`. A
                             // read-only node (the push extension) leaves this
                             // to the app.
+                            // TODO(ACID): decided on the wall clock, from the
+                            // local store: a rebuilt projection can't
+                            // recover it from operations.
                             if !self.config.read_only
                                 && self.has_outgoing_pending_request(author).await?
                             {
