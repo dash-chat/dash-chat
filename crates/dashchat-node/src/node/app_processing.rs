@@ -606,7 +606,7 @@ impl Node {
                     .await?
                     .iter()
                     .any(|it| *it.topic == topic_id);
-                if !is_advertised_topic && !is_reply {
+                if !is_advertised_topic && !is_reply && author != self.device_id() {
                     // not for me (e.g. another scanner's request on a shared
                     // advertised inbox we only synced as an intermediary): ignore.
                     return Ok(());
@@ -621,11 +621,7 @@ impl Node {
                 match &invitation {
                     // One that reaches here sits outside its preaccept log.
                     InboxPlaintext::Preaccept { .. } => {}
-                    InboxPlaintext::ContactRequest {
-                        agent_id,
-                        keybundle,
-                        ..
-                    } => {
+                    InboxPlaintext::ContactRequest { keybundle, .. } => {
                         // A request arrived on our advertised inbox. Perform no
                         // network side-effects (bootstrap registration) and
                         // disclose nothing about us until the user explicitly
@@ -638,24 +634,22 @@ impl Node {
                         // the embedded QR code's agent_id.
                         if is_advertised_topic && author != self.device_id() {
                             self.save_keybundle(keybundle.clone()).await?;
-                            // Mutual add: we sent this peer a request too, so
-                            // theirs accepts ours and ours accepts theirs.
-                            // Neither answers with a `ContactRequestAccept`. A
-                            // read-only node (the push extension) leaves this
-                            // to the app.
-                            // TODO(ACID): decided on the wall clock, from the
-                            // local store: a rebuilt projection can't
-                            // recover it from operations.
-                            if !self.config.read_only
-                                && self.has_outgoing_pending_request(author).await?
-                            {
-                                if let Some(accepted) =
-                                    self.projection.accept_direct_chat(author).await?
-                                {
-                                    self.notify_system_event(accepted).await?;
-                                }
-                                self.establish_contact(author).await?;
-                                self.spawn_complete_accepted_request(author, *agent_id);
+                        }
+                        // Mutual add: each of us requested the other in time,
+                        // so each request accepts the other and neither is
+                        // answered with a `ContactRequestAccept`. Whichever of
+                        // the two requests we process second gets us here. A
+                        // read-only node (the push extension) leaves this to
+                        // the app.
+                        let peer = self.sealed_peer(topic_id, author, sealed)?;
+                        let crossed = self
+                            .projection
+                            .requests_crossed(self.device_id(), peer)
+                            .await?;
+                        if crossed && !self.config.read_only {
+                            if let Some(agent_id) = self.lookup_contact(peer).await? {
+                                self.establish_contact(peer).await?;
+                                self.spawn_complete_accepted_request(peer, agent_id);
                             }
                         }
                     }

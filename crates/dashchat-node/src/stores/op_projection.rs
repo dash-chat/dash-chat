@@ -15,6 +15,12 @@ use crate::{
     TopicId, forward_edit_closure,
 };
 
+struct ContactRequestRecord {
+    space: ChatId,
+    requested_at: i64,
+    expires_at: i64,
+}
+
 /// The log on `inbox` in which `sender` writes to the inbox's owner before
 /// their contact request is accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +79,8 @@ const MIGRATIONS: &[&str] = &[
         peer_device_id BLOB NOT NULL,
         space_id BLOB NOT NULL,
         requester_device_id BLOB NOT NULL,
+        requested_at INTEGER,
+        expires_at INTEGER,
         PRIMARY KEY (peer_device_id, space_id)
     )",
     "CREATE TABLE IF NOT EXISTS accepted_direct_chats (
@@ -771,6 +779,7 @@ impl OpProjection {
                     agent_id,
                     profile,
                     direct_chat_id,
+                    expires_at,
                     ..
                 }) => {
                     let me = node.device_id();
@@ -778,7 +787,12 @@ impl OpProjection {
                     let recipient = if author == me { peer } else { me };
                     self.register_direct_chat_space(me, author, recipient, direct_chat_id)
                         .await?;
-                    events.extend(self.resettle_accepted_direct_chat(peer).await?);
+                    let requested_at = operation_timestamp(operation);
+                    self.record_contact_request(peer, author, requested_at, expires_at)
+                        .await?;
+                    if let Some(space) = self.crossed_requests_space(me, peer).await? {
+                        events.push(self.accept_direct_chat(peer, space).await?);
+                    }
                     Some(
                         self.introduce_agent(author, agent_id, &profile, operation)
                             .await?,
@@ -790,8 +804,8 @@ impl OpProjection {
                     let me = node.device_id();
                     let peer = node.0.sealed_peer(topic, author, sealed)?;
                     let requester = if author == me { peer } else { me };
-                    if self.has_requested_direct_chat(requester, peer).await? {
-                        events.extend(self.accept_direct_chat(peer).await?);
+                    if let Some(space) = self.answered_request_space(me, peer, requester).await? {
+                        events.push(self.accept_direct_chat(peer, space).await?);
                     }
                     Some(
                         self.introduce_agent(author, agent_id, &profile, operation)
@@ -1026,60 +1040,135 @@ impl OpProjection {
         Ok(())
     }
 
-    /// The contact request between us and `peer` is accepted: settle on the
-    /// space of our direct chat, the preferred one when each of us requested.
+    /// The contact request between us and `peer` is accepted: settle on
+    /// `space` for our direct chat, for good.
     ///
     /// This is the one place a direct chat becomes accepted. Both sides get
     /// here by reducing the `ContactRequestAccept`, the owner its own; two who
-    /// requested each other get here already when the other's request arrives.
-    pub async fn accept_direct_chat(
+    /// requested each other get here by reducing the second of the requests.
+    async fn accept_direct_chat(
         &self,
         peer: DeviceId,
-    ) -> anyhow::Result<Option<SystemNotification>> {
-        let spaces: Vec<ChatId> = self
-            .direct_chat_spaces(peer)
-            .await?
-            .into_iter()
-            .map(|(space, _)| space)
-            .collect();
-        let Some(chat_id) = crate::preferred_direct_chat_id(&spaces) else {
-            return Ok(None);
-        };
+        space: ChatId,
+    ) -> anyhow::Result<SystemNotification> {
         sqlx::query(
-            "INSERT OR REPLACE INTO accepted_direct_chats (peer_device_id, space_id) VALUES (?, ?)",
+            "INSERT OR IGNORE INTO accepted_direct_chats (peer_device_id, space_id) VALUES (?, ?)",
         )
         .bind(peer)
-        .bind(chat_id.to_vec())
+        .bind(space.to_vec())
         .execute(&self.pool)
         .await?;
-        Ok(Some(SystemNotification::DirectChatAccepted {
-            peer,
-            chat_id,
-        }))
+        let chat_id = self.accepted_direct_chat(peer).await?.unwrap_or(space);
+        Ok(SystemNotification::DirectChatAccepted { peer, chat_id })
     }
 
-    /// Settle again on the space of an accepted direct chat, after a request
-    /// that arrived later than its acceptance named another one.
-    async fn resettle_accepted_direct_chat(
+    /// The space and validity of the contact request `requester` sent in our
+    /// direct chat with `peer`.
+    async fn contact_request(
         &self,
         peer: DeviceId,
-    ) -> anyhow::Result<Option<SystemNotification>> {
-        let Some(settled) = self.accepted_direct_chat(peer).await? else {
+        requester: DeviceId,
+    ) -> anyhow::Result<Option<ContactRequestRecord>> {
+        let row: Option<(Topic<crate::topic::kind::Untyped>, i64, i64)> = sqlx::query_as(
+            "SELECT space_id, requested_at, expires_at FROM direct_chat_spaces WHERE peer_device_id = ? AND requester_device_id = ? AND requested_at IS NOT NULL",
+        )
+        .bind(peer)
+        .bind(requester)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(
+            row.map(|(space, requested_at, expires_at)| ContactRequestRecord {
+                space: ChatId::from_topic_id(TopicId::from(space)),
+                requested_at,
+                expires_at,
+            }),
+        )
+    }
+
+    async fn record_contact_request(
+        &self,
+        peer: DeviceId,
+        requester: DeviceId,
+        requested_at: u64,
+        expires_at: u64,
+    ) -> anyhow::Result<()> {
+        let requested_at = i64::try_from(requested_at).unwrap_or(i64::MAX);
+        sqlx::query(
+            "UPDATE direct_chat_spaces SET requested_at = ?, expires_at = ? WHERE peer_device_id = ? AND requester_device_id = ? AND (requested_at IS NULL OR requested_at < ?)",
+        )
+        .bind(requested_at)
+        .bind(i64::try_from(expires_at).unwrap_or(i64::MAX))
+        .bind(peer)
+        .bind(requester)
+        .bind(requested_at)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// The space two requests that crossed settle on: each of us requested the
+    /// other before the other's request expired, so each request accepts the
+    /// other, and neither is answered with a `ContactRequestAccept`.
+    async fn crossed_requests_space(
+        &self,
+        my_device: DeviceId,
+        peer: DeviceId,
+    ) -> anyhow::Result<Option<ChatId>> {
+        let (Some(mine), Some(theirs)) = (
+            self.contact_request(peer, my_device).await?,
+            self.contact_request(peer, peer).await?,
+        ) else {
             return Ok(None);
         };
-        let accepted = self.accept_direct_chat(peer).await?;
-        Ok(accepted.filter(|event| {
-            !matches!(event, SystemNotification::DirectChatAccepted { chat_id, .. } if *chat_id == settled)
-        }))
+        let crossed =
+            mine.requested_at <= theirs.expires_at && theirs.requested_at <= mine.expires_at;
+        Ok(crossed
+            .then(|| crate::preferred_direct_chat_id(&[mine.space, theirs.space]))
+            .flatten())
     }
 
-    async fn has_requested_direct_chat(
+    pub async fn requests_crossed(
         &self,
-        requester: DeviceId,
+        my_device: DeviceId,
         peer: DeviceId,
     ) -> anyhow::Result<bool> {
-        let spaces = self.direct_chat_spaces(peer).await?;
-        Ok(spaces.iter().any(|(_, by)| *by == requester))
+        Ok(self
+            .crossed_requests_space(my_device, peer)
+            .await?
+            .is_some())
+    }
+
+    /// The space of `requester`'s request, when the other of us two may still
+    /// accept it: a request the other wrote after it expired has replaced it.
+    async fn answered_request_space(
+        &self,
+        my_device: DeviceId,
+        peer: DeviceId,
+        requester: DeviceId,
+    ) -> anyhow::Result<Option<ChatId>> {
+        let Some(request) = self.contact_request(peer, requester).await? else {
+            return Ok(None);
+        };
+        let acceptor = if requester == my_device {
+            peer
+        } else {
+            my_device
+        };
+        let replaced = self
+            .contact_request(peer, acceptor)
+            .await?
+            .is_some_and(|later| later.requested_at > request.expires_at);
+        Ok((!replaced).then_some(request.space))
+    }
+
+    /// Whether we may still accept the contact request `peer` sent us.
+    pub async fn can_accept_request(
+        &self,
+        my_device: DeviceId,
+        peer: DeviceId,
+    ) -> anyhow::Result<bool> {
+        let space = self.answered_request_space(my_device, peer, peer).await?;
+        Ok(space.is_some())
     }
 
     /// Record the space a contact request names for the direct chat between its

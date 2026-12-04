@@ -249,7 +249,13 @@ async fn crossed_requests_settle_both_sides_on_the_same_space() {
     wait_for_accepted_chat(&alice, &bobbi, chat).await;
     wait_for_accepted_chat(&bobbi, &alice, chat).await;
 
-    for (node, peer) in [(&alice, &bobbi), (&bobbi, &alice)] {
+    assert_contacts_without_an_accept(&alice, &bobbi).await;
+}
+
+/// Both become contacts of each other, and neither published a
+/// `ContactRequestAccept` to get there.
+async fn assert_contacts_without_an_accept(alice: &TestNode, bobbi: &TestNode) {
+    for (node, peer) in [(alice, bobbi), (bobbi, alice)] {
         PollConfig::seconds(20)
             .wait_for(|| async {
                 let contacts = node.get_contacts().await.unwrap();
@@ -269,4 +275,65 @@ async fn crossed_requests_settle_both_sides_on_the_same_space() {
             assert!(accepts.is_empty(), "a request already accepts the other's");
         }
     }
+}
+
+async fn wait_for_request_from(node: &TestNode, requester: &TestNode) {
+    PollConfig::seconds(20)
+        .wait_for(|| async {
+            let known = node.lookup_contact(requester.device_id()).await.unwrap();
+            known.map(|_| ()).ok_or("the request never arrived")
+        })
+        .await
+        .unwrap();
+}
+
+/// Alice has Bobbi's request and scans his code instead of tapping accept:
+/// her request accepts his, on her side as much as on his.
+#[tokio::test(flavor = "multi_thread")]
+async fn scanning_someone_who_requested_us_accepts_them() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let bobbi_chat = request_contact(&bobbi, &alice).await;
+    wait_for_request_from(&alice, &bobbi).await;
+
+    let alice_chat = request_contact(&alice, &bobbi).await;
+
+    let chat = preferred_direct_chat_id(&[alice_chat, bobbi_chat]).unwrap();
+    wait_for_accepted_chat(&alice, &bobbi, chat).await;
+    wait_for_accepted_chat(&bobbi, &alice, chat).await;
+    assert_contacts_without_an_accept(&alice, &bobbi).await;
+}
+
+/// Bobbi's request expired before Alice wrote hers, so the two did not
+/// cross: hers replaces his, and is the only one left to accept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_written_after_the_others_expired_replaces_it() {
+    let mailbox = Mailbox::new();
+    let mut config = NodeConfig::testing().no_p2p().no_blob_sync();
+    config.contact_code_expiry = chrono::Duration::seconds(1);
+    let alice = TestNode::new(config.clone(), "alice")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    let bobbi = TestNode::new(config, "bobbi")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    request_contact(&bobbi, &alice).await;
+    wait_for_request_from(&alice, &bobbi).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let alice_chat = request_contact(&alice, &bobbi).await;
+    wait_for_request_from(&bobbi, &alice).await;
+
+    for (node, peer) in [(&alice, &bobbi), (&bobbi, &alice)] {
+        let accepted = node.accepted_direct_chat(peer.device_id()).await.unwrap();
+        assert_eq!(accepted, None);
+    }
+    alice.accept_contact(bobbi.agent_id()).await.unwrap_err();
+
+    bobbi.accept_contact(alice.agent_id()).await.unwrap();
+
+    wait_for_accepted_chat(&alice, &bobbi, alice_chat).await;
+    wait_for_accepted_chat(&bobbi, &alice, alice_chat).await;
 }

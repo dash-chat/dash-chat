@@ -2319,6 +2319,12 @@ impl Node {
                     agent_id: self.agent_id(),
                     reply_topic: reply_inbox.topic.clone(),
                     direct_chat_id: direct_chat_topic_id,
+                    expires_at: u64::from(p2panda_core::Timestamp::now())
+                        + self
+                            .config
+                            .contact_code_expiry
+                            .num_microseconds()
+                            .unwrap_or(0) as u64,
                 },
             )
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
@@ -2407,6 +2413,17 @@ impl Node {
                     agent_id.aliased()
                 ))
             })?;
+        if !self
+            .projection
+            .can_accept_request(self.device_id(), device_pubkey)
+            .await
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?
+        {
+            return Err(AddContactError::CreateDirectChat(format!(
+                "the contact request of agent {:?} was replaced by ours",
+                agent_id.aliased()
+            )));
+        }
         self.establish_contact(device_pubkey).await?;
 
         // Reply to the requester with our profile over their private reply
@@ -3437,6 +3454,7 @@ mod forged_contact_request_tests {
                             agent_id: bobbi.agent_id(),
                             reply_topic: Topic::inbox(),
                             direct_chat_id: Topic::random(),
+                            expires_at: u64::MAX,
                         },
                     )
                     .unwrap(),
@@ -3498,6 +3516,7 @@ mod forged_contact_request_tests {
                             agent_id: mallory.agent_id(),
                             reply_topic: alice_inbox.topic,
                             direct_chat_id: Topic::random(),
+                            expires_at: u64::MAX,
                         },
                     )
                     .unwrap(),
