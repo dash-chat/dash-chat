@@ -5,16 +5,11 @@
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use std::sync::Arc;
-
-use dashchat_utils::blob_sync::BlobDownloader;
 use dashchat_utils::local_hub::LocalHubRegistry;
 use iroh::EndpointId;
 use iroh_blobs::BlobsProtocol;
-use mailbox_server::{encode_mailbox_id, BlobSync, FetchConfig, ServerConfig};
-use tokio::sync::mpsc::UnboundedSender;
+use mailbox_server::{encode_mailbox_id, BlobSync, ServerConfig};
 
 pub use local_hub_discovery::LocalHubAnnouncementService;
 
@@ -51,17 +46,6 @@ impl LocalMailboxServer {
     }
 }
 
-/// Parameters for the local mailbox server's blob synchronization layer.
-#[derive(Clone)]
-pub struct BlobSyncConfig {
-    pub protocol: BlobsProtocol,
-    pub downloader: Arc<dyn BlobDownloader>,
-    pub fetch_config: Option<FetchConfig>,
-    /// How long the mailbox defers dialing a blob's source after an announce that
-    /// expects an inline upload; `None` uses the production default.
-    pub upload_grace: Option<Duration>,
-}
-
 /// Spawn an in-process mailbox server sharing the given iroh endpoint and
 /// blob store, so it serves blobs from the same store over the same endpoint. The
 /// server is announced on the LAN via mDNS so peers can discover it and
@@ -76,9 +60,8 @@ pub struct BlobSyncConfig {
 /// authorization loop guards.
 pub async fn spawn_local_mailbox_server(
     db_path: PathBuf,
-    blob_sync_config: BlobSyncConfig,
+    blobs: BlobsProtocol,
     endpoint: iroh::Endpoint,
-    peer_addr_tx: UnboundedSender<iroh::EndpointAddr>,
     local_hub_registry: LocalHubRegistry,
 ) -> anyhow::Result<LocalMailboxServer> {
     let (listener, port) = {
@@ -90,18 +73,7 @@ pub async fn spawn_local_mailbox_server(
     // Captured before `endpoint` is moved into the blob sync.
     let endpoint_id = endpoint.id();
 
-    let mut blob_sync = BlobSync::shared(
-        blob_sync_config.protocol,
-        blob_sync_config.downloader,
-        endpoint,
-        peer_addr_tx,
-    );
-    if let Some(fetch_config) = blob_sync_config.fetch_config {
-        blob_sync = blob_sync.with_fetch_config(fetch_config);
-    }
-    if let Some(upload_grace) = blob_sync_config.upload_grace {
-        blob_sync = blob_sync.with_upload_grace(upload_grace);
-    }
+    let blob_sync = BlobSync::shared(blobs, endpoint);
 
     let (stop_signal, stop_signal_rx) = tokio::sync::oneshot::channel::<()>();
 

@@ -47,17 +47,7 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
     let mailbox_dir = tempfile::tempdir().unwrap();
     let db_path = mailbox_dir.path().join("mailbox.redb");
 
-    let server = common::spawn_relay_mailbox(
-        &relay,
-        db_path,
-        mailbox_server::FetchConfig {
-            concurrency: 4,
-            attempt_timeout: Duration::from_secs(10),
-            pass_interval: Duration::from_secs(2),
-            retry_cooldown: Duration::from_secs(2),
-        },
-    )
-    .await;
+    let server = common::spawn_relay_mailbox(&relay, db_path).await;
     let url = server.url.clone();
 
     // Alice and Bobbi, both pointing their toy mailbox client at the relay's
@@ -68,14 +58,17 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
     // the `new_at_path` restart below.
     let alice = TestNode::new(config.clone(), "alice").await;
     alice
-        .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            mailbox_id.clone(),
-            &url,
-            alice.endpoint_id(),
-            std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
-            alice.mailboxes.upload_tracker(),
-            alice.http_client(),
-        ))
+        .add_mailbox_client(
+            ToyMailboxClient::<MailboxOperation>::new(
+                mailbox_id.clone(),
+                &url,
+                alice.endpoint_id(),
+                std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
+                alice.mailboxes.upload_tracker(),
+                alice.http_client(),
+            )
+            .with_blob_reader(alice.blob_reader()),
+        )
         .await;
     let bobbi = TestNode::new(config.clone(), "bobbi").await;
     bobbi
@@ -89,12 +82,10 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
         ))
         .await;
 
-    // Simulate alice and bobbi discovering the relay's address over mDNS
-    // and announcing their own address to the relay, but not to each other.
+    // Simulate alice and bobbi discovering the relay's address over mDNS, but
+    // not each other's.
     teach_peers(&alice, [&relay]).await.unwrap();
     teach_peers(&bobbi, [&relay]).await.unwrap();
-    alice.register_with_mailbox(&url).await.unwrap();
-    bobbi.register_with_mailbox(&url).await.unwrap();
 
     // Establish contact while both are online (no media exchanged yet).
     alice
@@ -241,17 +232,10 @@ async fn mailbox_gains_blob_without_needing_to_fetch_it() {
     let mailbox_dir = tempfile::tempdir().unwrap();
     let db_path = mailbox_dir.path().join("mailbox.redb");
 
-    let (peer_addr_tx, _peer_addr_rx) = tokio::sync::mpsc::unbounded_channel();
     let server = mailbox_local_server::spawn_local_mailbox_server(
         db_path,
-        mailbox_local_server::BlobSyncConfig {
-            protocol: relay.blobs(),
-            downloader: relay.blob_downloader(),
-            fetch_config: None, // default fetch config: the fetch backstop may run but the upload arrives first
-            upload_grace: Some(common::TEST_UPLOAD_GRACE),
-        },
+        relay.blobs(),
         relay.iroh_endpoint().await.unwrap(),
-        peer_addr_tx,
         relay.config.local_hub_registry.clone(),
     )
     .await
@@ -393,74 +377,6 @@ async fn node_inserts_peer_addr_into_address_book() {
         .expect("inserting a peer addr into the address book should succeed");
 }
 
-/// The standalone mailbox server's blob fetch loop can reach a peer after that
-/// peer's `EndpointAddr` is registered via `BlobSync::add_peer_addr` (which is
-/// what `POST /peers/register` calls under the hood). Without the registration
-/// the downloader only knows the peer's EndpointId and cannot dial it.
-#[tokio::test(flavor = "multi_thread")]
-async fn blob_fetch_succeeds_after_peer_addr_registration() {
-    use dashchat_utils::FetchConfig;
-    use mailbox_server::BlobSync;
-
-    let poll = PollConfig::default();
-
-    // Sender: a standalone BlobSync endpoint that stores a blob.
-    let sender_dir = tempfile::tempdir().unwrap();
-    let sender = BlobSync::new(
-        iroh::SecretKey::generate(),
-        sender_dir.path().join("blobs"),
-        None,
-        *dashchat_utils::NETWORK_ID,
-    )
-    .await
-    .unwrap();
-    let blob_data = unique_blob_bytes(b"peer-addr-registration-test".to_vec());
-    let tag = sender.blobs.add_bytes(blob_data.clone()).await.unwrap();
-    let hash = tag.hash;
-    let sender_id = sender.endpoint_id();
-    let sender_addr = sender.endpoint_addr();
-
-    // Standalone mailbox: its own endpoint, separate blob store.
-    let mb_dir = tempfile::tempdir().unwrap();
-    let mailbox = BlobSync::new(
-        iroh::SecretKey::generate(),
-        mb_dir.path().join("blobs"),
-        None,
-        *dashchat_utils::NETWORK_ID,
-    )
-    .await
-    .unwrap();
-
-    // Register the sender's dialing address. Without this the mailbox knows
-    // the sender only by EndpointId and the fetch will fail to connect.
-    mailbox.add_peer_addr(sender_addr);
-
-    // Enqueue the blob for download from the sender.
-    mailbox.fetch_pool().add_source(hash, sender_id).await;
-
-    let _fetch_handle = mailbox.spawn_fetch_loop(FetchConfig {
-        concurrency: 1,
-        pass_interval: Duration::from_millis(100),
-        attempt_timeout: Duration::from_secs(5),
-        retry_cooldown: Duration::from_millis(100),
-    });
-
-    poll.wait_for(|| async {
-        mailbox
-            .blobs
-            .has(hash)
-            .await
-            .unwrap_or(false)
-            .then_some(())
-            .ok_or("mailbox has not fetched the blob from the sender yet")
-    })
-    .await
-    .unwrap();
-
-    let fetched = mailbox.blobs.get_bytes(hash).await.unwrap();
-    assert_eq!(fetched.as_ref(), blob_data.as_slice());
-}
-
 /// The iroh blob push transport carries a blob to the mailbox: a client with
 /// a pusher wired pushes a blob directly (no publish, so the HTTP upload path
 /// never runs) and it lands in the mailbox's store.
@@ -477,17 +393,10 @@ async fn push_blob_delivers_to_mailbox_over_iroh() {
     let mailbox_dir = tempfile::tempdir().unwrap();
     let db_path = mailbox_dir.path().join("mailbox.redb");
 
-    let (peer_addr_tx, _peer_addr_rx) = tokio::sync::mpsc::unbounded_channel();
     let server = mailbox_local_server::spawn_local_mailbox_server(
         db_path,
-        mailbox_local_server::BlobSyncConfig {
-            protocol: relay.blobs(),
-            downloader: relay.blob_downloader(),
-            fetch_config: None,
-            upload_grace: Some(common::TEST_UPLOAD_GRACE),
-        },
+        relay.blobs(),
         relay.iroh_endpoint().await.unwrap(),
-        peer_addr_tx,
         relay.config.local_hub_registry.clone(),
     )
     .await
@@ -562,36 +471,23 @@ async fn pushed_blob_is_retention_tagged() {
     .unwrap();
 
     // Sender holding a blob the mailbox does not.
-    let sender_dir = tempfile::tempdir().unwrap();
-    let sender = BlobSync::new(
-        iroh::SecretKey::generate(),
-        sender_dir.path().join("blobs"),
-        None,
-        *dashchat_utils::NETWORK_ID,
-    )
-    .await
-    .unwrap();
+    let sender = TestNode::new(NodeConfig::testing(), "sender").await;
     let blob_data = unique_blob_bytes(b"pushed-blob-tagging-test".to_vec());
     let hash = sender
-        .blobs
+        .blobs()
         .add_bytes(blob_data.clone())
         .await
         .unwrap()
         .hash;
 
     // The push dials the mailbox by EndpointId; teach the sender its address.
-    sender.add_peer_addr(mailbox.endpoint_addr());
+    sender
+        .insert_peer_addr(mailbox.endpoint_addr())
+        .await
+        .unwrap();
 
     let mailbox_id = mailbox_server::encode_mailbox_id(mailbox.endpoint_id());
-    let alpn = p2panda_net::hash_protocol_id_with_network_id(
-        iroh_blobs::ALPN,
-        *dashchat_utils::NETWORK_ID,
-    );
-    let pusher = mailbox_client::IrohPusher::new(
-        sender.endpoint().clone(),
-        sender.blobs.store().clone(),
-        alpn,
-    );
+    let pusher = sender.blob_pusher().await.expect("a networked node pushes");
     pusher.push_blob(&mailbox_id, hash).await.unwrap();
 
     // push_blob resolves once the mailbox reports the blob complete; the tag
@@ -627,31 +523,18 @@ async fn oversized_pushed_blob_is_not_retention_tagged() {
     .await
     .unwrap();
 
-    let sender_dir = tempfile::tempdir().unwrap();
-    let sender = BlobSync::new(
-        iroh::SecretKey::generate(),
-        sender_dir.path().join("blobs"),
-        None,
-        *dashchat_utils::NETWORK_ID,
-    )
-    .await
-    .unwrap();
+    let sender = TestNode::new(NodeConfig::testing(), "sender").await;
     let blob_data = vec![7u8; (dashchat_utils::blob_sync::MAX_BLOB_BYTES + 1) as usize];
-    let hash = sender.blobs.add_bytes(blob_data).await.unwrap().hash;
+    let hash = sender.blobs().add_bytes(blob_data).await.unwrap().hash;
 
     // The push dials the mailbox by EndpointId; teach the sender its address.
-    sender.add_peer_addr(mailbox.endpoint_addr());
+    sender
+        .insert_peer_addr(mailbox.endpoint_addr())
+        .await
+        .unwrap();
 
     let mailbox_id = mailbox_server::encode_mailbox_id(mailbox.endpoint_id());
-    let alpn = p2panda_net::hash_protocol_id_with_network_id(
-        iroh_blobs::ALPN,
-        *dashchat_utils::NETWORK_ID,
-    );
-    let pusher = mailbox_client::IrohPusher::new(
-        sender.endpoint().clone(),
-        sender.blobs.store().clone(),
-        alpn,
-    );
+    let pusher = sender.blob_pusher().await.expect("a networked node pushes");
     pusher.push_blob(&mailbox_id, hash).await.unwrap();
 
     // The bytes landed; the cap only withholds the retention tag.

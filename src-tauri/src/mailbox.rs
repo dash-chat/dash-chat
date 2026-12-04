@@ -2,11 +2,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
 use local_hub_discovery::{DiscoveredHub, LocalHubDiscoveryService};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::watch;
 use tokio_util::task::AbortOnDropHandle;
 
-/// How long a hub that did not take our address waits before we try again.
-const HAND_OVER_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+/// How long before a hub whose address we failed to learn is asked again.
+const LEARN_ADDR_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(crate) const PRODUCTION_MAILBOX_URL: &str = "https://mailbox.production.darksoil.studio";
 
@@ -75,8 +75,7 @@ pub(crate) async fn probe_cloud_mailbox(node: &dashchat_node::Node) {
     }
 }
 
-/// Keep the node's mailbox manager in step with the local hubs on the LAN, and
-/// keep those hubs holding our dialing address.
+/// Keep the node's mailbox manager in step with the local hubs on the LAN.
 pub fn spawn_local_mailbox_mdns_discovery(
     node: dashchat_node::Node,
 ) -> anyhow::Result<AbortOnDropHandle<()>> {
@@ -85,8 +84,8 @@ pub fn spawn_local_mailbox_mdns_discovery(
 
     let handler_task = tokio::spawn(async move {
         let _discovery = discovery;
-        let _handing_over =
-            AbortOnDropHandle::new(tokio::spawn(hand_over_our_addr(node.clone(), hubs.clone())));
+        let _learning_addrs =
+            AbortOnDropHandle::new(tokio::spawn(learn_hub_addrs(node.clone(), hubs.clone())));
         register_local_hubs(node, hubs).await;
     });
 
@@ -178,85 +177,64 @@ async fn register_local_hub(node: &dashchat_node::Node, hub: &DiscoveredHub, add
     log::info!("*** Registered local mailbox client via mdns: {id} ({url}) ***");
 }
 
-/// Hand each hub our dialing address, and hand it over again whenever ours
-/// changes: a hub cannot tell us that it moved, and it needs the new one to
-/// reach us as a blob source.
+/// Learn each hub's dialing address, so blobs can be pushed to it without
+/// waiting on p2panda mDNS resolution.
 ///
 /// Off the registering loop, which must not wait on a hub that has just left
 /// the LAN and takes seconds to fail.
-async fn hand_over_our_addr(
+async fn learn_hub_addrs(
     node: dashchat_node::Node,
     mut hubs: watch::Receiver<BTreeMap<String, DiscoveredHub>>,
 ) {
-    let mut network = network_watch::network_change();
-    let mut handed_over: BTreeMap<String, SocketAddr> = BTreeMap::new();
+    let mut learnt: BTreeMap<String, SocketAddr> = BTreeMap::new();
     loop {
         let current = hubs.borrow_and_update().clone();
-        // A hub that left forgot our address, so it has to be told again if it
-        // comes back at the address it left from.
-        handed_over.retain(|id, _| current.contains_key(id));
+        learnt.retain(|id, _| current.contains_key(id));
         // Together, not in turn: a hub that answers a probe but stalls on HTTP
         // would otherwise hold up every hub behind it for two request timeouts.
-        let done = futures::future::join_all(
-            hubs_missing_our_addr(&current, &handed_over)
-                .into_iter()
-                .map(|(id, addr)| {
+        let done =
+            futures::future::join_all(hubs_with_unknown_addr(&current, &learnt).into_iter().map(
+                |(id, addr)| {
                     let node = &node;
-                    async move { exchange_addrs(node, &id, addr).await.then_some((id, addr)) }
-                }),
-        )
-        .await;
-        // Only what succeeded: a hub wrongly recorded as told would never be
-        // told again.
-        handed_over.extend(done.into_iter().flatten());
-        let outstanding = !hubs_missing_our_addr(&current, &handed_over).is_empty();
+                    async move { learn_hub_addr(node, &id, addr).await.then_some((id, addr)) }
+                },
+            ))
+            .await;
+        learnt.extend(done.into_iter().flatten());
+        let outstanding = !hubs_with_unknown_addr(&current, &learnt).is_empty();
         tokio::select! {
             stopped = hubs.changed() => {
                 if stopped.is_err() {
                     return;
                 }
             }
-            changed = network.recv() => {
-                if matches!(changed, Err(broadcast::error::RecvError::Closed)) {
-                    return;
-                }
-                handed_over.clear();
-            }
             // A hub that keeps answering where it always did publishes no
             // change, so without this the loop would never wake to try a
             // failed one again.
-            _ = tokio::time::sleep(HAND_OVER_RETRY), if outstanding => {}
+            _ = tokio::time::sleep(LEARN_ADDR_RETRY), if outstanding => {}
         }
     }
 }
 
-/// The hubs that do not hold our address at the place they now answer.
-fn hubs_missing_our_addr(
+/// The hubs whose dialing address we have not learnt at the place they now answer.
+fn hubs_with_unknown_addr(
     current: &BTreeMap<String, DiscoveredHub>,
-    handed_over: &BTreeMap<String, SocketAddr>,
+    learnt: &BTreeMap<String, SocketAddr>,
 ) -> Vec<(String, SocketAddr)> {
     current
         .values()
         .filter_map(|hub| {
             let &addr = hub.answered_at.first()?;
-            (handed_over.get(&hub.mailbox_id) != Some(&addr))
-                .then(|| (hub.mailbox_id.clone(), addr))
+            (learnt.get(&hub.mailbox_id) != Some(&addr)).then(|| (hub.mailbox_id.clone(), addr))
         })
         .collect()
 }
 
-/// Learn the hub's dialing address for the address book and hand it ours, so
-/// blobs can move either way without waiting on p2panda mDNS resolution.
-///
-/// Reports whether the hub now holds our address, so a failed exchange is tried
-/// again rather than recorded as done.
-async fn exchange_addrs(node: &dashchat_node::Node, id: &str, addr: SocketAddr) -> bool {
-    let url = hub_url(addr);
-    let learnt = match mailbox_client::backends::toy::fetch_mailbox_health(
-        &node.http_client(),
-        &url,
-    )
-    .await
+/// Reports whether the hub's dialing address is now in the address book, so a
+/// failure is tried again rather than recorded as done.
+async fn learn_hub_addr(node: &dashchat_node::Node, id: &str, addr: SocketAddr) -> bool {
+    match mailbox_client::backends::toy::fetch_mailbox_health(&node.http_client(), &hub_url(addr))
+        .await
     {
         Ok(health) => match node.insert_peer_addr(health.endpoint_addr).await {
             Ok(()) => true,
@@ -269,13 +247,5 @@ async fn exchange_addrs(node: &dashchat_node::Node, id: &str, addr: SocketAddr) 
             log::warn!("Failed to fetch local mailbox {id} health for address book: {err}");
             false
         }
-    };
-    let handed_over = match node.register_with_mailbox(&url).await {
-        Ok(()) => true,
-        Err(err) => {
-            log::warn!("Failed to register our addr with local mailbox {id}: {err}");
-            false
-        }
-    };
-    learnt && handed_over
+    }
 }

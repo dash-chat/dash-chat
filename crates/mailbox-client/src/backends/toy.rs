@@ -51,8 +51,8 @@ impl<Item: MailboxItem> ToyMailboxClient<Item> {
 
     /// Attach a blob-bytes source so `publish` streams blob bytes to the mailbox
     /// (best-effort, in a spawned task) after announcing their hashes. Without a
-    /// reader the client only announces hashes and the mailbox fetches the bytes
-    /// from us.
+    /// reader the client only announces hashes, and its blobs never reach the
+    /// mailbox.
     pub fn with_blob_reader(mut self, blob_reader: std::sync::Arc<dyn BlobReader>) -> Self {
         self.blob_reader = Some(blob_reader);
         self
@@ -160,35 +160,6 @@ impl<Item: MailboxItem> MailboxClient<Item> for ToyMailboxClient<Item> {
                 body
             ))
         }
-    }
-
-    async fn announce_blob_hashes(
-        &self,
-        hashes: Vec<iroh_blobs::Hash>,
-        expect_upload: bool,
-    ) -> Result<Vec<iroh_blobs::Hash>, anyhow::Error> {
-        if hashes.is_empty() {
-            return Ok(Vec::new());
-        }
-        let request = mailbox_server::RegisterHashesRequest {
-            blob_hashes: hashes,
-            sender_pubkey: self.sender_pubkey,
-            expect_upload,
-            signature: Vec::new(),
-        };
-        let response = self
-            .http
-            .post(format!("{}/blobs/register-hashes", self.base_url))
-            .json(&request)
-            .send()
-            .await?;
-        if !response.status().is_success() {
-            let status = response.status();
-            let body = response.text().await.unwrap_or_default();
-            anyhow::bail!("Failed to store blobs: {status} - {body}");
-        }
-        let response: mailbox_server::RegisterHashesResponse = response.json().await?;
-        Ok(response.already_stored)
     }
 
     async fn has_blob(&self, hash: iroh_blobs::Hash) -> Result<bool, anyhow::Error> {
@@ -498,20 +469,16 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn register_hashes_records_not_stored_and_removes_already_stored() {
-        // Server that reports h_stored as already stored, h_new as not.
+    async fn stored_blobs_are_those_the_mailbox_reports_holding() {
         let h_stored = iroh_blobs::Hash::new([1; 32]);
         let h_new = iroh_blobs::Hash::new([2; 32]);
         let app = axum::Router::new().route(
-            "/blobs/register-hashes",
-            axum::routing::post(
-                move |axum::Json(req): axum::Json<mailbox_server::RegisterHashesRequest>| async move {
-                    let already_stored: Vec<_> = req
-                        .blob_hashes
-                        .into_iter()
-                        .filter(|h| *h == h_stored)
-                        .collect();
-                    axum::Json(mailbox_server::RegisterHashesResponse { already_stored })
+            "/blobs/{hash}/stored",
+            axum::routing::get(
+                move |axum::extract::Path(hash): axum::extract::Path<iroh_blobs::Hash>| async move {
+                    axum::Json(mailbox_server::BlobStoredResponse {
+                        stored: hash == h_stored,
+                    })
                 },
             ),
         );
@@ -523,10 +490,7 @@ mod tests {
         let base_url = format!("http://{addr}");
 
         let client = blob_test_client(base_url);
-        let already = client
-            .announce_blob_hashes(vec![h_stored, h_new], false)
-            .await
-            .unwrap();
+        let already = client.stored_blobs(vec![h_stored, h_new]).await.unwrap();
         assert_eq!(already, vec![h_stored]);
     }
 
@@ -664,8 +628,8 @@ mod tests {
         let data = bytes::Bytes::from_static(b"a blob");
         let hash = iroh_blobs::Hash::new(&data);
 
-        // The mailbox has nothing yet, so the announce reports no `already_stored`
-        // and the client streams the bytes to `/blobs/upload` afterward.
+        // The mailbox has nothing yet, so the client streams the bytes to
+        // `/blobs/upload`.
         let uploaded: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
         let uploaded_in_handler = uploaded.clone();
         let app = axum::Router::new()
@@ -681,14 +645,10 @@ mod tests {
                 }),
             )
             .route(
-                "/blobs/register-hashes",
-                axum::routing::post(
-                    |axum::Json(_req): axum::Json<mailbox_server::RegisterHashesRequest>| async move {
-                        axum::Json(mailbox_server::RegisterHashesResponse {
-                            already_stored: Vec::new(),
-                        })
-                    },
-                ),
+                "/blobs/{hash}/stored",
+                axum::routing::get(|| async {
+                    axum::Json(mailbox_server::BlobStoredResponse { stored: false })
+                }),
             );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();

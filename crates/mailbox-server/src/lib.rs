@@ -22,11 +22,10 @@ use tower_http::{cors::CorsLayer, timeout::RequestBodyTimeoutLayer, trace::Trace
 mod blip;
 mod blips_table;
 mod blob_sync;
+mod blobs;
 mod cleanup;
 mod get_blips;
 mod notify_topics_subscribers;
-mod register_hashes;
-mod register_peer;
 mod report;
 mod reports_table;
 mod server_key;
@@ -64,17 +63,12 @@ pub const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub use blip::Blip;
 pub use blips_table::{BlipsKey, BlipsKeyError, BlipsKeyPrefix, BLIPS_TABLE};
-pub use blob_sync::{BlobFetchPool, BlobSync};
+pub use blob_sync::BlobSync;
+pub use blobs::{upload_blob, BlobStoredResponse, UploadBlobResponse};
 pub use cleanup::{cleanup_old_messages, spawn_cleanup_task};
-pub use dashchat_utils::FetchConfig;
 pub use get_blips::{
     get_blips_for_topics, GetBlipsForTopicResponse, GetBlipsRequest, GetBlipsResponse,
 };
-pub use register_hashes::{
-    record_blob_sources, register_hashes, upload_blob, BlobStoredResponse, RegisterHashesRequest,
-    RegisterHashesResponse, UploadBlobResponse,
-};
-pub use register_peer::RegisterPeerRequest;
 pub use reports_table::REPORTS_TABLE;
 pub use server_key::{load_or_create_secret_key, SERVER_KEY_TABLE};
 pub use store_blips::{store_blips, StoreBlipsRequest, StoreBlipsResponse};
@@ -138,10 +132,6 @@ pub struct ServerConfig {
     /// Reject HTTP blob uploads with 410 Gone (e2e knob for proving blob
     /// delivery goes over iroh push).
     pub disable_blob_http_upload: bool,
-    /// Never run the blob fetch loop, so announced blobs are never pulled
-    /// from their sources (e2e knob for proving blob delivery goes over
-    /// client push, not mailbox pull).
-    pub disable_blob_fetch: bool,
     /// How long a request body may stall mid-read before the connection is
     /// failed; see [`DEFAULT_REQUEST_BODY_TIMEOUT`].
     pub request_body_timeout: Duration,
@@ -161,7 +151,6 @@ impl Default for ServerConfig {
     fn default() -> Self {
         Self {
             disable_blob_http_upload: false,
-            disable_blob_fetch: false,
             request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
             header_read_timeout: DEFAULT_HEADER_READ_TIMEOUT,
             shutdown_drain_timeout: DEFAULT_SHUTDOWN_DRAIN_TIMEOUT,
@@ -203,11 +192,6 @@ pub async fn spawn_server(
         }
     };
     tracing::info!("Mailbox iroh endpoint id: {}", blob_sync.endpoint_id());
-    let blob_fetch_handle = if config.disable_blob_fetch {
-        None
-    } else {
-        Some(blob_sync.spawn_fetch_loop(blob_sync.fetch_config()))
-    };
     let blob_gc_handle = blob_sync.spawn_blob_gc_task();
 
     let push_client = match config.push_notifications_url.as_ref() {
@@ -241,9 +225,6 @@ pub async fn spawn_server(
     while tasks.join_next().await.is_some() {}
 
     cleanup_task.abort();
-    if let Some(handle) = blob_fetch_handle {
-        handle.abort();
-    }
     if let Some(handle) = blob_gc_handle {
         handle.abort();
     }
@@ -415,24 +396,16 @@ pub fn create_app(
     let router = Router::new()
         .route("/health", get(health_check))
         .route("/blips/store", post(store_blips))
-        .route(
-            "/blobs/register-hashes",
-            post(register_hashes::register_hashes),
-        )
         .route("/blips/get", post(get_blips_for_topics))
-        .route("/peers/register", post(register_peer::register_peer))
         .route("/report", post(report::report))
-        .route(
-            "/blobs/{hash}/stored",
-            get(register_hashes::query_blob_stored),
-        );
+        .route("/blobs/{hash}/stored", get(blobs::query_blob_stored));
 
     // The disabled knob rejects explicitly: a bare 404 would read as a routing
     // bug in client logs, where 410 says the server refuses on purpose.
     let router = if config.disable_blob_http_upload {
         router.route("/blobs/upload", post(blob_upload_disabled))
     } else {
-        router.route("/blobs/upload", post(register_hashes::upload_blob))
+        router.route("/blobs/upload", post(blobs::upload_blob))
     };
 
     router

@@ -7,16 +7,6 @@ use mailbox_client::{
 
 use crate::manager::Mailboxes;
 
-/// The node-side half of a blob followup: refreshing our dialing address
-/// with the mailbox before attempting upload, so the mailbox can fetch from
-/// us as a backstop. Our address changes with the network, and the mailbox
-/// fetches from the last one we gave it.
-#[async_trait::async_trait]
-pub trait BlobSource: Send + Sync + 'static {
-    /// Refresh our dialing address with the mailbox before attempting upload.
-    async fn prepare_upload_to(&self, url: &str);
-}
-
 /// One log's walk outcome: the blob candidates found inside its
 /// `(blob_height, op_watermark]` window, plus the last seq the walk read.
 /// That can fall short of the watermark: `get_log` only returns ops the
@@ -375,7 +365,6 @@ async fn advance_blob_heights_via<Item>(
 /// pass.
 pub async fn sync_blobs_to_mailboxes<Item, Store>(
     mailboxes: &Mailboxes<Item, Store>,
-    source: Arc<dyn BlobSource>,
     reader: Arc<dyn BlobReader>,
 ) where
     Item: MailboxItem,
@@ -391,17 +380,13 @@ pub async fn sync_blobs_to_mailboxes<Item, Store>(
         }
 
         let client = tracked.client().await;
-        let Some(url) = client.url() else {
+        if client.url().is_none() {
             continue; // non-HTTP mailbox (e.g. in-memory test mailbox)
-        };
+        }
 
         let candidates = blob_candidates_for(mailboxes, &mailbox_id, &reader).await;
 
         if !candidates.is_nothing_to_announce() {
-            // Refresh our dialing address so the mailbox can fetch from us
-            // as a backstop if the upload below doesn't land.
-            source.prepare_upload_to(&url).await;
-
             let delivery = BlobDelivery::new(
                 client.clone(),
                 Some(reader.clone()),
@@ -409,7 +394,7 @@ pub async fn sync_blobs_to_mailboxes<Item, Store>(
                 mailboxes.upload_tracker(),
             );
             if let Err(err) = delivery.sync(candidates.all_hashes()).await {
-                tracing::warn!(?err, mailbox = %mailbox_id, "followup register_hashes failed");
+                tracing::warn!(?err, mailbox = %mailbox_id, "blob sync to mailbox failed");
                 continue;
             }
         }

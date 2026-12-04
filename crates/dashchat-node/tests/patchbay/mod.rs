@@ -191,7 +191,7 @@ impl Mailbox {
         let inspector = common::inspection_client(&self.server.id, &self.server.url);
         Ok(self.device.spawn(async move |_| {
             loop {
-                let stored = inspector.announce_blob_hashes(vec![hash], false).await;
+                let stored = inspector.stored_blobs(vec![hash]).await;
                 if stored.is_ok_and(|stored| stored.contains(&hash)) {
                     return Instant::now();
                 }
