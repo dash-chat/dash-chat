@@ -355,6 +355,7 @@ export type InboxPayload = {
 		agent_id: AgentId;
 		reply_topic: TopicId;
 		direct_chat_id: ChatId;
+		expires_at: number;
 	};
 };
 
