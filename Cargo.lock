@@ -5891,7 +5891,6 @@ dependencies = [
  "mailbox-server",
  "nanoid",
  "netwatch-http-client",
- "once_cell",
  "p2panda-core",
  "pretty_assertions",
  "reporting",

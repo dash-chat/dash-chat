@@ -67,32 +67,32 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
     // keeping that clone alive would hold the node's store lock open, deadlocking
     // the `new_at_path` restart below.
     let alice = TestNode::new(config.clone(), "alice").await;
-    alice
-        .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            mailbox_id.clone(),
-            &url,
-            alice.endpoint_id(),
-            std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
-            alice.mailboxes.upload_tracker(),
-        ))
-        .await;
+    let alice_mailbox = ToyMailboxClient::<MailboxOperation>::new(
+        mailbox_client::addr_from_id(&mailbox_id).unwrap(),
+        &url,
+        alice.endpoint_id(),
+        std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
+        alice.mailboxes.upload_tracker(),
+        alice.http_client(),
+    );
+    alice.add_mailbox_client(alice_mailbox.clone()).await;
     let bobbi = TestNode::new(config.clone(), "bobbi").await;
-    bobbi
-        .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            mailbox_id.clone(),
-            &url,
-            bobbi.endpoint_id(),
-            std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
-            bobbi.mailboxes.upload_tracker(),
-        ))
-        .await;
+    let bobbi_mailbox = ToyMailboxClient::<MailboxOperation>::new(
+        mailbox_client::addr_from_id(&mailbox_id).unwrap(),
+        &url,
+        bobbi.endpoint_id(),
+        std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
+        bobbi.mailboxes.upload_tracker(),
+        bobbi.http_client(),
+    );
+    bobbi.add_mailbox_client(bobbi_mailbox.clone()).await;
 
     // Simulate alice and bobbi discovering the relay's address over mDNS
     // and announcing their own address to the relay, but not to each other.
     teach_peers(&alice, [&relay]).await.unwrap();
     teach_peers(&bobbi, [&relay]).await.unwrap();
-    alice.register_with_mailbox(&url).await.unwrap();
-    bobbi.register_with_mailbox(&url).await.unwrap();
+    alice.register_with_mailbox(&alice_mailbox).await.unwrap();
+    bobbi.register_with_mailbox(&bobbi_mailbox).await.unwrap();
 
     // Establish contact while both are online (no media exchanged yet).
     alice
@@ -156,11 +156,12 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
     assert_eq!(bobbi.agent_id(), bobbi_agent_id);
     bobbi
         .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            mailbox_id.clone(),
+            mailbox_client::addr_from_id(&mailbox_id).unwrap(),
             &url,
             bobbi.endpoint_id(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
 
@@ -261,21 +262,23 @@ async fn mailbox_gains_blob_without_needing_to_fetch_it() {
     let alice = TestNode::new(config.clone(), "alice").await;
     alice
         .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            mailbox_id.clone(),
+            mailbox_client::addr_from_id(&mailbox_id).unwrap(),
             &url,
             alice.endpoint_id(),
             alice.unfetched_blob_tracker(),
             alice.mailboxes.upload_tracker(),
+            alice.http_client(),
         ))
         .await;
     let bobbi = TestNode::new(config.clone(), "bobbi").await;
     bobbi
         .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            mailbox_id.clone(),
+            mailbox_client::addr_from_id(&mailbox_id).unwrap(),
             &url,
             bobbi.endpoint_id(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
 
@@ -326,11 +329,12 @@ async fn mailbox_gains_blob_without_needing_to_fetch_it() {
     // proactive sync covered it.
     alice
         .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            mailbox_id.clone(),
+            mailbox_client::addr_from_id(&mailbox_id).unwrap(),
             &url,
             alice.endpoint_id(),
             alice.unfetched_blob_tracker(),
             alice.mailboxes.upload_tracker(),
+            alice.http_client(),
         ))
         .await;
     poll.wait_for(|| async {
@@ -504,11 +508,12 @@ async fn push_blob_delivers_to_mailbox_over_iroh() {
         .hash;
 
     let client = ToyMailboxClient::<MailboxOperation>::new(
-        mailbox_id,
+        mailbox_client::addr_from_id(&mailbox_id).unwrap(),
         &url,
         alice.endpoint_id(),
         std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
         alice.mailboxes.upload_tracker(),
+        alice.http_client(),
     )
     .with_blob_pusher(alice.blob_pusher().await);
 
