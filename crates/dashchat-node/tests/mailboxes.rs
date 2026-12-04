@@ -101,22 +101,25 @@ async fn test_mailbox_restart_relay() {
     bobbi.add_contact(qr).await.unwrap();
 
     let dummy_key = || iroh::SecretKey::generate().public();
+    let mailbox_addr = iroh::EndpointAddr::new(dummy_key());
     alice
         .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            "mailbox-1".into(),
+            mailbox_addr.clone(),
             &url,
             dummy_key(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             alice.mailboxes.upload_tracker(),
+            alice.http_client(),
         ))
         .await;
     bobbi
         .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            "mailbox-1".into(),
+            mailbox_addr.clone(),
             &url,
             dummy_key(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
 
@@ -156,20 +159,22 @@ async fn test_mailbox_restart_relay() {
     // Add fresh mailbox clients
     alice
         .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            "mailbox-1".into(),
+            mailbox_addr.clone(),
             &url,
             dummy_key(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             alice.mailboxes.upload_tracker(),
+            alice.http_client(),
         ))
         .await;
     bobbi
         .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            "mailbox-1".into(),
+            mailbox_addr.clone(),
             &url,
             dummy_key(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
 

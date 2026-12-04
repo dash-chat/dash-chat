@@ -27,7 +27,7 @@ struct CloudMailboxRegistration {
 
 impl CloudMailboxRegistration {
     /// Spawn the registration retry against `node`.
-    fn spawn(node: Node) -> Self {
+    fn spawn(node: Node, http: Arc<mailbox_client::HttpClient>) -> Self {
         let tracker = TaskTracker::new();
         let token = CancellationToken::new();
         tracker.spawn(
@@ -40,7 +40,8 @@ impl CloudMailboxRegistration {
                     "register cloud mailbox",
                     move || {
                         let node = node.clone();
-                        async move { crate::setup::register_cloud_mailbox(&node).await }
+                        let http = http.clone();
+                        async move { crate::setup::register_cloud_mailbox(&node, &http).await }
                     },
                 )),
         );
@@ -63,6 +64,7 @@ pub struct AppNode {
     pub context: NodeContext,
     /// The Node itself.
     pub node: Node,
+    pub http_client: Arc<mailbox_client::HttpClient>,
     /// Local-mailbox mDNS discovery task; aborted when the last clone drops it.
     mdns_discovery: Option<Arc<AbortOnDropHandle<()>>>,
     /// Cloud-mailbox registration retry. `None` when the context does not run it
@@ -82,14 +84,20 @@ impl AppNode {
         node: Node,
         #[cfg(mobile)] subscribed_topics: mpsc::Receiver<TopicId>,
     ) -> anyhow::Result<Self> {
+        let http_client = Arc::new(mailbox_client::http_client()?);
         let mdns_discovery = context
             .enable_mdns_mailbox()
-            .then(|| crate::mailbox::spawn_local_mailbox_mdns_discovery(node.clone()))
+            .then(|| {
+                crate::mailbox::spawn_local_mailbox_mdns_discovery(
+                    node.clone(),
+                    http_client.clone(),
+                )
+            })
             .transpose()?;
 
         let registration = context
             .enable_cloud_mailbox_registration()
-            .then(|| CloudMailboxRegistration::spawn(node.clone()));
+            .then(|| CloudMailboxRegistration::spawn(node.clone(), http_client.clone()));
 
         #[cfg(mobile)]
         let push_notifications_topic_subscriptions =
@@ -103,6 +111,7 @@ impl AppNode {
         Ok(Self {
             context,
             node,
+            http_client,
             mdns_discovery: mdns_discovery.map(Arc::new),
             registration,
             #[cfg(mobile)]
