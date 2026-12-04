@@ -111,6 +111,7 @@ const MIGRATIONS: &[&str] = &[
         hash_fn INTEGER NOT NULL,
         digest BLOB NOT NULL,
         seq_num INTEGER NOT NULL,
+        preaccept BOOLEAN NOT NULL DEFAULT FALSE,
         PRIMARY KEY (topic_id, op_hash, hash_fn)
     )",
     "CREATE INDEX IF NOT EXISTS op_references_by_digest
@@ -358,6 +359,53 @@ impl OpProjection {
             .collect())
     }
 
+    /// Every preaccept log between us and `peer`, whichever of the spaces
+    /// named for our direct chat its operations were written for.
+    pub async fn preaccept_logs_with(&self, peer: DeviceId) -> anyhow::Result<Vec<PreacceptLog>> {
+        let rows: Vec<(Topic<crate::topic::kind::Untyped>, DeviceId)> = sqlx::query_as(
+            "SELECT DISTINCT l.inbox_topic_id, l.sender_device_id
+             FROM preaccept_logs l
+             JOIN direct_chat_spaces s ON s.space_id = l.chat_id
+             WHERE s.peer_device_id = ?",
+        )
+        .bind(peer)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(inbox, sender)| PreacceptLog {
+                inbox: inbox.upcast(),
+                sender,
+            })
+            .collect())
+    }
+
+    /// The peers we still hold preaccept logs with.
+    pub async fn preaccept_peers(&self) -> anyhow::Result<Vec<DeviceId>> {
+        let rows: Vec<(DeviceId,)> = sqlx::query_as(
+            "SELECT DISTINCT s.peer_device_id
+             FROM preaccept_logs l
+             JOIN direct_chat_spaces s ON s.space_id = l.chat_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(peer,)| peer).collect())
+    }
+
+    /// Stop reading the preaccept logs between us and `peer`: the space our
+    /// direct chat settled on holds everything in them. An operation that
+    /// still arrives in one brings its log back.
+    pub async fn forget_preaccept_logs(&self, peer: DeviceId) -> anyhow::Result<()> {
+        sqlx::query(
+            "DELETE FROM preaccept_logs WHERE chat_id IN
+             (SELECT space_id FROM direct_chat_spaces WHERE peer_device_id = ?)",
+        )
+        .bind(peer)
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
     /// The device our direct chat in `space` is with, if it is a direct chat.
     pub async fn direct_chat_peer(&self, space: ChatId) -> anyhow::Result<Option<DeviceId>> {
         let row: Option<(DeviceId,)> =
@@ -560,9 +608,10 @@ impl OpProjection {
         Ok(row.map(|(digest,)| OpReference { hash_fn, digest }))
     }
 
-    /// Every operation processed in `topic` that `reference` names, in the
-    /// order their author published them. More than one when the same
-    /// operation was published into the topic repeatedly.
+    /// Every operation processed in `topic` that `reference` names: those in
+    /// the topic's own logs first, in the order their author published them,
+    /// then those in preaccept logs. More than one when the same operation
+    /// was published into the topic repeatedly.
     pub async fn resolve_op_reference(
         &self,
         topic: TopicId,
@@ -571,7 +620,7 @@ impl OpProjection {
         let rows: Vec<(Vec<u8>,)> = sqlx::query_as(
             "SELECT op_hash FROM op_references
              WHERE topic_id = ? AND hash_fn = ? AND digest = ?
-             ORDER BY seq_num, op_hash",
+             ORDER BY preaccept, seq_num, op_hash",
         )
         .bind(topic.as_bytes().to_vec())
         .bind(reference.hash_fn as u8)
@@ -581,6 +630,25 @@ impl OpProjection {
         rows.into_iter()
             .map(|(bytes,)| hash_from_db(bytes))
             .collect()
+    }
+
+    /// Whether the operation `reference` names was processed in a log of
+    /// `space` itself, not only in a preaccept log.
+    pub async fn is_in_space(
+        &self,
+        space: ChatId,
+        reference: &OpReference,
+    ) -> anyhow::Result<bool> {
+        let row: Option<(i64,)> = sqlx::query_as(
+            "SELECT 1 FROM op_references
+             WHERE topic_id = ? AND hash_fn = ? AND digest = ? AND NOT preaccept",
+        )
+        .bind(space.to_vec())
+        .bind(reference.hash_fn as u8)
+        .bind(reference.digest.clone())
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.is_some())
     }
 
     pub async fn reduce(
@@ -619,7 +687,7 @@ impl OpProjection {
                 .map(|body| body.to_bytes()),
         };
         if let Some(plaintext) = plaintext {
-            self.record_op_reference(topic, operation, &plaintext)
+            self.record_op_reference(topic, operation, &plaintext, preaccept.is_some())
                 .await?;
         }
 
@@ -1379,6 +1447,7 @@ impl OpProjection {
         topic: TopicId,
         operation: &ProcessedOperation<Payload>,
         plaintext: &[u8],
+        preaccept: bool,
     ) -> anyhow::Result<()> {
         let reference = OpReference::content_v1(
             DeviceId::from(operation.author()),
@@ -1386,14 +1455,15 @@ impl OpProjection {
             plaintext,
         );
         sqlx::query(
-            "INSERT OR IGNORE INTO op_references (topic_id, op_hash, hash_fn, digest, seq_num)
-             VALUES (?, ?, ?, ?, ?)",
+            "INSERT OR IGNORE INTO op_references (topic_id, op_hash, hash_fn, digest, seq_num, preaccept)
+             VALUES (?, ?, ?, ?, ?, ?)",
         )
         .bind(topic.as_bytes().to_vec())
         .bind(operation.id().as_bytes().to_vec())
         .bind(reference.hash_fn as u8)
         .bind(reference.digest)
         .bind(operation.processed().header().seq_num as i64)
+        .bind(preaccept)
         .execute(&self.pool)
         .await?;
         Ok(())

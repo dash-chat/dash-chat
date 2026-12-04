@@ -122,32 +122,151 @@ impl Node {
     }
 
     /// What was written into `chat_id` before its contact request was
-    /// accepted, by either side, in no particular order.
+    /// accepted, by either side, in no particular order. What the space the
+    /// chat settled on holds as well is left out.
     pub async fn preaccept_chat_ops(
         &self,
         chat_id: ChatId,
     ) -> anyhow::Result<Vec<(Header, ChatPayload)>> {
+        let settled = match self.projection.direct_chat_peer(chat_id).await? {
+            Some(peer) => self.projection.accepted_direct_chat(peer).await?,
+            None => None,
+        };
         let mut ops = Vec::new();
         for log in self.projection.preaccept_logs(chat_id).await? {
-            for op in self
-                .op_store
-                .get_log(&log.sender, &log.log_id(), None)
-                .await?
-            {
-                let Ok(Some(body)) = &op.body else {
+            for (header, op) in self.read_preaccept_log(log).await? {
+                if op.chat_id != chat_id {
                     continue;
+                }
+                let replayed = match settled {
+                    Some(space) => self.is_replayed(space, &header, &op).await?,
+                    None => false,
                 };
-                let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(body) else {
-                    continue;
-                };
-                let opened = self
-                    .open_preaccept(log.inbox.into(), log.sender, log.log_id(), &sealed)
-                    .await?;
-                if let Some(preaccept) = opened.filter(|op| op.chat_id == chat_id) {
-                    ops.push((op.header, preaccept.payload));
+                if !replayed {
+                    ops.push((header, op.payload));
                 }
             }
         }
         Ok(ops)
+    }
+
+    /// The chat operations still readable in a preaccept log, in the order
+    /// their author wrote them.
+    async fn read_preaccept_log(
+        &self,
+        log: PreacceptLog,
+    ) -> anyhow::Result<Vec<(Header, PreacceptOp)>> {
+        let mut ops = Vec::new();
+        for op in self
+            .op_store
+            .get_log(&log.sender, &log.log_id(), None)
+            .await?
+        {
+            let Ok(Some(body)) = &op.body else {
+                continue;
+            };
+            let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(body) else {
+                continue;
+            };
+            let opened = self
+                .open_preaccept(log.inbox.into(), log.sender, log.log_id(), &sealed)
+                .await?;
+            if let Some(preaccept) = opened {
+                ops.push((op.header, preaccept));
+            }
+        }
+        Ok(ops)
+    }
+
+    async fn is_replayed(
+        &self,
+        space: ChatId,
+        header: &Header,
+        op: &PreacceptOp,
+    ) -> anyhow::Result<bool> {
+        let reference = OpReference::content_v1(
+            DeviceId::from(header.verifying_key),
+            header.extensions.timestamp().into(),
+            &op.plaintext,
+        );
+        self.projection.is_in_space(space, &reference).await
+    }
+
+    /// Run [`Self::replay_preaccept`] in the background: it publishes, which
+    /// needs the processor this is called from, and waits to be admitted to
+    /// the space.
+    pub(crate) fn spawn_preaccept_replay(&self, peer: DeviceId) {
+        if self.config.read_only {
+            return;
+        }
+        let node = self.clone();
+        tokio::spawn(async move {
+            if let Err(err) = node.replay_preaccept(peer).await {
+                tracing::warn!(?err, peer = ?peer.aliased(), "failed to replay preaccept messages");
+            }
+        });
+    }
+
+    /// Once the contact request between us and `peer` is accepted, publish
+    /// what we wrote to them before into the space our direct chat settled
+    /// on, dated as first written. When the space holds everything from both
+    /// sides' preaccept logs, stop reading the logs.
+    ///
+    /// Safe to run any number of times: an operation the space already holds
+    /// is not published again.
+    async fn replay_preaccept(&self, peer: DeviceId) -> anyhow::Result<()> {
+        let Some(space) = self.projection.accepted_direct_chat(peer).await? else {
+            return Ok(());
+        };
+        if self.projection.preaccept_logs_with(peer).await?.is_empty() {
+            return Ok(());
+        }
+        self.streams.space(space.into()).await?.joined().await?;
+
+        let _replaying = self.preaccept_replay.lock().await;
+        let mut all_replayed = true;
+        for log in self.projection.preaccept_logs_with(peer).await? {
+            for (header, op) in self.read_preaccept_log(log).await? {
+                if self.is_replayed(space, &header, &op).await? {
+                    continue;
+                }
+                let ours = log.sender == self.device_id();
+                if !ours || !self.replay_preaccept_op(space, &header, op).await? {
+                    all_replayed = false;
+                }
+            }
+        }
+        if all_replayed {
+            // TODO: publish an operation with the prune flag on the log we
+            // authored, and unsubscribe from both logs. Neither exists yet: a
+            // subscription is to a whole topic, and nothing here has been
+            // tested against a pruned log (mailbox sync, the push extension).
+            self.projection.forget_preaccept_logs(peer).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether the operation was published into `space`. It is not when its
+    /// payload would encode differently today, as the copy would not be
+    /// recognised as the same operation.
+    async fn replay_preaccept_op(
+        &self,
+        space: ChatId,
+        header: &Header,
+        op: PreacceptOp,
+    ) -> anyhow::Result<bool> {
+        let payload = Payload::Chat(op.payload);
+        if payload.as_bytes()? != op.plaintext {
+            tracing::warn!(op = ?header.hash().aliased(), "preaccept operation no longer encodes as written, not replaying it");
+            return Ok(false);
+        }
+        let process_fut = Box::pin(self.streams.republish(
+            space.into(),
+            payload,
+            header.extensions.timestamp(),
+        ))
+        .await?;
+        process_fut.await?;
+        Ok(true)
     }
 }

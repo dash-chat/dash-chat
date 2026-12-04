@@ -539,6 +539,9 @@ impl Node {
             // Continue processing.
             Ok(events) => {
                 for event in events {
+                    if let SystemNotification::DirectChatAccepted { peer, .. } = &event {
+                        self.spawn_preaccept_replay(*peer);
+                    }
                     self.notify_system_event(event).await?;
                 }
             }
@@ -562,6 +565,7 @@ impl Node {
             Some(op) => op.chat_id.into(),
             None => operation.topic(),
         };
+        let preaccept_peer = preaccept.as_ref().map(|op| op.peer);
         let preaccept_payload = preaccept.map(|op| Payload::Chat(op.payload));
         let is_preaccept = preaccept_payload.is_some();
 
@@ -786,6 +790,13 @@ impl Node {
             }
         }
 
+        if let Some(peer) = self
+            .preaccept_replay_peer(topic, author, preaccept_peer)
+            .await?
+        {
+            self.spawn_preaccept_replay(peer);
+        }
+
         tracing::debug!(hash = ?hash.aliased(), "processed operation");
 
         // For all message types except groups control messages notify that a new payload has been
@@ -919,6 +930,25 @@ impl Node {
                 tracing::error!(?err, "failed to complete an accepted contact request");
             }
         });
+    }
+
+    /// Whose preaccept messages to look at again after an operation: one
+    /// written in a preaccept log may need replaying, and one the peer wrote
+    /// in a direct chat may be the last of theirs we waited for.
+    async fn preaccept_replay_peer(
+        &self,
+        topic: TopicId,
+        author: DeviceId,
+        preaccept_peer: Option<DeviceId>,
+    ) -> anyhow::Result<Option<DeviceId>> {
+        if preaccept_peer.is_some() || author == self.device_id() {
+            return Ok(preaccept_peer);
+        }
+        let peer = self
+            .projection
+            .direct_chat_peer(ChatId::from_topic_id(topic))
+            .await?;
+        Ok(peer.filter(|peer| *peer == author))
     }
 
     async fn notify_system_event(&self, event: SystemNotification) -> anyhow::Result<()> {

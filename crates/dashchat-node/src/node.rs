@@ -301,6 +301,7 @@ pub struct Node {
 
     // Items largely to do with creation of direct chat space
     direct_chat_admission: Arc<Mutex<()>>,
+    preaccept_replay: Arc<Mutex<()>>,
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
@@ -534,6 +535,7 @@ impl Node {
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
             direct_chat_admission: Default::default(),
+            preaccept_replay: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
         };
@@ -891,9 +893,13 @@ impl Node {
     /// The space our direct chat with `peer` takes place in, once either of us
     /// has requested contact.
     ///
-    /// When both did, each created a space. Until the two get reconciled, both
-    /// sides settle on the [`preferred_direct_chat_id`] of them.
+    /// The one the contact request settled on once it is accepted. Until
+    /// then, when both requested and each created a space, the
+    /// [`preferred_direct_chat_id`] of them.
     pub async fn direct_chat_id(&self, peer: DeviceId) -> anyhow::Result<Option<DirectChatId>> {
+        if let Some(settled) = self.projection.accepted_direct_chat(peer).await? {
+            return Ok(Some(settled));
+        }
         let spaces = self.projection.direct_chat_spaces(peer).await?;
         let space_ids: Vec<DirectChatId> = spaces.iter().map(|(space, _)| *space).collect();
         match preferred_direct_chat_id(&space_ids) {
@@ -2924,6 +2930,10 @@ impl Node {
             .await?
         {
             self.spawn_direct_chat_admission(peer, direct_chat_id).await;
+        }
+
+        for peer in self.projection.preaccept_peers().await? {
+            self.spawn_preaccept_replay(peer);
         }
 
         match self.chat_topics().await {
