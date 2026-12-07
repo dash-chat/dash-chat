@@ -230,6 +230,7 @@ export class MessagesStore {
 		const myDeviceGroupTopic =
 			await this.contactsStore.devicesStore.myDeviceGroupTopic();
 		const readHashes: Set<Hash> = new Set();
+		const referenced = referencedHashes(await this.causalOps());
 
 		for (const [_, ops] of Object.entries(myDeviceGroupTopic)) {
 			for (const op of ops) {
@@ -237,8 +238,9 @@ export class MessagesStore {
 					op.body?.payload?.type === 'ReadMessages' &&
 					op.body.payload.payload.chat_id === this.chatId
 				) {
-					for (const hash of op.body.payload.payload.message_hashes) {
-						readHashes.add(hash);
+					for (const message of op.body.payload.payload.messages) {
+						const hash = referenced[opReferenceKey(message)];
+						if (hash !== undefined) readHashes.add(hash);
 					}
 				}
 			}

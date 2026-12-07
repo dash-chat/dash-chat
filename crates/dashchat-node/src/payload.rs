@@ -173,17 +173,17 @@ pub enum ChatPayload {
 
 /// An entry in a [`ChatPayload::MessageAck`] map. `seq` duplicates the
 /// referenced operation's seq_num so receivers can do coverage checks without
-/// resolving `hash` against a log they may not have fully synced yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// resolving `reference` against a log they may not have fully synced yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AckedOp {
-    pub hash: Hash,
+    pub reference: OpReference,
     pub seq: SeqNum,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReadMessagesPayload {
     pub chat_id: ChatId,
-    pub message_hashes: Vec<Hash>,
+    pub messages: Vec<OpReference>,
 }
 
 /// Deletes a previously-sent message only for the author's own device group.
@@ -191,22 +191,22 @@ pub struct ReadMessagesPayload {
 /// Unlike `DeleteMessage` (delete for everyone), this lives in the private
 /// device group topic, so it is only ever seen by the author's own devices and
 /// syncs the deletion between them. It names the *original* message
-/// (`message_hash`), not the whole edit chain as `DeleteMessage` does: a
+/// (`message`), not the whole edit chain as `DeleteMessage` does: a
 /// delete-for-me may target another author's message, who can keep editing it
-/// afterwards, so no hash set captured at delete time stays complete. Instead
+/// afterwards, so no set captured at delete time stays complete. Instead
 /// the receiver tombstones the named operation and walks its edits forward, and
 /// any edit arriving afterwards is tombstoned transitively.
 /// [`Node::delete_message_for_me`](crate::Node::delete_message_for_me) resolves
-/// whatever hash the caller names back to the root, falling back to that raw
-/// hash only when the op is unknown locally — in which case it has no chain to
-/// belong to yet. `chat_id` identifies the chat topic
+/// whatever hash the caller names back to the root, falling back to the named
+/// operation only when its body is already gone — in which case it has no
+/// chain left to walk. `chat_id` identifies the chat topic
 /// the message lives in, since the delete itself is stored in a different
 /// topic. Processing never scrubs the shared chat mailbox — the message remains
 /// visible to the other chat participants.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeleteForMePayload {
     pub chat_id: ChatId,
-    pub message_hash: Hash,
+    pub message: OpReference,
 }
 
 /// Recorded by the scanner the moment it sends a contact request, before it
