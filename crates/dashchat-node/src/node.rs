@@ -872,19 +872,15 @@ impl Node {
         self.device_group_topic
     }
 
-    /// The space our direct chat with `peer` takes place in, once either of us
-    /// has requested contact.
+    /// The space our direct chat with `peer` takes place in, once a contact
+    /// request from either of us has been processed.
     ///
     /// When both did, each created a space. Until the two get reconciled, both
     /// sides settle on the [`preferred_direct_chat_id`] of them.
     pub async fn direct_chat_id(&self, peer: DeviceId) -> anyhow::Result<Option<DirectChatId>> {
         let spaces = self.projection.direct_chat_spaces(peer).await?;
         let space_ids: Vec<DirectChatId> = spaces.iter().map(|(space, _)| *space).collect();
-        match preferred_direct_chat_id(&space_ids) {
-            Some(space) => Ok(Some(space)),
-            // Our own request, if it has not been processed.
-            None => self.local_store.created_direct_chat_space(peer).await,
-        }
+        Ok(preferred_direct_chat_id(&space_ids))
     }
 
     #[cfg(feature = "testing")]
@@ -912,25 +908,20 @@ impl Node {
         peer: DeviceId,
     ) -> anyhow::Result<Option<DirectChatId>> {
         let spaces = self.projection.direct_chat_spaces(peer).await?;
-        let requested = spaces
+        Ok(spaces
             .into_iter()
             .find(|(_, requester)| *requester == self.device_id())
-            .map(|(space, _)| space);
-        match requested {
-            Some(space) => Ok(Some(space)),
-            None => self.local_store.created_direct_chat_space(peer).await,
-        }
+            .map(|(space, _)| space))
     }
 
-    /// Create the space for a direct chat we are requesting with `peer`, with
-    /// only us in it: the other side is admitted once their key bundle has
-    /// reached us.
-    async fn create_direct_chat_space(&self, peer: DeviceId) -> anyhow::Result<DirectChatId> {
+    /// Create the space for a direct chat we are requesting, with only us in
+    /// it: the other side is admitted once their key bundle has reached us.
+    ///
+    /// Nothing links the space to the peer until our request is processed. A
+    /// request that fails to publish leaves it behind, and the next attempt
+    /// creates another.
+    async fn create_direct_chat_space(&self) -> anyhow::Result<DirectChatId> {
         let (chat_id, _) = self.create_space(vec![]).await?;
-        // A request that fails to publish is sent again in the same space.
-        self.local_store
-            .set_created_direct_chat_space(peer, chat_id)
-            .await?;
         self.publish_my_profile_to(chat_id).await?;
         tracing::info!(chat_id = ?chat_id.aliased(), "created direct chat space");
         Ok(chat_id)
@@ -2271,7 +2262,7 @@ impl Node {
         {
             Some(direct_chat_id) => direct_chat_id,
             None => self
-                .create_direct_chat_space(contact.device_pubkey)
+                .create_direct_chat_space()
                 .await
                 .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?,
         };
