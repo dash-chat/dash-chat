@@ -248,6 +248,7 @@ impl Node {
                             if let Err(err) = node.notify_group_members_changed(topic).await {
                                 warn!(topic = ?topic.aliased(), ?err, "failed to announce a membership change");
                             }
+                            node.spawn_missing_profile_push(ChatId::from_topic_id(topic.into()));
                         }
                         Some(ProcessorEvent::ImportFailed { topic, error }) => {
                             error!(topic = ?topic.aliased(), ?error, "import failed; unsubscribing topic from mailbox so it can be re-imported on retry");
@@ -570,17 +571,6 @@ impl Node {
                 self.join_chat_group(*chat_id)
                     .await
                     .context("failed to join group from invitation")?;
-                // Push my profile into the new space.
-                // Spawned: publishing needs this processor.
-                if !source.is_local() {
-                    let node = self.clone();
-                    let chat_id = *chat_id;
-                    tokio::spawn(async move {
-                        if let Err(err) = node.publish_my_profile_to(chat_id).await {
-                            tracing::warn!(?err, "failed to push my profile to a joined group");
-                        }
-                    });
-                }
             }
 
             Payload::Inbox(sealed) => {

@@ -299,6 +299,7 @@ pub struct Node {
 
     // Items largely to do with creation of direct chat space
     direct_chat_admission: Arc<Mutex<()>>,
+    profile_push: Arc<Mutex<()>>,
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
@@ -532,6 +533,7 @@ impl Node {
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
             direct_chat_admission: Default::default(),
+            profile_push: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
         };
@@ -967,21 +969,6 @@ impl Node {
         tokio::spawn(async move {
             if let Err(err) = node.admit_to_direct_chat(peer, chat_id).await {
                 tracing::warn!(?err, peer = ?peer.aliased(), "failed to admit to direct chat");
-            }
-        });
-    }
-
-    /// Push our profile to a space once we are a member of it: until its
-    /// creator has admitted us we cannot publish in it.
-    async fn spawn_profile_push_once_admitted(&self, chat_id: ChatId) {
-        let node = self.clone();
-        tokio::spawn(async move {
-            let pushed = async {
-                node.streams.space(chat_id.into()).await?.joined().await?;
-                node.publish_my_profile_to(chat_id).await
-            };
-            if let Err(err) = pushed.await {
-                tracing::warn!(?err, "failed to push my profile to the new direct chat");
             }
         });
     }
@@ -2401,9 +2388,6 @@ impl Node {
         self.join_space(direct_chat_topic)
             .await
             .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
-        self.spawn_profile_push_once_admitted(direct_chat_topic)
-            .await;
-
         // Messages the requester sent before acceptance were processed but
         // deliberately not acked; now that they are a contact, cover them.
         self.mark_ack_topic_dirty(direct_chat_topic);
@@ -2432,10 +2416,6 @@ impl Node {
                     "failed to admit an accepted contact to the direct chat"
                 );
             }
-        }
-        // A space we created has had our profile since then.
-        if requested != Some(direct_chat_id) {
-            self.spawn_profile_push_once_admitted(direct_chat_id).await;
         }
         // Messages they sent before we recorded the acceptance were processed
         // but dropped by the ack filter; now that they are a contact, cover them.
@@ -2872,6 +2852,19 @@ impl Node {
             .await?
         {
             self.spawn_direct_chat_admission(peer, direct_chat_id).await;
+        }
+
+        // Chats we were admitted to without getting to push our profile.
+        match self.profile_chats().await {
+            Ok(chat_ids) => {
+                for chat_id in chat_ids {
+                    self.spawn_missing_profile_push(chat_id);
+                }
+            }
+            Err(err) => {
+                error!(?err, "failed to look up the chats my profile goes to");
+                failures += 1;
+            }
         }
 
         match self.chat_topics().await {
