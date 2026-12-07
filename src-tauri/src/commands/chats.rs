@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 
 use dashchat_node::{
-    stores::TombstoneReason, AckedOp, AgentId, ChatId, ChatReaction, DeviceId, GroupInfo,
-    OutgoingMedia, RemoveGroupMemberError,
+    stores::TombstoneReason, AckedOp, AgentId, ChatId, DeviceId, GroupInfo, OutgoingMedia,
+    RemoveGroupMemberError,
 };
 use p2panda_auth::{Access, AccessLevel};
 use p2panda_core::Hash;
@@ -157,11 +157,12 @@ pub async fn get_message_acks(
 #[tauri::command]
 pub async fn send_reaction(
     chat_id: ChatId,
-    content: ChatReaction,
+    target: Hash,
+    emoji: Option<String>,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<(), String> {
     let node = app_node_manager.get().await?;
-    node.add_reaction(chat_id, content)
+    node.add_reaction(chat_id, target, emoji)
         .await
         .map_err(|err| format!("{err:?}"))?;
     Ok(())
@@ -202,7 +203,7 @@ pub async fn get_group_control_log(
         .await
         .map_err(|e| format!("Failed to get group control log: {e:?}"))?;
     ops.into_iter()
-        .map(|op| simplify(&node, chat_id.into(), op.hash, op.header, op.body))
+        .map(|op| simplify(&node, chat_id.into(), op.hash, op.header, op.body, None))
         .collect::<anyhow::Result<Vec<SimplifiedOperation>>>()
         .map_err(|e| format!("{e:?}"))
 }

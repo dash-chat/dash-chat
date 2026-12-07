@@ -9,7 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::chat::ChatId;
 use crate::topic::{Topic, kind};
-use crate::{AgentId, AsBody, Cbor, ChatMessageContent, ChatReaction, DeviceId, Sealed};
+use crate::{
+    AgentId, AsBody, Cbor, ChatMessageContent, ChatReaction, DeviceId, OpReference, Sealed,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
@@ -103,26 +105,26 @@ pub enum ChatPayload {
 
     /// Edits the text content of a previously-sent message.
     ///
-    /// `edit_hash` refers to the operation being edited, which must be either a
+    /// `target` refers to the operation being edited, which must be either a
     /// `Message` or another `EditMessage` (edits can be chained). Only the text
     /// is editable — media attachments on the original message are preserved and
     /// cannot be changed. Edits must form a linear chain: an edit cannot target
     /// a message which already has another edit pointing at it.
     EditMessage {
         message: String,
-        edit_hash: Hash,
+        target: OpReference,
     },
 
     /// Deletes a previously-sent message for everyone.
     ///
-    /// `hashes` is the complete edit chain of the message being deleted: the
+    /// `targets` is the complete edit chain of the message being deleted: the
     /// original `Message` operation plus every `EditMessage` in its chain (a
-    /// single hash when the message was never edited). Processing a delete
+    /// single reference when the message was never edited). Processing a delete
     /// tombstones every referenced operation so its payload is dropped and
     /// never stored or synced again. Deletes are validated on both sides; see
     /// [`DeleteError`](crate::chat::DeleteError).
     DeleteMessage {
-        hashes: BTreeSet<Hash>,
+        targets: BTreeSet<OpReference>,
     },
 
     Reaction(ChatReaction),
