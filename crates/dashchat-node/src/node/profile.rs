@@ -4,7 +4,10 @@ use aliased::Aliasing;
 use p2panda::operation::Header;
 use tracing::warn;
 
-use crate::{AgentId, AsBody, ChatId, ChatPayload, DeviceGroupPayload, Error, Payload, Profile};
+use crate::topic::application_log_id;
+use crate::{
+    AgentId, AsBody, ChatId, ChatPayload, DeviceGroupPayload, Error, Payload, Profile, TopicId,
+};
 
 impl crate::Node {
     /// Record my profile in my device group, and push it to every chat it
@@ -49,6 +52,51 @@ impl crate::Node {
         Ok(())
     }
 
+    /// Push my profile into a chat it should reach, if I am a member of its
+    /// space and have not published one there yet.
+    async fn push_missing_profile_to(&self, chat_id: ChatId) -> anyhow::Result<()> {
+        let _pushing = self.profile_push.lock().await;
+        let topic = TopicId::from(chat_id);
+        let me = self.device_id();
+        if !self.profile_chats().await?.contains(&chat_id)
+            || !self
+                .space_members(topic)
+                .await?
+                .iter()
+                .any(|(member, _)| *member == me)
+            || self.has_published_profile_to(topic).await?
+        {
+            return Ok(());
+        }
+        self.publish_my_profile_to(chat_id).await
+    }
+
+    /// Spawned: publishing needs the processor its callers run on.
+    pub(crate) fn spawn_missing_profile_push(&self, chat_id: ChatId) {
+        let node = self.clone();
+        tokio::spawn(async move {
+            if let Err(err) = node.push_missing_profile_to(chat_id).await {
+                warn!(chat_id = ?chat_id.aliased(), ?err, "failed to push my profile to a chat");
+            }
+        });
+    }
+
+    async fn has_published_profile_to(&self, topic: TopicId) -> anyhow::Result<bool> {
+        let log = self
+            .op_store
+            .get_log(&self.device_id(), &application_log_id(topic), None)
+            .await?;
+        Ok(log.into_iter().any(|op| {
+            matches!(
+                op.body
+                    .ok()
+                    .flatten()
+                    .map(|body| Payload::try_from_body(&body)),
+                Some(Ok(Payload::Chat(ChatPayload::SetProfile(_))))
+            )
+        }))
+    }
+
     async fn publish_profile_to(&self, chat_id: ChatId, profile: Profile) -> anyhow::Result<()> {
         self.publish(
             chat_id,
@@ -61,7 +109,7 @@ impl crate::Node {
 
     /// The chats my profile is pushed to: every group chat, and the direct
     /// chat of every contact who is not blocked, as long as I am still in them.
-    async fn profile_chats(&self) -> anyhow::Result<BTreeSet<ChatId>> {
+    pub(crate) async fn profile_chats(&self) -> anyhow::Result<BTreeSet<ChatId>> {
         let subscribed = self.local_store.subscribed_spaces().await?;
         let mut chats: BTreeSet<ChatId> = self
             .projection
