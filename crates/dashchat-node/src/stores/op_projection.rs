@@ -57,11 +57,11 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS group_chats (
         chat_id BLOB NOT NULL PRIMARY KEY
     )",
-    "CREATE TABLE IF NOT EXISTS tombstones (
-        topic_id BLOB NOT NULL,
-        op_hash BLOB NOT NULL,
+    "CREATE TABLE IF NOT EXISTS reference_tombstones (
+        hash_fn INTEGER NOT NULL,
+        digest BLOB NOT NULL,
         reason TEXT NOT NULL,
-        PRIMARY KEY (topic_id, op_hash)
+        PRIMARY KEY (hash_fn, digest)
     )",
     "CREATE TABLE IF NOT EXISTS chat_log_heads (
         topic_id BLOB NOT NULL,
@@ -531,67 +531,52 @@ impl OpProjection {
     }
 
     pub async fn is_tombstoned(&self, topic: TopicId, op_hash: Hash) -> anyhow::Result<bool> {
-        let row: Option<(i64,)> =
-            sqlx::query_as("SELECT 1 FROM tombstones WHERE topic_id = ? AND op_hash = ?")
-                .bind(topic.as_bytes().to_vec())
-                .bind(op_hash.as_bytes().to_vec())
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(row.is_some())
+        Ok(self.tombstone_reason(topic, op_hash).await?.is_some())
     }
 
     pub async fn tombstoned_hashes(&self, topic: TopicId) -> anyhow::Result<BTreeSet<Hash>> {
-        let rows: Vec<(Vec<u8>,)> =
-            sqlx::query_as("SELECT op_hash FROM tombstones WHERE topic_id = ?")
-                .bind(topic.as_bytes().to_vec())
-                .fetch_all(&self.pool)
-                .await?;
-        rows.into_iter()
-            .map(|(bytes,)| {
-                let arr: [u8; 32] = bytes
-                    .try_into()
-                    .map_err(|_| anyhow::anyhow!("tombstone op_hash is not 32 bytes"))?;
-                Ok(Hash::from_bytes(arr))
-            })
-            .collect()
+        Ok(self.tombstones(topic).await?.into_keys().collect())
     }
 
-    /// The reason `op_hash` was tombstoned in `topic`, or `None` if it isn't
-    /// tombstoned.
+    /// The reason `op_hash` was tombstoned, or `None` if it isn't: a
+    /// tombstone is on what an operation's reference names, so on every copy
+    /// of it, whenever each is processed.
     pub async fn tombstone_reason(
         &self,
         topic: TopicId,
         op_hash: Hash,
     ) -> anyhow::Result<Option<TombstoneReason>> {
-        let row: Option<(String,)> =
-            sqlx::query_as("SELECT reason FROM tombstones WHERE topic_id = ? AND op_hash = ?")
-                .bind(topic.as_bytes().to_vec())
-                .bind(op_hash.as_bytes().to_vec())
-                .fetch_optional(&self.pool)
-                .await?;
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT t.reason FROM op_references r
+             JOIN reference_tombstones t ON t.hash_fn = r.hash_fn AND t.digest = r.digest
+             WHERE r.topic_id = ? AND r.op_hash = ?",
+        )
+        .bind(topic.as_bytes().to_vec())
+        .bind(op_hash.as_bytes().to_vec())
+        .fetch_optional(&self.pool)
+        .await?;
         row.map(|(reason,)| TombstoneReason::from_db(&reason))
             .transpose()
     }
 
-    /// Every tombstone in `topic`, paired with its reason. The frontend uses
-    /// this to drop delete-for-me messages (and their edits) from view while
-    /// keeping the delete-for-everyone placeholders.
+    /// Every tombstoned operation processed in `topic`, paired with its
+    /// reason. The frontend uses this to drop delete-for-me messages (and
+    /// their edits) from view while keeping the delete-for-everyone
+    /// placeholders.
     pub async fn tombstones(
         &self,
         topic: TopicId,
     ) -> anyhow::Result<HashMap<Hash, TombstoneReason>> {
-        let rows: Vec<(Vec<u8>, String)> =
-            sqlx::query_as("SELECT op_hash, reason FROM tombstones WHERE topic_id = ?")
-                .bind(topic.as_bytes().to_vec())
-                .fetch_all(&self.pool)
-                .await?;
+        let rows: Vec<(Vec<u8>, String)> = sqlx::query_as(
+            "SELECT r.op_hash, t.reason FROM op_references r
+             JOIN reference_tombstones t ON t.hash_fn = r.hash_fn AND t.digest = r.digest
+             WHERE r.topic_id = ?",
+        )
+        .bind(topic.as_bytes().to_vec())
+        .fetch_all(&self.pool)
+        .await?;
         rows.into_iter()
-            .map(|(bytes, reason)| {
-                let arr: [u8; 32] = bytes
-                    .try_into()
-                    .map_err(|_| anyhow::anyhow!("tombstone op_hash is not 32 bytes"))?;
-                Ok((Hash::from_bytes(arr), TombstoneReason::from_db(&reason)?))
-            })
+            .map(|(bytes, reason)| Ok((hash_from_db(bytes)?, TombstoneReason::from_db(&reason)?)))
             .collect()
     }
 
@@ -669,12 +654,15 @@ impl OpProjection {
     }
 
     pub async fn is_deleted_for_everyone(&self, op_hash: Hash) -> anyhow::Result<bool> {
-        let row: Option<(i64,)> =
-            sqlx::query_as("SELECT 1 FROM tombstones WHERE op_hash = ? AND reason = ?")
-                .bind(op_hash.as_bytes().to_vec())
-                .bind(TombstoneReason::DeletedForEveryone.to_db())
-                .fetch_optional(&self.pool)
-                .await?;
+        let row: Option<(i64,)> = sqlx::query_as(
+            "SELECT 1 FROM op_references r
+             JOIN reference_tombstones t ON t.hash_fn = r.hash_fn AND t.digest = r.digest
+             WHERE r.op_hash = ? AND t.reason = ?",
+        )
+        .bind(op_hash.as_bytes().to_vec())
+        .bind(TombstoneReason::DeletedForEveryone.to_db())
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row.is_some())
     }
 
@@ -734,13 +722,9 @@ impl OpProjection {
         };
         let mut events = Vec::new();
         if let Some(plaintext) = plaintext {
-            let reference = self
-                .record_op_reference(topic, operation, &plaintext, preaccept.is_some())
+            self.record_op_reference(topic, operation, &plaintext, preaccept.is_some())
                 .await?;
-            events.extend(
-                self.inherit_tombstone(topic, operation.id(), &reference)
-                    .await?,
-            );
+            events.extend(self.tombstone_notice(topic, operation.id()).await?);
         }
 
         let event = match &payload {
@@ -786,8 +770,8 @@ impl OpProjection {
                 let (canonical, copies) = self.resolve_delete_targets(topic, targets).await?;
                 self.validate_delete(topic, &operation.processed().header(), &canonical, node)
                     .await?;
-                for hash in &copies {
-                    self.add_tombstone(topic.into(), *hash, TombstoneReason::DeletedForEveryone)
+                for target in targets {
+                    self.add_reference_tombstone(target, TombstoneReason::DeletedForEveryone)
                         .await?;
                 }
                 Some(SystemNotification::Tombstones {
@@ -1491,6 +1475,10 @@ impl OpProjection {
         for root in self.resolve_op_reference(chat_topic, message).await? {
             hashes.extend(forward_edit_closure(&valid_ops, root));
         }
+        // The message itself by its reference, so that a copy of it we have
+        // not processed yet is covered as well.
+        self.add_reference_tombstone(message, TombstoneReason::DeletedForMe)
+            .await?;
         for hash in &hashes {
             self.add_tombstone(chat_topic, *hash, TombstoneReason::DeletedForMe)
                 .await?;
@@ -1545,31 +1533,16 @@ impl OpProjection {
         Ok(())
     }
 
-    /// Tombstone an operation that is a copy of a tombstoned one, wherever
-    /// that one was processed: a message deleted from a preaccept log stays
-    /// deleted when its author publishes it again into the space.
-    async fn inherit_tombstone(
+    /// What tells the frontend that an operation is tombstoned from the
+    /// start: a copy of a message deleted earlier, like one deleted from a
+    /// preaccept log that its author publishes again into the space.
+    async fn tombstone_notice(
         &self,
         topic: TopicId,
         op_hash: Hash,
-        reference: &OpReference,
     ) -> anyhow::Result<Option<SystemNotification>> {
-        let row: Option<(String,)> = sqlx::query_as(
-            "SELECT t.reason FROM op_references r
-             JOIN tombstones t ON t.topic_id = r.topic_id AND t.op_hash = r.op_hash
-             WHERE r.hash_fn = ? AND r.digest = ? AND r.op_hash != ?",
-        )
-        .bind(reference.hash_fn as u8)
-        .bind(reference.digest.clone())
-        .bind(op_hash.as_bytes().to_vec())
-        .fetch_optional(&self.pool)
-        .await?;
-        let Some((reason,)) = row else {
-            return Ok(None);
-        };
-        let reason = TombstoneReason::from_db(&reason)?;
-        self.add_tombstone(topic, op_hash, reason).await?;
-        Ok(Some(SystemNotification::Tombstones {
+        let reason = self.tombstone_reason(topic, op_hash).await?;
+        Ok(reason.map(|reason| SystemNotification::Tombstones {
             topic: topic.into(),
             hashes: BTreeSet::from_iter([op_hash]),
             reason,
@@ -1696,34 +1669,49 @@ impl OpProjection {
         Ok(seq.map(|seq| SeqNum::try_from(seq)).transpose()?)
     }
 
-    /// Record an operation hash in the per-topic tombstone set with the reason
-    /// it was tombstoned.
+    /// Tombstone what `reference` names: every copy of the operation, those
+    /// not processed yet included.
     ///
     /// Reasons are first-write-wins, with one deliberate
     /// exception: a `DeletedForMe` upgrades an existing `DeletedForEveryone` (so
     /// a message I deleted for myself vanishes even when it's also deleted for
     /// everyone). Every other combination keeps the existing reason.
+    async fn add_reference_tombstone(
+        &self,
+        reference: &OpReference,
+        reason: TombstoneReason,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO reference_tombstones (hash_fn, digest, reason) VALUES (?, ?, ?)
+             ON CONFLICT(hash_fn, digest) DO UPDATE SET reason = excluded.reason
+             WHERE excluded.reason = ? AND reference_tombstones.reason = ?",
+        )
+        .bind(reference.hash_fn as u8)
+        .bind(reference.digest.clone())
+        .bind(reason.to_db())
+        .bind(TombstoneReason::DeletedForMe.to_db())
+        .bind(TombstoneReason::DeletedForEveryone.to_db())
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    /// Tombstone the operation `op_hash` processed in `topic`, by its
+    /// reference.
     async fn add_tombstone(
         &self,
         topic: TopicId,
         op_hash: Hash,
         reason: TombstoneReason,
     ) -> anyhow::Result<()> {
-        sqlx::query(
-            "INSERT INTO tombstones (topic_id, op_hash, reason) VALUES (?, ?, ?)
-             ON CONFLICT(topic_id, op_hash) DO UPDATE SET reason = excluded.reason
-             WHERE excluded.reason = ? AND tombstones.reason = ?",
-        )
-        .bind(topic.as_bytes().to_vec())
-        .bind(op_hash.as_bytes().to_vec())
-        .bind(reason.to_db())
-        // Only the specific DeletedForEveryone -> DeletedForMe upgrade replaces
-        // an existing reason.
-        .bind(TombstoneReason::DeletedForMe.to_db())
-        .bind(TombstoneReason::DeletedForEveryone.to_db())
-        .execute(&self.pool)
-        .await?;
-        Ok(())
+        let Some(reference) = self
+            .op_reference(topic, op_hash, HashFnId::ContentV1)
+            .await?
+        else {
+            tracing::warn!(topic = ?topic.aliased(), "no reference to tombstone an operation by");
+            return Ok(());
+        };
+        self.add_reference_tombstone(&reference, reason).await
     }
 }
 
@@ -2258,7 +2246,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_tombstones_per_topic() {
+    async fn tombstones_follow_the_reference() {
         let dir = tempfile::tempdir().unwrap();
         let pool = create_sqlite_pool(
             dir.path().join("test_tombstones.db"),
@@ -2274,6 +2262,9 @@ mod tests {
         let topic_b = *Topic::<kind::Untyped>::new([2; 32]);
         let hash1 = Hash::digest(b"op1");
         let hash2 = Hash::digest(b"op2");
+        let unprocessed = Hash::digest(b"op3");
+        record_reference(&db, topic_a, hash1, 0).await;
+        record_reference(&db, topic_a, hash2, 1).await;
 
         assert!(!db.is_tombstoned(topic_a, hash1).await.unwrap());
 
@@ -2283,17 +2274,11 @@ mod tests {
         db.add_tombstone(topic_a, hash2, TombstoneReason::DeletedForMe)
             .await
             .unwrap();
-        db.add_tombstone(topic_b, hash1, TombstoneReason::DeletedForEveryone)
-            .await
-            .unwrap();
         // Adding the same hash again is idempotent.
         db.add_tombstone(topic_a, hash1, TombstoneReason::DeletedForEveryone)
             .await
             .unwrap();
 
-        assert!(db.is_tombstoned(topic_a, hash1).await.unwrap());
-        assert!(db.is_tombstoned(topic_a, hash2).await.unwrap());
-        // The reason is recorded per tombstone.
         assert_eq!(
             db.tombstone_reason(topic_a, hash1).await.unwrap(),
             Some(TombstoneReason::DeletedForEveryone)
@@ -2302,10 +2287,27 @@ mod tests {
             db.tombstone_reason(topic_a, hash2).await.unwrap(),
             Some(TombstoneReason::DeletedForMe)
         );
-        // Tombstones are scoped per-topic: hash2 in topic_a does not leak into topic_b.
-        assert!(db.is_tombstoned(topic_b, hash1).await.unwrap());
-        assert!(!db.is_tombstoned(topic_b, hash2).await.unwrap());
-        assert_eq!(db.tombstone_reason(topic_b, hash2).await.unwrap(), None);
+        assert!(!db.is_tombstoned(topic_a, unprocessed).await.unwrap());
+
+        // Only what was processed in a topic is tombstoned there, and a copy
+        // processed later is tombstoned from the start.
+        assert!(db.tombstoned_hashes(topic_b).await.unwrap().is_empty());
+        record_reference(&db, topic_b, hash1, 0).await;
+        assert_eq!(
+            db.tombstoned_hashes(topic_b).await.unwrap(),
+            maplit::btreeset![hash1]
+        );
+
+        // A reference can be tombstoned before any operation it names is
+        // processed.
+        db.add_reference_tombstone(&hash_reference(unprocessed), TombstoneReason::DeletedForMe)
+            .await
+            .unwrap();
+        record_reference(&db, topic_b, unprocessed, 1).await;
+        assert_eq!(
+            db.tombstone_reason(topic_b, unprocessed).await.unwrap(),
+            Some(TombstoneReason::DeletedForMe)
+        );
 
         // Delete-for-me always wins: it upgrades an existing delete-for-everyone,
         // and a later delete-for-everyone never downgrades it back.
@@ -2327,10 +2329,6 @@ mod tests {
         assert_eq!(
             db.tombstoned_hashes(topic_a).await.unwrap(),
             maplit::btreeset![hash1, hash2]
-        );
-        assert_eq!(
-            db.tombstoned_hashes(topic_b).await.unwrap(),
-            maplit::btreeset![hash1]
         );
 
         // Tombstones persist across reopening the database.
