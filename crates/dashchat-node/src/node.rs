@@ -2452,6 +2452,8 @@ impl Node {
         // Recorded before admitting: an admission that fails is tried again
         // on the next start, an acceptance is only processed once.
         self.publish_add_contact(agent_id, direct_chat_id).await?;
+        // Our admission may have been processed before the contact was recorded.
+        self.spawn_missing_profile_push(direct_chat_id);
         if let Some(requested) = requested {
             if let Err(err) = self.admit_to_direct_chat(owner, requested).await {
                 tracing::warn!(
