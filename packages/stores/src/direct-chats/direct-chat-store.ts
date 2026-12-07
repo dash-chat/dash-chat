@@ -41,10 +41,7 @@ export class DirectChatStore {
 			messagesClient,
 			reactive(async () => await this.isBlocked()),
 			reactive(async () => []),
-			{
-				ops: () => this.preacceptOps(),
-				accepted: reactive(async () => (await this.contact()) !== undefined),
-			},
+			{ ops: () => this.preacceptOps() },
 		);
 	}
 
@@ -54,7 +51,7 @@ export class DirectChatStore {
 				try {
 					const ops = await this.messagesClient.getPreacceptOps(this.chatId);
 					// The preaccept logs only change by growing, or by an operation
-					// losing its payload and dropping out.
+					// dropping out once the chat itself holds it.
 					if (state.value?.length !== ops.length) state.value = ops;
 				} catch (error) {
 					state.setError(error);
@@ -76,6 +73,20 @@ export class DirectChatStore {
 		return Object.values(contacts).find(
 			contact => contact.chatId === this.chatId,
 		);
+	});
+
+	/** The chat to show for this one: itself, unless the peer and we scanned
+	 * each other and our direct chat settled on the space the peer created. */
+	settledChatId = reactive(async (): Promise<ChatId> => {
+		if ((await this.contact()) !== undefined) return this.chatId;
+		const request = await this.outgoingRequest();
+		if (request === undefined) return this.chatId;
+		const agentId = await this.contactsStore.agentForDevice(
+			request.devicePubkey,
+		);
+		if (agentId === undefined) return this.chatId;
+		const contacts = await this.contactsStore.contacts();
+		return contacts[agentId]?.chatId ?? this.chatId;
 	});
 
 	/** The outgoing contact request this chat originated from, if any. */

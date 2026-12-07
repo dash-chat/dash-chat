@@ -88,6 +88,13 @@
 
 	const blocked = useReactivePromise(store.isBlocked);
 
+	const settledChatId = useReactiveValue(store.settledChatId);
+	$effect(() => {
+		if ($settledChatId !== undefined && $settledChatId !== chatId) {
+			goto(`/direct-chats/${$settledChatId}`, { replaceState: true });
+		}
+	});
+
 	const peerAgentId = useReactiveValue(store.peerAgentId);
 
 	const readTracker = createReadMessagesTracker(store.messages, useDeviceId());

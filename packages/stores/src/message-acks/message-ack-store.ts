@@ -53,17 +53,16 @@ export class MessageAckStore {
 	);
 
 	/** The delivery status of the operation at `seq` of the author's preaccept
-	 * log. It only shows whether it was delivered to a mailbox or not. It only
-	 * counts as delivered once the contact request is accepted, which also
-	 * keeps a pending request from revealing that the peer received it. */
+	 * log. It only shows whether it was delivered to a mailbox or not, which
+	 * also keeps a pending request from revealing that the peer received it.
+	 * Once the request is accepted the operation is republished into the chat,
+	 * and its copy there is the one acks cover. */
 	preacceptDeliveryStatus = reactive(
 		async (
 			author: DeviceId,
 			logId: LogId,
 			seq: number,
-			accepted: boolean,
 		): Promise<MessageDeliveryStatus> => {
-			if (accepted) return 'delivered';
 			const topic = await this.mailboxTracker.topicOfLog(author, logId);
 			if (topic === undefined) return 'sending';
 			return await this.mailboxStatus(topic, author, logId, seq);

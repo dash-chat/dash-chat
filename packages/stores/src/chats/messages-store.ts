@@ -71,8 +71,6 @@ export type Bodyless = {
 export interface PreacceptSource {
 	/** The operations of both sides' preaccept logs. */
 	ops: () => ReactivePromise<SimplifiedOperation<Payload>[]>;
-	/** Whether the request has been accepted since. */
-	accepted: () => ReactivePromise<boolean>;
 }
 
 // The messages of a single chat, direct or group alike: the message log with
@@ -157,8 +155,6 @@ export class MessagesStore {
 		const preacceptHashes = new Set(
 			(await this.preacceptOps()).map(op => op.hash),
 		);
-		const accepted =
-			this.preaccept === undefined ? true : await this.preaccept.accepted();
 		for (const message of Object.values(messages)) {
 			if (message.author !== myDeviceId) continue;
 			if (preacceptHashes.has(message.hash)) {
@@ -167,7 +163,6 @@ export class MessagesStore {
 						message.author,
 						message.logId,
 						message.seqNum,
-						accepted,
 					);
 				continue;
 			}
