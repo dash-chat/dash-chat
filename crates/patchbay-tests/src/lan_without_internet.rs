@@ -4,12 +4,12 @@
 
 use std::time::{Duration, Instant};
 
-use crate::common::{self, media};
+use crate::utils::nodes;
+use crate::utils::wifi::{Wifi, on_wifi};
 use dashchat_node::NodeConfig;
 use dashchat_node::testing::*;
 use p2panda::network::MdnsDiscoveryMode;
 use patchbay::{Lab, Router};
-use patchbay_utils::{Wifi, on_wifi};
 
 const DELIVERED_WITHIN: Duration = Duration::from_secs(10);
 /// How long the app gives a photo to load before showing it as failed.
@@ -135,7 +135,7 @@ async fn phone(
 }
 
 fn mdns_config() -> NodeConfig {
-    let mut config = common::config_fetching_blobs_as_the_app();
+    let mut config = nodes::config_fetching_blobs_as_the_app();
     config.mdns_mode = MdnsDiscoveryMode::Active;
     config
 }

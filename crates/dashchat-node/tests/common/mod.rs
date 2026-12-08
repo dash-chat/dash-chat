@@ -16,8 +16,6 @@ use mailbox_server::FetchConfig;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
-pub mod media;
-
 /// Short blob-fetch grace window for tests, so the mailbox's fetch backstop
 /// fires quickly instead of waiting out the production default.
 pub const TEST_UPLOAD_GRACE: Duration = Duration::from_millis(500);
@@ -180,28 +178,4 @@ pub fn inspection_client(
         mailbox_client::testing::noop_upload_lifecycle(),
         std::sync::Arc::new(dashchat_utils::http_client().unwrap()),
     )
-}
-
-/// Register `mailbox` on `node` the way the app registers the cloud mailbox,
-/// dialing address included.
-pub async fn connect_to_mailbox(
-    node: &TestNode,
-    mailbox: &mailbox_server::test_utils::StandaloneMailbox,
-) {
-    node.add_mailbox_client(
-        app_mailbox_client(node, &mailbox.id, &mailbox.url)
-            .with_blob_pusher(node.blob_pusher().await),
-    )
-    .await;
-    node.insert_peer_addr(mailbox.endpoint_addr.clone())
-        .await
-        .unwrap();
-}
-
-pub fn config_fetching_blobs_as_the_app() -> dashchat_node::NodeConfig {
-    let mut config = dashchat_node::NodeConfig::testing();
-    // The test settings give a fetch 3 s, which carries next to nothing over a
-    // slow link.
-    config.blob_fetch = dashchat_utils::FetchConfig::default();
-    config
 }

@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::common::{self, media};
+use crate::utils::nodes;
 use dashchat_node::testing::*;
 use mailbox_server::test_utils::{StandaloneMailbox, spawn_standalone_mailbox_on};
 use patchbay::{Device, Lab, Region, RegionLink};
@@ -105,11 +105,9 @@ async fn node_in(
 ) -> anyhow::Result<TestNode> {
     let device = device_in(lab, region, name).await?;
     let node = device
-        .spawn(move |_| TestNode::new(common::config_fetching_blobs_as_the_app(), name))?
+        .spawn(move |_| TestNode::new(nodes::config_fetching_blobs_as_the_app(), name))?
         .await?;
-    let (connecting, mailbox) = (node.clone(), mailbox.clone());
-    device
-        .spawn(async move |_| common::connect_to_mailbox(&connecting, &mailbox).await)?
-        .await?;
+    let adding = nodes::add_mailbox(node.clone(), mailbox.clone());
+    device.spawn(move |_| adding)?.await?;
     Ok(node)
 }
