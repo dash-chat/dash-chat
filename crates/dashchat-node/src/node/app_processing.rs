@@ -697,7 +697,13 @@ impl Node {
                     self.warn_if_reply_invalid(chat_id, hash, reply).await?;
                 }
 
-                if let (Some(media), Some(blob_sync)) = (m.media(), &self.blob_sync) {
+                // Nothing is fetched for someone whose request we have not
+                // accepted; the copy they publish into the space afterwards
+                // gets here again.
+                let from_stranger = is_preaccept && author != self.device_id();
+                if let (Some(media), Some(blob_sync), false) =
+                    (m.media(), &self.blob_sync, from_stranger)
+                {
                     self.blob_decrypt_index.insert_blobs(topic.into(), media);
                     for item in media.iter() {
                         blob_sync

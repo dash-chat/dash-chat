@@ -19,6 +19,8 @@ struct ContactRequestRecord {
     space: ChatId,
     requested_at: i64,
     expires_at: i64,
+    /// The topic the request asks to be answered on.
+    reply_topic: Option<TopicId>,
 }
 
 /// The log on `inbox` in which `sender` writes to the inbox's owner before
@@ -81,6 +83,7 @@ const MIGRATIONS: &[&str] = &[
         requester_device_id BLOB NOT NULL,
         requested_at INTEGER,
         expires_at INTEGER,
+        reply_topic_id BLOB,
         PRIMARY KEY (peer_device_id, space_id)
     )",
     "CREATE TABLE IF NOT EXISTS accepted_direct_chats (
@@ -701,6 +704,8 @@ impl OpProjection {
             .as_ref()
             .map(|op| Payload::Chat(op.payload.clone()));
         let payload = preaccept_payload.as_ref().unwrap_or(operation.message());
+        self.enforce_blocklist(author, payload).await?;
+        Self::enforce_lamport_bound(payload)?;
         let topic = match &preaccept {
             Some(op) => {
                 self.claim_preaccept_chat(node.device_id(), operation.topic(), author, op)
@@ -710,8 +715,6 @@ impl OpProjection {
             None => operation.topic(),
         };
 
-        self.enforce_blocklist(author, payload).await?;
-        Self::enforce_lamport_bound(payload)?;
         let plaintext = match &preaccept {
             Some(op) => Some(op.plaintext.clone()),
             None => node
@@ -883,16 +886,24 @@ impl OpProjection {
                     profile,
                     direct_chat_id,
                     expires_at,
+                    reply_topic,
                     ..
                 }) => {
+                    Self::enforce_contact_requests_log(operation)?;
                     let me = node.device_id();
                     let peer = node.0.sealed_peer(topic, author, sealed)?;
                     let recipient = if author == me { peer } else { me };
                     self.register_direct_chat_space(me, author, recipient, direct_chat_id)
                         .await?;
                     let requested_at = operation_timestamp(operation);
-                    self.record_contact_request(peer, author, requested_at, expires_at)
-                        .await?;
+                    self.record_contact_request(
+                        peer,
+                        author,
+                        requested_at,
+                        expires_at,
+                        reply_topic.into(),
+                    )
+                    .await?;
                     if let Some(space) = self.crossed_requests_space(me, peer).await? {
                         events.push(self.accept_direct_chat(peer, space).await?);
                     }
@@ -904,10 +915,14 @@ impl OpProjection {
                 Ok(InboxPlaintext::ContactRequestAccept {
                     agent_id, profile, ..
                 }) => {
+                    Self::enforce_contact_requests_log(operation)?;
                     let me = node.device_id();
                     let peer = node.0.sealed_peer(topic, author, sealed)?;
                     let requester = if author == me { peer } else { me };
-                    if let Some(space) = self.answered_request_space(me, peer, requester).await? {
+                    let answered = self
+                        .answered_request_space(me, peer, requester, topic)
+                        .await?;
+                    if let Some(space) = answered {
                         events.push(self.accept_direct_chat(peer, space).await?);
                     }
                     Some(
@@ -1179,20 +1194,27 @@ impl OpProjection {
         peer: DeviceId,
         requester: DeviceId,
     ) -> anyhow::Result<Option<ContactRequestRecord>> {
-        let row: Option<(Topic<crate::topic::kind::Untyped>, i64, i64)> = sqlx::query_as(
-            "SELECT space_id, requested_at, expires_at FROM direct_chat_spaces WHERE peer_device_id = ? AND requester_device_id = ? AND requested_at IS NOT NULL",
+        type Row = (
+            Topic<crate::topic::kind::Untyped>,
+            i64,
+            i64,
+            Option<Topic<crate::topic::kind::Untyped>>,
+        );
+        let row: Option<Row> = sqlx::query_as(
+            "SELECT space_id, requested_at, expires_at, reply_topic_id FROM direct_chat_spaces WHERE peer_device_id = ? AND requester_device_id = ? AND requested_at IS NOT NULL",
         )
         .bind(peer)
         .bind(requester)
         .fetch_optional(&self.pool)
         .await?;
-        Ok(
-            row.map(|(space, requested_at, expires_at)| ContactRequestRecord {
+        Ok(row.map(
+            |(space, requested_at, expires_at, reply_topic)| ContactRequestRecord {
                 space: ChatId::from_topic_id(TopicId::from(space)),
                 requested_at,
                 expires_at,
-            }),
-        )
+                reply_topic: reply_topic.map(TopicId::from),
+            },
+        ))
     }
 
     async fn record_contact_request(
@@ -1201,13 +1223,15 @@ impl OpProjection {
         requester: DeviceId,
         requested_at: u64,
         expires_at: u64,
+        reply_topic: TopicId,
     ) -> anyhow::Result<()> {
         let requested_at = i64::try_from(requested_at).unwrap_or(i64::MAX);
         sqlx::query(
-            "UPDATE direct_chat_spaces SET requested_at = ?, expires_at = ? WHERE peer_device_id = ? AND requester_device_id = ? AND (requested_at IS NULL OR requested_at < ?)",
+            "UPDATE direct_chat_spaces SET requested_at = ?, expires_at = ?, reply_topic_id = ? WHERE peer_device_id = ? AND requester_device_id = ? AND (requested_at IS NULL OR requested_at < ?)",
         )
         .bind(requested_at)
         .bind(i64::try_from(expires_at).unwrap_or(i64::MAX))
+        .bind(reply_topic.as_bytes().to_vec())
         .bind(peer)
         .bind(requester)
         .bind(requested_at)
@@ -1250,12 +1274,38 @@ impl OpProjection {
 
     /// The space of `requester`'s request, when the other of us two may still
     /// accept it: a request the other wrote after it expired has replaced it.
-    async fn answered_request_space(
+    async fn acceptable_request_space(
         &self,
         my_device: DeviceId,
         peer: DeviceId,
         requester: DeviceId,
     ) -> anyhow::Result<Option<ChatId>> {
+        let request = self.acceptable_request(my_device, peer, requester).await?;
+        Ok(request.map(|request| request.space))
+    }
+
+    /// The space of `requester`'s request, when an acceptance on `topic`
+    /// answers it: the request may still be accepted, and asked to be
+    /// answered there.
+    async fn answered_request_space(
+        &self,
+        my_device: DeviceId,
+        peer: DeviceId,
+        requester: DeviceId,
+        topic: TopicId,
+    ) -> anyhow::Result<Option<ChatId>> {
+        let request = self.acceptable_request(my_device, peer, requester).await?;
+        Ok(request
+            .filter(|request| request.reply_topic == Some(topic))
+            .map(|request| request.space))
+    }
+
+    async fn acceptable_request(
+        &self,
+        my_device: DeviceId,
+        peer: DeviceId,
+        requester: DeviceId,
+    ) -> anyhow::Result<Option<ContactRequestRecord>> {
         let Some(request) = self.contact_request(peer, requester).await? else {
             return Ok(None);
         };
@@ -1268,7 +1318,21 @@ impl OpProjection {
             .contact_request(peer, acceptor)
             .await?
             .is_some_and(|later| later.requested_at > request.expires_at);
-        Ok((!replaced).then_some(request.space))
+        Ok((!replaced).then_some(request))
+    }
+
+    /// A contact request and its acceptance only count in the log of an
+    /// inbox topic they are published in, never as a message of some chat.
+    fn enforce_contact_requests_log(
+        operation: &ProcessedOperation<Payload>,
+    ) -> Result<(), ProjectionError> {
+        let log_id = operation.processed().header().extensions.log_id();
+        if log_id != crate::topic::contact_requests_log_id(operation.topic()) {
+            return Err(ProjectionError::invalid(
+                "contact request outside the contact requests log",
+            ));
+        }
+        Ok(())
     }
 
     /// Whether we may still accept the contact request `peer` sent us.
@@ -1277,7 +1341,7 @@ impl OpProjection {
         my_device: DeviceId,
         peer: DeviceId,
     ) -> anyhow::Result<bool> {
-        let space = self.answered_request_space(my_device, peer, peer).await?;
+        let space = self.acceptable_request_space(my_device, peer, peer).await?;
         Ok(space.is_some())
     }
 

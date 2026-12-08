@@ -188,6 +188,21 @@ pub enum ChatPayload {
     },
 }
 
+impl ChatPayload {
+    /// Whether someone may write this to us before the contact request
+    /// between us is accepted: what a person writes in a chat, and nothing
+    /// that makes the reader join, fetch or record something.
+    pub fn allowed_before_accept(&self) -> bool {
+        matches!(
+            self,
+            Self::Message(_)
+                | Self::EditMessage { .. }
+                | Self::DeleteMessage { .. }
+                | Self::Reaction(_)
+        )
+    }
+}
+
 /// An entry in a [`ChatPayload::MessageAck`] map. `seq` duplicates the
 /// referenced operation's seq_num so receivers can do coverage checks without
 /// resolving `reference` against a log they may not have fully synced yet.
