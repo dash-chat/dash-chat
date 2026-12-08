@@ -116,6 +116,8 @@ const MIGRATIONS: &[&str] = &[
     )",
     "CREATE INDEX IF NOT EXISTS op_references_by_digest
         ON op_references (topic_id, hash_fn, digest)",
+    "CREATE INDEX IF NOT EXISTS op_references_by_digest_in_any_topic
+        ON op_references (hash_fn, digest)",
 ];
 
 fn operation_timestamp(operation: &ProcessedOperation<Payload>) -> u64 {
@@ -655,6 +657,27 @@ impl OpProjection {
             .collect()
     }
 
+    /// Whether `op_hash` was processed as an operation of `topic`.
+    pub async fn is_referenced_in(&self, topic: TopicId, op_hash: Hash) -> anyhow::Result<bool> {
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT 1 FROM op_references WHERE topic_id = ? AND op_hash = ?")
+                .bind(topic.as_bytes().to_vec())
+                .bind(op_hash.as_bytes().to_vec())
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.is_some())
+    }
+
+    pub async fn is_deleted_for_everyone(&self, op_hash: Hash) -> anyhow::Result<bool> {
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT 1 FROM tombstones WHERE op_hash = ? AND reason = ?")
+                .bind(op_hash.as_bytes().to_vec())
+                .bind(TombstoneReason::DeletedForEveryone.to_db())
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.is_some())
+    }
+
     /// Whether the operation `reference` names was processed in a log of
     /// `space` itself, not only in a preaccept log.
     pub async fn is_in_space(
@@ -709,12 +732,17 @@ impl OpProjection {
                 .await?
                 .map(|body| body.to_bytes()),
         };
+        let mut events = Vec::new();
         if let Some(plaintext) = plaintext {
-            self.record_op_reference(topic, operation, &plaintext, preaccept.is_some())
+            let reference = self
+                .record_op_reference(topic, operation, &plaintext, preaccept.is_some())
                 .await?;
+            events.extend(
+                self.inherit_tombstone(topic, operation.id(), &reference)
+                    .await?,
+            );
         }
 
-        let mut events = Vec::new();
         let event = match &payload {
             Payload::Chat(ChatPayload::MessageAck { acks }) => {
                 let mut delivered = BTreeMap::new();
@@ -1476,7 +1504,7 @@ impl OpProjection {
         operation: &ProcessedOperation<Payload>,
         plaintext: &[u8],
         preaccept: bool,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<OpReference> {
         let reference = OpReference::content_v1(
             DeviceId::from(operation.author()),
             operation_timestamp(operation),
@@ -1485,11 +1513,12 @@ impl OpProjection {
         self.add_op_reference(
             topic,
             operation.id(),
-            reference,
+            reference.clone(),
             operation.processed().header().seq_num,
             preaccept,
         )
-        .await
+        .await?;
+        Ok(reference)
     }
 
     /// Idempotent, so replays are harmless.
@@ -1514,6 +1543,37 @@ impl OpProjection {
         .execute(&self.pool)
         .await?;
         Ok(())
+    }
+
+    /// Tombstone an operation that is a copy of a tombstoned one, wherever
+    /// that one was processed: a message deleted from a preaccept log stays
+    /// deleted when its author publishes it again into the space.
+    async fn inherit_tombstone(
+        &self,
+        topic: TopicId,
+        op_hash: Hash,
+        reference: &OpReference,
+    ) -> anyhow::Result<Option<SystemNotification>> {
+        let row: Option<(String,)> = sqlx::query_as(
+            "SELECT t.reason FROM op_references r
+             JOIN tombstones t ON t.topic_id = r.topic_id AND t.op_hash = r.op_hash
+             WHERE r.hash_fn = ? AND r.digest = ? AND r.op_hash != ?",
+        )
+        .bind(reference.hash_fn as u8)
+        .bind(reference.digest.clone())
+        .bind(op_hash.as_bytes().to_vec())
+        .fetch_optional(&self.pool)
+        .await?;
+        let Some((reason,)) = row else {
+            return Ok(None);
+        };
+        let reason = TombstoneReason::from_db(&reason)?;
+        self.add_tombstone(topic, op_hash, reason).await?;
+        Ok(Some(SystemNotification::Tombstones {
+            topic: topic.into(),
+            hashes: BTreeSet::from_iter([op_hash]),
+            reason,
+        }))
     }
 
     /// Record the latest processed non-ack chat operation per (topic, author).

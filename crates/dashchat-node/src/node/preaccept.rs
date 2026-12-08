@@ -23,10 +23,22 @@ impl Node {
         chat_id: ChatId,
         payload: ChatPayload,
     ) -> anyhow::Result<Header> {
+        let chat_id = self.settled_chat(chat_id).await?;
         match self.unaccepted_request_inbox(chat_id).await? {
             Some((inbox, peer)) => self.publish_preaccept(chat_id, inbox, peer, payload).await,
             None => self.publish(chat_id, Payload::Chat(payload), None).await,
         }
+    }
+
+    /// The space to write in for `chat_id`: the one its direct chat settled
+    /// on, when two requests crossed and `chat_id` is the other of their two
+    /// spaces.
+    async fn settled_chat(&self, chat_id: ChatId) -> anyhow::Result<ChatId> {
+        let Some(peer) = self.projection.direct_chat_peer(chat_id).await? else {
+            return Ok(chat_id);
+        };
+        let settled = self.projection.accepted_direct_chat(peer).await?;
+        Ok(settled.unwrap_or(chat_id))
     }
 
     /// The inbox we requested contact on and its owner, when `chat_id` is the
@@ -123,11 +135,12 @@ impl Node {
 
     /// What was written into `chat_id` before its contact request was
     /// accepted, by either side, in no particular order. What the space the
-    /// chat settled on holds as well is left out.
+    /// chat settled on holds as well is left out. An operation whose payload
+    /// was deleted comes without one.
     pub async fn preaccept_chat_ops(
         &self,
         chat_id: ChatId,
-    ) -> anyhow::Result<Vec<(Header, ChatPayload)>> {
+    ) -> anyhow::Result<Vec<(Header, Option<ChatPayload>)>> {
         let settled = match self.projection.direct_chat_peer(chat_id).await? {
             Some(peer) => self.projection.accepted_direct_chat(peer).await?,
             None => None,
@@ -135,6 +148,17 @@ impl Node {
         let mut ops = Vec::new();
         for log in self.projection.preaccept_logs(chat_id).await? {
             for (header, op) in self.read_preaccept_log(log).await? {
+                let Some(op) = op else {
+                    let hash = header.hash();
+                    if self
+                        .projection
+                        .is_referenced_in(chat_id.into(), hash)
+                        .await?
+                    {
+                        ops.push((header, None));
+                    }
+                    continue;
+                };
                 if op.chat_id != chat_id {
                     continue;
                 }
@@ -143,26 +167,31 @@ impl Node {
                     None => false,
                 };
                 if !replayed {
-                    ops.push((header, op.payload));
+                    ops.push((header, Some(op.payload)));
                 }
             }
         }
         Ok(ops)
     }
 
-    /// The chat operations still readable in a preaccept log, in the order
-    /// their author wrote them.
+    /// The operations of a preaccept log, in the order their author wrote
+    /// them, each with the chat operation it carries unless its payload was
+    /// deleted. What is not a preaccept operation is left out.
     async fn read_preaccept_log(
         &self,
         log: PreacceptLog,
-    ) -> anyhow::Result<Vec<(Header, PreacceptOp)>> {
+    ) -> anyhow::Result<Vec<(Header, Option<PreacceptOp>)>> {
         let mut ops = Vec::new();
         for op in self
             .op_store
             .get_log(&log.sender, &log.log_id(), None)
             .await?
         {
-            let Ok(Some(body)) = &op.body else {
+            let Ok(body) = &op.body else {
+                continue;
+            };
+            let Some(body) = body else {
+                ops.push((op.header, None));
                 continue;
             };
             let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(body) else {
@@ -172,7 +201,7 @@ impl Node {
                 .open_preaccept(log.inbox.into(), log.sender, log.log_id(), &sealed)
                 .await?;
             if let Some(preaccept) = opened {
-                ops.push((op.header, preaccept));
+                ops.push((op.header, Some(preaccept)));
             }
         }
         Ok(ops)
@@ -227,6 +256,18 @@ impl Node {
         let mut all_replayed = true;
         for log in self.projection.preaccept_logs_with(peer).await? {
             for (header, op) in self.read_preaccept_log(log).await? {
+                let Some(op) = op else {
+                    // Its placeholder is drawn from this log: a deleted
+                    // message can not be published again.
+                    if self
+                        .projection
+                        .is_deleted_for_everyone(header.hash())
+                        .await?
+                    {
+                        all_replayed = false;
+                    }
+                    continue;
+                };
                 if self.is_replayed(space, &header, &op).await? {
                     continue;
                 }

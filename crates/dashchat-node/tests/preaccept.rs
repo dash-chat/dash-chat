@@ -127,7 +127,7 @@ async fn a_message_can_be_edited_and_deleted_before_accepting() {
         .wait_for(|| async {
             let ops = alice.preaccept_chat_ops(chat).await.unwrap();
             ops.iter()
-                .any(|(_, payload)| matches!(payload, ChatPayload::EditMessage { .. }))
+                .any(|(_, payload)| matches!(payload, Some(ChatPayload::EditMessage { .. })))
                 .then_some(())
                 .ok_or(format!("alice holds {} ops, none an edit", ops.len()))
         })
@@ -177,7 +177,8 @@ async fn wait_for_replayed(node: &TestNode, chats: &[ChatId]) {
         .wait_for(|| async {
             let mut left = 0;
             for chat in chats {
-                left += node.preaccept_chat_ops(*chat).await.unwrap().len();
+                let ops = node.preaccept_chat_ops(*chat).await.unwrap();
+                left += ops.iter().filter(|(_, payload)| payload.is_some()).count();
             }
             (left == 0).then_some(()).ok_or(format!(
                 "{left} operations are still read from preaccept logs"
@@ -229,7 +230,10 @@ async fn messages_from_before_accepting_are_replayed_into_the_space() {
             .find(|header| u64::from(header.extensions.timestamp()) == written[0])
             .unwrap();
         assert_ne!(copy.hash(), first.hash());
-        assert_eq!(node.op_reference(chat, copy.hash()).await.unwrap(), reference);
+        assert_eq!(
+            node.op_reference(chat, copy.hash()).await.unwrap(),
+            reference
+        );
     }
 }
 

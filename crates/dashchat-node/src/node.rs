@@ -1515,7 +1515,7 @@ impl Node {
             }
         }
         for (header, payload) in self.preaccept_chat_ops(chat_id).await? {
-            if let ChatPayload::Message(message) = payload {
+            if let Some(ChatPayload::Message(message)) = payload {
                 messages.push(crate::chat::testing::ChatMessage::new(message, &header));
             }
         }
@@ -1869,6 +1869,9 @@ impl Node {
             }
         }
         for (header, chat) in self.preaccept_chat_ops(topic).await? {
+            let Some(chat) = chat else {
+                continue;
+            };
             if let Some(chat_op) = chat_op(&referenced, &header, chat) {
                 ops.insert(header.hash(), chat_op);
             }
