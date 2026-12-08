@@ -960,8 +960,7 @@ mod tests {
         let url = url.trim_end_matches('/').to_string();
 
         let mailboxes = test_mailboxes(test_config());
-        let addr = iroh::EndpointAddr::new(iroh::SecretKey::generate().public());
-        let id: MailboxId = mailbox_server::encode_mailbox_id(addr.id);
+        let id: MailboxId = "test-mbx".into();
         let hash = iroh_blobs::Hash::new(b"coordinated blob");
 
         // Reader used to build the client and to satisfy `has_blob` during
@@ -972,7 +971,7 @@ mod tests {
         });
 
         let client = ToyMailboxClient::<Msg>::new(
-            addr,
+            id.clone(),
             url,
             iroh::SecretKey::generate().public(),
             Arc::new(NoopUnfetchedBlobTracker),
@@ -1062,7 +1061,7 @@ mod tests {
 
     #[async_trait::async_trait]
     impl BlobSource for NoopBlobSource {
-        async fn prepare_upload_to(&self, _mailbox_id: &mailbox_client::MailboxId) {}
+        async fn prepare_upload_to(&self, _url: &str) {}
     }
 
     // -- blob-height reconcile tests --

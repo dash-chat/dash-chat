@@ -65,14 +65,18 @@ impl From<MailboxOperation> for Operation {
 }
 
 impl crate::Node {
-    /// Hand `mailbox` our current dialing address so it can dial us when
-    /// fetching blobs we published.
-    pub async fn register_with_mailbox(
-        &self,
-        mailbox: &dyn mailbox_client::MailboxClient<MailboxOperation>,
-    ) -> anyhow::Result<()> {
+    /// POST our current `EndpointAddr` to a mailbox's `/peers/register` endpoint
+    /// so it can dial us when fetching blobs we published.
+    pub async fn register_with_mailbox(&self, base_url: &str) -> anyhow::Result<()> {
         let our_addr = self.iroh_endpoint().await?.addr();
-        mailbox.register_peer(our_addr).await
+        let url = format!("{}/peers/register", base_url.trim_end_matches('/'));
+        self.http_client()
+            .post(&url)
+            .json(&mailbox_client::RegisterPeerRequest { addr: our_addr })
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(())
     }
 }
 

@@ -98,19 +98,16 @@ pub async fn spawn_standalone_mailbox_on(ip: std::net::IpAddr) -> StandaloneMail
         }
     });
     wait_for_mailbox_health(&url).await;
-    let mailbox = ToyMailboxClient::<MailboxOperation>::connect(
+    let health = mailbox_client::backends::toy::fetch_mailbox_health(
+        &dashchat_utils::http_client().unwrap(),
         &url,
-        iroh::SecretKey::generate().public(),
-        Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
-        mailbox_client::testing::noop_upload_lifecycle(),
-        Arc::new(dashchat_utils::http_client().unwrap()),
     )
     .await
     .unwrap();
     StandaloneMailbox {
         url,
-        id: mailbox_client::MailboxClient::id(&mailbox),
-        endpoint_addr: mailbox.endpoint_addr().clone(),
+        id: health.mailbox_id,
+        endpoint_addr: health.endpoint_addr,
         _dir: dir,
         _stop: stop,
     }
@@ -213,7 +210,7 @@ pub fn app_mailbox_client(
     url: &str,
 ) -> ToyMailboxClient<MailboxOperation> {
     ToyMailboxClient::new(
-        mailbox_client::addr_from_id(&mailbox_id).unwrap(),
+        mailbox_id.clone(),
         url,
         node.endpoint_id(),
         node.unfetched_blob_tracker(),
@@ -229,7 +226,7 @@ pub fn inspection_client(
     url: &str,
 ) -> ToyMailboxClient<MailboxOperation> {
     ToyMailboxClient::new(
-        mailbox_client::addr_from_id(&mailbox_id).unwrap(),
+        mailbox_id.clone(),
         url,
         iroh::SecretKey::generate().public(),
         Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
