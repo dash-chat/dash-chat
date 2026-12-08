@@ -977,7 +977,7 @@ mod tests {
             iroh::SecretKey::generate().public(),
             Arc::new(NoopUnfetchedBlobTracker),
             mailboxes.upload_tracker(),
-            std::sync::Arc::new(mailbox_client::http_client().unwrap()),
+            std::sync::Arc::new(dashchat_utils::http_client().unwrap()),
         )
         .with_blob_reader(reader.clone());
 

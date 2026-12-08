@@ -21,33 +21,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-pub use netwatch_http_client::Client as HttpClient;
-
-pub fn http_client() -> Result<HttpClient, reqwest::Error> {
-    HttpClient::new(configure_http_client)
-}
-
 /// The address of a mailbox known only by its id: it names the mailbox without
 /// saying where to dial it.
 pub fn addr_from_id(id: &MailboxId) -> anyhow::Result<iroh::EndpointAddr> {
     Ok(iroh::EndpointAddr::new(mailbox_server::decode_mailbox_id(
         id,
     )?))
-}
-
-fn configure_http_client() -> reqwest::ClientBuilder {
-    let builder = reqwest::Client::builder()
-        .connect_timeout(dashchat_utils::HTTP_CONNECT_TIMEOUT)
-        .timeout(dashchat_utils::HTTP_REQUEST_TIMEOUT);
-    // The e2e mailbox serves TLS so that a degraded link slows the handshake,
-    // which the connect timeout covers, as a real network does. DER because
-    // native-tls only parses PEM on macOS and panics on iOS.
-    #[cfg(feature = "e2e-test-ca")]
-    let builder = builder.add_root_certificate(
-        reqwest::Certificate::from_der(include_bytes!("../e2e-test-ca/ca.der"))
-            .expect("e2e test CA is valid DER"),
-    );
-    builder
 }
 
 /// Client-side deadline floor for a single blob transfer attempt, larger than

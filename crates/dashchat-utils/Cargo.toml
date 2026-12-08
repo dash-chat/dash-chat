@@ -13,6 +13,8 @@ futures = "0.3"
 log = "0.4"
 tokio = { version = "1", features = ["time", "sync", "rt", "macros"] }
 tracing = { workspace = true }
+netwatch-http-client = { workspace = true }
+reqwest = { version = "0.12", features = ["json"] }
 
 serde = { workspace = true, optional = true }
 ciborium = { workspace = true, optional = true }
@@ -28,6 +30,7 @@ tokio = { version = "1", features = [
 ] }
 
 [features]
+e2e-test-ca = []
 default = ["iroh"]
 iroh = ["dep:iroh", "dep:iroh-blobs", "dep:dashmap"]
 cbor = ["dep:serde", "dep:ciborium"]

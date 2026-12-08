@@ -277,6 +277,7 @@ pub struct Node {
     /// Held only so the gate keeps watching these pools for as long as the node lives.
     _local_pool: sqlite_gate::GatedPool,
     _op_store_pool: sqlite_gate::GatedPool,
+    http_client: Arc<dashchat_utils::HttpClient>,
     group_store: GroupStore,
     node_keys: NodeKeys,
 
@@ -496,6 +497,7 @@ impl Node {
             projection,
             _local_pool: storage.db_pool,
             _op_store_pool: op_store_pool,
+            http_client: Arc::new(dashchat_utils::http_client()?),
             group_store,
             node_keys,
             notification_tx,
@@ -664,6 +666,10 @@ impl Node {
         &self,
     ) -> std::sync::Arc<dyn mailbox_client::UnfetchedBlobTracker> {
         self.mailboxes.blob_tracker().clone()
+    }
+
+    pub fn http_client(&self) -> Arc<dashchat_utils::HttpClient> {
+        self.http_client.clone()
     }
 
     /// A blob-bytes source backed by this node's blob store, for the toy mailbox
