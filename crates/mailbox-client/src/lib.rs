@@ -21,14 +21,6 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-/// The address of a mailbox known only by its id: it names the mailbox without
-/// saying where to dial it.
-pub fn addr_from_id(id: &MailboxId) -> anyhow::Result<iroh::EndpointAddr> {
-    Ok(iroh::EndpointAddr::new(mailbox_server::decode_mailbox_id(
-        id,
-    )?))
-}
-
 /// Client-side deadline floor for a single blob transfer attempt, larger than
 /// the default HTTP timeout because a blob can be big.
 const BLOB_TRANSFER_TIMEOUT_FLOOR: std::time::Duration = std::time::Duration::from_secs(30);
@@ -71,13 +63,6 @@ pub trait MailboxClient<Item: MailboxItem>: Send + Sync + 'static {
         &self,
         request: FetchRequest<Item>,
     ) -> Result<FetchResponse<Item>, anyhow::Error>;
-
-    /// Hand the mailbox our dialing address so it can dial us when fetching
-    /// blobs we published. The default no-op covers in-memory/test mailboxes,
-    /// which never dial.
-    async fn register_peer(&self, _addr: iroh::EndpointAddr) -> Result<(), anyhow::Error> {
-        Ok(())
-    }
 
     /// Report one or more devices to this mailbox's `/report` endpoint. The
     /// default no-op covers in-memory/test mailboxes that have no server to

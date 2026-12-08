@@ -105,27 +105,25 @@ async fn no_p2p_exchanges_media_through_mailbox_only() {
     let config = NodeConfig::testing().no_p2p();
 
     let alice = TestNode::new(config.clone(), "alice").await;
-    let alice_mailbox_client = ToyMailboxClient::<MailboxOperation>::new(
-        mailbox_client::addr_from_id(&mailbox_id).unwrap(),
-        &url,
-        alice.endpoint_id(),
-        std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
-        alice.mailboxes.upload_tracker(),
-        alice.http_client(),
-    );
-    alice.add_mailbox_client(alice_mailbox_client.clone()).await;
+    alice
+        .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
+            mailbox_id.clone(),
+            &url,
+            alice.endpoint_id(),
+            std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
+            alice.mailboxes.upload_tracker(),
+            alice.http_client(),
+        ))
+        .await;
     alice.insert_peer_addr(mailbox_addr.clone()).await.unwrap();
     // Alice tells the mailbox her dialing address so its fetcher can reach her
     // while she is the only blob source.
-    alice
-        .register_with_mailbox(&alice_mailbox_client)
-        .await
-        .unwrap();
+    alice.register_with_mailbox(&url).await.unwrap();
 
     let bobbi = TestNode::new(config.clone(), "bobbi").await;
     bobbi
         .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            mailbox_client::addr_from_id(&mailbox_id).unwrap(),
+            mailbox_id.clone(),
             &url,
             bobbi.endpoint_id(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
@@ -197,7 +195,7 @@ async fn no_p2p_exchanges_media_through_mailbox_only() {
     assert_eq!(bobbi.agent_id(), bobbi_agent_id);
     bobbi
         .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            mailbox_client::addr_from_id(&mailbox_id).unwrap(),
+            mailbox_id.clone(),
             &url,
             bobbi.endpoint_id(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
@@ -264,25 +262,23 @@ async fn stale_mailbox_addr_is_refreshed_on_reregister() {
     let config = NodeConfig::testing().no_p2p();
 
     let alice = TestNode::new(config.clone(), "alice").await;
-    let alice_mailbox_client = ToyMailboxClient::<MailboxOperation>::new(
-        mailbox_client::addr_from_id(&mailbox_id).unwrap(),
-        &url,
-        alice.endpoint_id(),
-        alice.unfetched_blob_tracker(),
-        alice.mailboxes.upload_tracker(),
-        alice.http_client(),
-    );
-    alice.add_mailbox_client(alice_mailbox_client.clone()).await;
-    alice.insert_peer_addr(mailbox_addr.clone()).await.unwrap();
     alice
-        .register_with_mailbox(&alice_mailbox_client)
-        .await
-        .unwrap();
+        .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
+            mailbox_id.clone(),
+            &url,
+            alice.endpoint_id(),
+            alice.unfetched_blob_tracker(),
+            alice.mailboxes.upload_tracker(),
+            alice.http_client(),
+        ))
+        .await;
+    alice.insert_peer_addr(mailbox_addr.clone()).await.unwrap();
+    alice.register_with_mailbox(&url).await.unwrap();
 
     let bobbi = TestNode::new(config.clone(), "bobbi").await;
     bobbi
         .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            mailbox_client::addr_from_id(&mailbox_id).unwrap(),
+            mailbox_id.clone(),
             &url,
             bobbi.endpoint_id(),
             bobbi.unfetched_blob_tracker(),
@@ -356,7 +352,7 @@ async fn stale_mailbox_addr_is_refreshed_on_reregister() {
     assert_eq!(bobbi.agent_id(), bobbi_agent_id);
     bobbi
         .add_mailbox_client(ToyMailboxClient::<MailboxOperation>::new(
-            mailbox_client::addr_from_id(&mailbox_id).unwrap(),
+            mailbox_id.clone(),
             &url,
             bobbi.endpoint_id(),
             bobbi.unfetched_blob_tracker(),
