@@ -24,7 +24,6 @@ import {
 	type SystemEvent,
 	type Tombstones,
 	type TopicId,
-	personalTopicFor,
 } from 'dash-chat-stores';
 import type { WifiNetwork } from 'tauri-plugin-wifi-api';
 
@@ -142,6 +141,7 @@ export class MockBackend {
 	private people: Person[];
 	private logs = new Map<TopicId, Map<DeviceId, Operation[]>>();
 	private groupMembers = new Map<ChatId, GroupMember[]>();
+	private profiles = new Map<AgentId, Profile>();
 	private streams = new Map<number, Stream>();
 	private failures = new Map<string, string | undefined>();
 	private answered = new Map<string, unknown>();
@@ -221,6 +221,7 @@ export class MockBackend {
 			seq_num: previous === undefined ? 0 : previous.header.seq_num + 1,
 			timestamp,
 			topic_id: topic,
+			log_id: topic,
 			auth,
 		};
 		const headerHash = hash(header);
@@ -371,17 +372,14 @@ export class MockBackend {
 		);
 	}
 
-	/** Announce `profile` as `person`'s. */
-	profileOperation(person: Person, profile: Profile, timestamp?: number): Hash {
-		return this.write(
-			person.deviceId,
-			personalTopicFor(person.agentId),
-			{
-				type: 'Announcements',
-				payload: { type: 'SetProfile', payload: profile },
-			},
-			timestamp,
-		);
+	/** Hold `profile` as `person`'s, which is what the app reads an agent's
+	 * profile from. */
+	setProfileOf(person: Person, profile: Profile): void {
+		this.profiles.set(person.agentId, profile);
+		this.emit({
+			type: 'ProfileChanged',
+			payload: { device_id: person.deviceId, agent_id: person.agentId },
+		});
 	}
 
 	/** Write a group-control operation to the group `chatId` as `author`:
@@ -563,9 +561,9 @@ export class MockBackend {
 			case 'agent_for_device':
 				return this.agentFor(args.devicePubkey as DeviceId) ?? null;
 			case 'get_profile':
-				return null;
+				return this.profiles.get(args.agentId as AgentId) ?? null;
 			case 'set_profile':
-				this.profileOperation(this.me, args.profile as Profile);
+				this.setProfileOf(this.me, args.profile as Profile);
 				return undefined;
 			case 'create_contact_code':
 				return btoa(
