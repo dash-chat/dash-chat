@@ -1070,9 +1070,12 @@ impl OpProjection {
     /// The contact request between us and `peer` is accepted: settle on
     /// `space` for our direct chat, for good.
     ///
-    /// This is the one place a direct chat becomes accepted. Both sides get
-    /// here by reducing the `ContactRequestAccept`, the owner its own; two who
-    /// requested each other get here by reducing the second of the requests.
+    /// This is the one place a direct chat becomes accepted. Reducing either
+    /// of two operations leads here:
+    /// - a `ContactRequestAccept` answering a request, on both sides, the
+    ///   owner reducing its own;
+    /// - a `ContactRequest`, when it is the second of two that crossed: no
+    ///   accept is sent for those.
     async fn accept_direct_chat(
         &self,
         peer: DeviceId,
