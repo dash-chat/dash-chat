@@ -106,10 +106,16 @@ impl TestMailbox {
     /// The mailbox's id: the in-memory id, or a served mailbox's canonical id
     /// resolved from its `/health` endpoint.
     pub async fn id(&self) -> MailboxId {
+        let http = dashchat_utils::http_client().unwrap();
         match self {
             Self::Mem(mb) => mb.client().id(),
-            Self::Cloud { url } => standalone_mailbox_id(url).await,
-            Self::Local(local) => standalone_mailbox_id(&local.url).await,
+            Self::Cloud { url } => fetch_mailbox_health(&http, url).await.unwrap().mailbox_id,
+            Self::Local(local) => {
+                fetch_mailbox_health(&http, &local.url)
+                    .await
+                    .unwrap()
+                    .mailbox_id
+            }
         }
     }
 
@@ -153,13 +159,6 @@ pub async fn wait_for_mailbox_health(url: &str) {
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
     }
     panic!("mailbox /health never became ready at {health}");
-}
-
-async fn standalone_mailbox_id(url: &str) -> MailboxId {
-    fetch_mailbox_health(&dashchat_utils::http_client().unwrap(), url)
-        .await
-        .unwrap()
-        .mailbox_id
 }
 
 async fn inspection_client(url: &str) -> ToyMailboxClient<MailboxOperation> {
