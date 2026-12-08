@@ -72,27 +72,19 @@ export function emptyBackend(): MockBackend {
  * contact request. */
 export function demoBackend(): MockBackend {
 	const backend = emptyBackend();
-	backend.profileOperation(
-		ME,
-		{
-			name: 'You',
-			surname: undefined,
-			avatar: undefined,
-			about: 'Testing preview mode',
-		},
-		minutesAgo(120),
-	);
+	backend.setProfileOf(ME, {
+		name: 'You',
+		surname: undefined,
+		avatar: undefined,
+		about: 'Testing preview mode',
+	});
 	for (const contact of CONTACTS) {
-		backend.profileOperation(
-			contact,
-			{
-				name: contact.name,
-				surname: contact.surname,
-				avatar: undefined,
-				about: contact.about,
-			},
-			minutesAgo(100),
-		);
+		backend.setProfileOf(contact, {
+			name: contact.name,
+			surname: contact.surname,
+			avatar: undefined,
+			about: contact.about,
+		});
 	}
 	CONTACTS.forEach((contact, i) => {
 		backend.addContact(contact, minutesAgo(90 - i));
@@ -180,7 +172,7 @@ export function demoBackend(): MockBackend {
 /** My device with nothing but my own profile, as right after onboarding. */
 export function backendWithOnlyMyProfile(): MockBackend {
 	const backend = emptyBackend();
-	backend.profileOperation(ME, {
+	backend.setProfileOf(ME, {
 		name: 'You',
 		surname: undefined,
 		avatar: undefined,
