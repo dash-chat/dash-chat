@@ -377,22 +377,33 @@ export function opsInCausalOrder(
 	];
 }
 
-/** The operation each reference names: the earliest its author published
- * when an operation was published repeatedly, as the backend resolves it. */
+function resolvesBefore(
+	a: SimplifiedOperation<Payload>,
+	b: SimplifiedOperation<Payload>,
+): boolean {
+	if (a.header.seq_num !== b.header.seq_num) {
+		return a.header.seq_num < b.header.seq_num;
+	}
+	return a.hash < b.hash;
+}
+
+/** The operation each reference names. When an operation was published
+ * repeatedly, the one with the lowest sequence number and then the lowest
+ * hash, as the backend resolves it. */
 function referencedHashes(
 	ops: SimplifiedOperation<Payload>[],
 ): Record<string, Hash> {
-	const earliest: Record<string, SimplifiedOperation<Payload>> = {};
+	const first: Record<string, SimplifiedOperation<Payload>> = {};
 	for (const op of ops) {
 		if (!op.reference) continue;
 		const key = opReferenceKey(op.reference);
-		const known = earliest[key];
-		if (known === undefined || op.header.seq_num < known.header.seq_num) {
-			earliest[key] = op;
+		const known = first[key];
+		if (known === undefined || resolvesBefore(op, known)) {
+			first[key] = op;
 		}
 	}
 	return Object.fromEntries(
-		Object.entries(earliest).map(([key, op]) => [key, op.hash]),
+		Object.entries(first).map(([key, op]) => [key, op.hash]),
 	);
 }
 
