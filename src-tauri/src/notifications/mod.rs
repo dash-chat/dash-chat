@@ -879,7 +879,7 @@ mod tests {
         inbox: TopicId,
         index: usize,
     ) -> (Header, Payload) {
-        let log_id = LogId::from_topic(inbox);
+        let log_id = dashchat_node::topic::contact_requests_log_id(inbox);
         PollConfig::seconds(30)
             .wait_for(|| async {
                 let log = node.op_store.get_log(&author, &log_id, None).await.unwrap();
