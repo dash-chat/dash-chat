@@ -53,7 +53,7 @@ export class MessageAckStore {
 	);
 
 	/** The delivery status of the operation at `seq` of the author's preaccept
-	 * log. Acks name positions in the chat's own log, so none covers it: it
+	 * log. It only shows whether it was delivered to a mailbox or not. It only
 	 * counts as delivered once the contact request is accepted, which also
 	 * keeps a pending request from revealing that the peer received it. */
 	preacceptDeliveryStatus = reactive(
