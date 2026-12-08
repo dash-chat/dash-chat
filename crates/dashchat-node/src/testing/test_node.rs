@@ -145,8 +145,6 @@ impl TestNode {
         self.node.mailboxes.clear().await;
     }
 
-    /// For this node's mailbox clients, which must not share connections with
-    /// another node's.
     pub fn http_client(&self) -> Arc<mailbox_client::HttpClient> {
         self.http_client.clone()
     }
