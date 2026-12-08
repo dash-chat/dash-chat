@@ -597,3 +597,42 @@ async fn a_message_deleted_before_accepting_keeps_its_place() {
         assert_eq!(targets, vec![reference]);
     }
 }
+
+/// The owner's own accept and the acceptance it is reduced as both finish
+/// the exchange; the contact is recorded once.
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_records_the_contact_once() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let chat = request_contact(&bobbi, &alice).await;
+    wait_for_request_from(&alice, &bobbi).await;
+
+    alice.accept_contact(bobbi.agent_id()).await.unwrap();
+    wait_for_accepted_chat(&bobbi, &alice, chat).await;
+    PollConfig::seconds(20)
+        .wait_for(|| async {
+            let contact = bobbi.is_accepted_contact(alice.device_id()).await.unwrap();
+            contact.then_some(()).ok_or("bobbi has no contact yet")
+        })
+        .await
+        .unwrap();
+
+    for node in [&alice, &bobbi] {
+        let log_id = LogId::from(node.device_group_topic());
+        let me = node.device_id();
+        let log = node.op_store.get_log(&me, &log_id, None).await;
+        let markers = log
+            .unwrap()
+            .into_iter()
+            .filter_map(|op| op.body.ok().flatten())
+            .filter(|body| {
+                matches!(
+                    Payload::try_from_body(body),
+                    Ok(Payload::DeviceGroup(DeviceGroupPayload::AddContact { .. }))
+                )
+            })
+            .count();
+        assert_eq!(markers, 1);
+    }
+}

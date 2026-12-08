@@ -347,6 +347,15 @@ impl OpProjection {
         Ok(row.map(|(id,)| ChatId::from_topic_id(TopicId::from(id))))
     }
 
+    /// Everyone a contact request between us was accepted with.
+    pub async fn accepted_direct_chat_peers(&self) -> anyhow::Result<Vec<DeviceId>> {
+        let rows: Vec<(DeviceId,)> =
+            sqlx::query_as("SELECT peer_device_id FROM accepted_direct_chats")
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().map(|(peer,)| peer).collect())
+    }
+
     /// The preaccept logs of a direct chat: ours and the peer's, if any.
     pub async fn preaccept_logs(&self, chat_id: ChatId) -> anyhow::Result<Vec<PreacceptLog>> {
         let rows: Vec<(Topic<crate::topic::kind::Untyped>, DeviceId)> = sqlx::query_as(
@@ -1130,9 +1139,9 @@ impl OpProjection {
     // === setters === //
 
     /// Check that a preaccept operation sits in the direct chat of its two
-    /// parties. One from someone else names the space like their contact
-    /// request does, so it records it too: the two travel in different logs
-    /// and either can arrive first.
+    /// parties. It names the space like its author's contact request does,
+    /// so it records it too: the two travel in different logs and either can
+    /// be reduced first.
     async fn claim_preaccept_chat(
         &self,
         my_device: DeviceId,
@@ -1140,10 +1149,13 @@ impl OpProjection {
         author: DeviceId,
         op: &crate::node::PreacceptOp,
     ) -> Result<(), ProjectionError> {
-        if author != my_device {
-            self.register_direct_chat_space(my_device, author, my_device, op.chat_id)
-                .await?;
-        }
+        let recipient = if author == my_device {
+            op.peer
+        } else {
+            my_device
+        };
+        self.register_direct_chat_space(my_device, author, recipient, op.chat_id)
+            .await?;
         if self.direct_chat_peer(op.chat_id).await? != Some(op.peer) {
             return Err(ProjectionError::invalid(format!(
                 "preaccept operation names a chat that is not with {:?}",
@@ -1259,17 +1271,6 @@ impl OpProjection {
         Ok(crossed
             .then(|| crate::preferred_direct_chat_id(&[mine.space, theirs.space]))
             .flatten())
-    }
-
-    pub async fn requests_crossed(
-        &self,
-        my_device: DeviceId,
-        peer: DeviceId,
-    ) -> anyhow::Result<bool> {
-        Ok(self
-            .crossed_requests_space(my_device, peer)
-            .await?
-            .is_some())
     }
 
     /// The space of `requester`'s request, when the other of us two may still
