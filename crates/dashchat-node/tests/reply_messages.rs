@@ -242,7 +242,7 @@ async fn receiver_ignores_reply_to_a_reaction() {
     .await
     .unwrap();
 
-    let reaction_reference = alice.op_reference(reaction.hash()).await.unwrap();
+    let reaction_reference = alice.op_reference(chat_id, reaction.hash()).await.unwrap();
     bobbi
         .send_message_raw(
             chat_id,
@@ -282,7 +282,7 @@ async fn receiver_accepts_reply_to_an_edit_it_knows_is_superseded() {
 
     // Bobbi replies to the original while alice concurrently edits it. Bobbi
     // could not have known of the edit, so every node keeps his reply valid.
-    let original_reference = alice.op_reference(original.hash()).await.unwrap();
+    let original_reference = alice.op_reference(chat_id, original.hash()).await.unwrap();
     bobbi
         .send_message_raw(
             chat_id,

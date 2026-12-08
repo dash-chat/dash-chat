@@ -11,8 +11,7 @@ pub struct ChatMessageContentV1 {
     /// The operation this message replies to: a `Message` or
     /// `EditMessage` in the same topic (any author's log). When the target has
     /// been edited, an honest node replies to the latest edit it knows of.
-    /// Absent on the wire for non-replies, so old clients keep decoding V1
-    /// messages unchanged (and silently drop the reply on newer ones).
+    /// Absent on the wire for non-replies.
     #[serde(default)]
     pub reply: Option<OpReference>,
     /// Lamport timestamp, used to ensure that new messages published after
@@ -355,6 +354,14 @@ mod tests {
         let decoded: ChatMessageContent = decode_cbor(bytes.as_slice()).unwrap();
         assert_eq!(decoded, v1);
         assert_eq!(decoded.reply(), Some(&target));
+
+        // The frontend reads the reply from JSON, where it must match the
+        // `OpReference` TS type: the digest a byte array, not a hex string.
+        let json = serde_json::to_value(&v1).unwrap();
+        assert_eq!(
+            json["reply"],
+            serde_json::json!({ "hash_fn": 1, "digest": vec![7; 32] })
+        );
     }
 
     #[test]

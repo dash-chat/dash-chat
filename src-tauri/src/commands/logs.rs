@@ -228,16 +228,19 @@ pub async fn get_log(
         .await
         .map_err(|e| format!("Failed to get log: {e:?}"))?;
 
-    let mut simplified_log = Vec::with_capacity(log.len());
-    for op in log {
-        let reference = node
-            .recorded_op_reference(op.hash)
-            .await
-            .map_err(|err| format!("{err:?}"))?;
-        let simplified = simplify(&node, topic_id, op.hash, op.header, op.body, reference)
-            .map_err(|err| format!("{err:?}"))?;
-        simplified_log.push(simplified);
-    }
+    let mut references = node
+        .recorded_op_references(topic_id)
+        .await
+        .map_err(|err| format!("{err:?}"))?;
+
+    let simplified_log = log
+        .into_iter()
+        .map(|op| {
+            let reference = references.remove(&op.hash);
+            simplify(&node, topic_id, op.hash, op.header, op.body, reference)
+        })
+        .collect::<anyhow::Result<Vec<SimplifiedOperation>>>()
+        .map_err(|err| format!("{err:?}"))?;
 
     Ok(simplified_log)
 }

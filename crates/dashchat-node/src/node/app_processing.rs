@@ -729,7 +729,7 @@ impl Node {
             Payload::Chat(ChatPayload::DeleteMessage { targets }) => {
                 // Enforce the tombstones the projection just recorded, dropping
                 // the targets' payloads. The delete op's *own* payload is only a
-                // list of hashes (nothing sensitive), so we fall through to
+                // list of references (nothing sensitive), so we fall through to
                 // `notify_payload` below: the frontend needs it to learn which
                 // messages were deleted and render their placeholders.
                 for target in targets {
@@ -855,7 +855,7 @@ impl Node {
                 topic,
                 header: header.clone(),
                 payload: None,
-                reference: self.recorded_op_reference(header.hash()).await?,
+                reference: self.recorded_op_reference(topic, header.hash()).await?,
             }
             .into(),
         );
@@ -873,7 +873,7 @@ impl Node {
                 topic,
                 header: header.clone(),
                 payload: Some(payload.clone()),
-                reference: self.recorded_op_reference(header.hash()).await?,
+                reference: self.recorded_op_reference(topic, header.hash()).await?,
             }
             .into(),
         );
