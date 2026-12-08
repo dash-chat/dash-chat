@@ -897,9 +897,10 @@ impl Node {
     /// The space our direct chat with `peer` takes place in, once a contact
     /// request from either of us has been processed.
     ///
-    /// The one the contact request settled on once it is accepted. Until
-    /// then, when both requested and each created a space, the
-    /// [`preferred_direct_chat_id`] of them.
+    /// Once the contact request is accepted, this is the space that the
+    /// acceptance settled on. Before that, if both of us requested the other
+    /// and so each created a space, it is whichever of the two spaces
+    /// [`preferred_direct_chat_id`] picks.
     pub async fn direct_chat_id(&self, peer: DeviceId) -> anyhow::Result<Option<DirectChatId>> {
         if let Some(settled) = self.projection.accepted_direct_chat(peer).await? {
             return Ok(Some(settled));
