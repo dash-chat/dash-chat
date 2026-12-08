@@ -207,6 +207,9 @@ slow-timeout = { period = "60s", terminate-after = 4, on-timeout = "fail" }
 # run only when asked for: `cargo nextest run -p patchbay-tests --profile patchbay`.
 [profile.patchbay]
 default-filter = 'package(patchbay-tests)'
+# A scenario must hold on every kind of Wi-Fi, so one that only passes on a
+# second try has failed.
+retries = 0
 fail-fast = false
 # Their deadlines are measured against the wall clock.
 test-threads = 1
