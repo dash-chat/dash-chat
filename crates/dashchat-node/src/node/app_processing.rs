@@ -541,7 +541,7 @@ impl Node {
             Ok(events) => {
                 for event in events {
                     if let SystemNotification::DirectChatAccepted { peer, .. } = &event {
-                        self.spawn_preaccept_replay(*peer);
+                        self.on_direct_chat_accepted(*peer).await?;
                     }
                     self.notify_system_event(event).await?;
                 }
@@ -629,29 +629,8 @@ impl Node {
                         if is_advertised_topic && author != self.device_id() {
                             self.save_keybundle(keybundle.clone()).await?;
                         }
-                        // Mutual add: each of us requested the other in time,
-                        // so each request accepts the other and neither is
-                        // answered with a `ContactRequestAccept`. Whichever of
-                        // the two requests we process second gets us here. A
-                        // read-only node (the push extension) leaves this to
-                        // the app.
-                        let peer = self.sealed_peer(topic_id, author, sealed)?;
-                        let crossed = self
-                            .projection
-                            .requests_crossed(self.device_id(), peer)
-                            .await?;
-                        if crossed && !self.config.read_only {
-                            if let Some(agent_id) = self.lookup_contact(peer).await? {
-                                self.establish_contact(peer).await?;
-                                self.spawn_complete_accepted_request(peer, agent_id);
-                            }
-                        }
                     }
-                    InboxPlaintext::ContactRequestAccept {
-                        agent_id,
-                        keybundle,
-                        ..
-                    } => {
+                    InboxPlaintext::ContactRequestAccept { keybundle, .. } => {
                         // The op must arrive on our private reply topic and be
                         // signed by the device whose QR we scanned. Verifying
                         // Verifying author == expected_ack_author prevents a
@@ -672,16 +651,6 @@ impl Node {
                             }
 
                             self.save_keybundle(keybundle.clone()).await?;
-                            self.establish_contact(author).await?;
-
-                            // A read-only node (the push extension) establishes
-                            // the contact's topics so it can notify on their
-                            // messages, but leaves recording the contact to the
-                            // app, which re-processes this accept when it
-                            // imports the extension's records.
-                            if !self.config.read_only {
-                                self.spawn_complete_accepted_request(author, *agent_id);
-                            }
                         }
                     }
                 }
@@ -697,7 +666,13 @@ impl Node {
                     self.warn_if_reply_invalid(chat_id, hash, reply).await?;
                 }
 
-                if let (Some(media), Some(blob_sync)) = (m.media(), &self.blob_sync) {
+                // Nothing is fetched for someone whose request we have not
+                // accepted; the copy they publish into the space afterwards
+                // gets here again.
+                let from_stranger = is_preaccept && author != self.device_id();
+                if let (Some(media), Some(blob_sync), false) =
+                    (m.media(), &self.blob_sync, from_stranger)
+                {
                     self.blob_decrypt_index.insert_blobs(topic.into(), media);
                     for item in media.iter() {
                         blob_sync
@@ -902,24 +877,40 @@ impl Node {
         Ok(())
     }
 
-    /// [`Self::complete_accepted_request`], unless `agent_id` is a contact
-    /// already: what accepts a request can be processed more than once.
-    /// Spawned, because publishing needs the processor this is called from.
-    fn spawn_complete_accepted_request(&self, peer: DeviceId, agent_id: AgentId) {
+    /// What follows from the projection accepting the contact request between
+    /// us and `peer`, whichever operation did it: an acceptance, or the second
+    /// of two requests that crossed.
+    ///
+    /// A read-only node (the push extension) establishes the contact's topics
+    /// so it can notify on their messages, and leaves the rest to the app,
+    /// which reduces the operation again when it imports the extension's
+    /// records.
+    async fn on_direct_chat_accepted(&self, peer: DeviceId) -> anyhow::Result<()> {
+        self.establish_contact(peer).await?;
+        if self.config.read_only {
+            return Ok(());
+        }
+        self.spawn_complete_accepted_request(peer).await?;
+        self.spawn_preaccept_replay(peer);
+        Ok(())
+    }
+
+    /// Run [`Self::complete_accepted_request`] in the background: publishing
+    /// needs the processor this is called from.
+    pub(crate) async fn spawn_complete_accepted_request(
+        &self,
+        peer: DeviceId,
+    ) -> anyhow::Result<()> {
+        let Some(agent_id) = self.lookup_contact(peer).await? else {
+            return Ok(());
+        };
         let node = self.clone();
         tokio::spawn(async move {
-            match node.accepted_contact_agent_ids().await {
-                Ok(ids) if ids.contains(&agent_id) => return,
-                Ok(_) => {}
-                Err(err) => {
-                    tracing::warn!(?err, "failed to check recorded contacts");
-                    return;
-                }
-            }
             if let Err(err) = node.complete_accepted_request(peer, agent_id).await {
                 tracing::error!(?err, "failed to complete an accepted contact request");
             }
         });
+        Ok(())
     }
 
     /// Whose preaccept messages to look at again after an operation: one

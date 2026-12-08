@@ -450,6 +450,37 @@ async fn a_request_written_after_the_others_expired_replaces_it() {
     wait_for_messages(&alice, alice_chat, &["hello"]).await;
 }
 
+/// Someone whose request is not accepted can only write what a person writes
+/// in a chat. Anything else in their preaccept log is ignored, like an
+/// introduction of agents, which would otherwise mark the chat as a group.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preaccept_log_only_carries_what_a_person_writes() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let chat = request_contact(&bobbi, &alice).await;
+    let agents = [(bobbi.device_id(), alice.agent_id())].into();
+    bobbi
+        .publish_chat_raw(chat, ChatPayload::IntroduceAgents { agents })
+        .await
+        .unwrap();
+    bobbi.send_message_raw(chat, "hello".into()).await.unwrap();
+
+    wait_for_messages(&alice, chat, &["hello"]).await;
+    assert_eq!(
+        alice.lookup_contact(bobbi.device_id()).await.unwrap(),
+        Some(bobbi.agent_id())
+    );
+    assert!(
+        !alice
+            .projection
+            .get_group_chat_ids()
+            .await
+            .unwrap()
+            .contains(&chat)
+    );
+}
+
 /// What the deletes `author` published into the space target, as the
 /// frontend reads them from the log.
 async fn space_delete_targets(
@@ -564,5 +595,44 @@ async fn a_message_deleted_before_accepting_keeps_its_place() {
         let reference = node.op_reference(chat, message.hash()).await.unwrap();
         let targets = space_delete_targets(node, chat, &bobbi).await;
         assert_eq!(targets, vec![reference]);
+    }
+}
+
+/// The owner's own accept and the acceptance it is reduced as both finish
+/// the exchange; the contact is recorded once.
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_records_the_contact_once() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let chat = request_contact(&bobbi, &alice).await;
+    wait_for_request_from(&alice, &bobbi).await;
+
+    alice.accept_contact(bobbi.agent_id()).await.unwrap();
+    wait_for_accepted_chat(&bobbi, &alice, chat).await;
+    PollConfig::seconds(20)
+        .wait_for(|| async {
+            let contact = bobbi.is_accepted_contact(alice.device_id()).await.unwrap();
+            contact.then_some(()).ok_or("bobbi has no contact yet")
+        })
+        .await
+        .unwrap();
+
+    for node in [&alice, &bobbi] {
+        let log_id = LogId::from(node.device_group_topic());
+        let me = node.device_id();
+        let log = node.op_store.get_log(&me, &log_id, None).await;
+        let markers = log
+            .unwrap()
+            .into_iter()
+            .filter_map(|op| op.body.ok().flatten())
+            .filter(|body| {
+                matches!(
+                    Payload::try_from_body(body),
+                    Ok(Payload::DeviceGroup(DeviceGroupPayload::AddContact { .. }))
+                )
+            })
+            .count();
+        assert_eq!(markers, 1);
     }
 }

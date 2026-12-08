@@ -301,8 +301,9 @@ pub struct Node {
 
     // Items largely to do with creation of direct chat space
     direct_chat_admission: Arc<Mutex<()>>,
-    profile_push: Arc<Mutex<()>>,
     preaccept_replay: Arc<Mutex<()>>,
+    accept_completion: Arc<Mutex<()>>,
+    profile_push: Arc<Mutex<()>>,
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
@@ -536,8 +537,9 @@ impl Node {
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
             direct_chat_admission: Default::default(),
-            profile_push: Default::default(),
             preaccept_replay: Default::default(),
+            accept_completion: Default::default(),
+            profile_push: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
         };
@@ -1709,6 +1711,17 @@ impl Node {
         Ok(resolved.into_iter().next())
     }
 
+    /// Publish any chat operation the way a message is published. For testing
+    /// how the receiving side handles one its author should not have sent.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn publish_chat_raw(
+        &self,
+        topic: impl Into<ChatId>,
+        payload: ChatPayload,
+    ) -> anyhow::Result<Header> {
+        self.publish_chat(topic.into(), payload).await
+    }
+
     /// The operation each reference recorded in a chat names, as
     /// [`Self::resolve_op_reference`] resolves it.
     async fn referenced_ops(&self, chat_id: ChatId) -> anyhow::Result<HashMap<OpReference, Hash>> {
@@ -2412,36 +2425,35 @@ impl Node {
             );
         }
 
-        let direct_chat_topic = self
-            .known_direct_chat_id(device_pubkey)
+        self.complete_accepted_request(device_pubkey, agent_id)
             .await
             .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
-        self.publish_add_contact(agent_id, direct_chat_topic)
-            .await?;
-
-        self.join_space(direct_chat_topic)
-            .await
-            .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
-        // Messages the requester sent before acceptance were processed but
-        // deliberately not acked; now that they are a contact, cover them.
-        self.mark_ack_topic_dirty(direct_chat_topic);
-
         Ok(())
     }
 
-    /// Finish the exchange once the owner of a code we scanned has accepted:
-    /// record them as a contact, make sure they are in the direct chat space
-    /// we created, and show up in the chat.
+    /// Finish the exchange once the contact request between us and `peer` is
+    /// accepted, whoever accepted: join the direct chat space, record them as
+    /// a contact, make sure they are in the space if we created it, and show
+    /// up in the chat.
+    ///
+    /// Recording the contact is what marks this as done. Until then it runs
+    /// again whenever the acceptance is reduced and on every start, so one
+    /// that was interrupted is finished later.
     pub(crate) async fn complete_accepted_request(
         &self,
-        owner: DeviceId,
+        peer: DeviceId,
         agent_id: AgentId,
     ) -> anyhow::Result<()> {
+        let _completing = self.accept_completion.lock().await;
+        if self.accepted_contact_agent_ids().await?.contains(&agent_id) {
+            return Ok(());
+        }
+        let owner = peer;
         let requested = self.requested_direct_chat_id(owner).await?;
         let direct_chat_id = self.known_direct_chat_id(owner).await?;
         self.join_space(direct_chat_id).await?;
         // Recorded before admitting: an admission that fails is tried again
-        // on the next start, an acceptance is only processed once.
+        // on the next start.
         self.publish_add_contact(agent_id, direct_chat_id).await?;
         // Our admission may have been processed before the contact was recorded.
         self.spawn_missing_profile_push(direct_chat_id);
@@ -2890,6 +2902,13 @@ impl Node {
             self.spawn_direct_chat_admission(peer, direct_chat_id).await;
         }
 
+        for peer in self.projection.accepted_direct_chat_peers().await? {
+            self.spawn_complete_accepted_request(peer).await?;
+        }
+        for peer in self.projection.preaccept_peers().await? {
+            self.spawn_preaccept_replay(peer);
+        }
+
         // Chats we were admitted to without getting to push our profile.
         match self.profile_chats().await {
             Ok(chat_ids) => {
@@ -2901,10 +2920,6 @@ impl Node {
                 error!(?err, "failed to look up the chats my profile goes to");
                 failures += 1;
             }
-        }
-
-        for peer in self.projection.preaccept_peers().await? {
-            self.spawn_preaccept_replay(peer);
         }
 
         match self.chat_topics().await {

@@ -167,12 +167,11 @@ async fn notification_loop(
                     },
                     None => None,
                 };
-                let Some(app_node) = node_slot::current_node().await else {
-                    log::error!("No node to read the operation with");
-                    continue;
-                };
+                // While the node is torn down or rebuilt there is none to open an
+                // inbox message with; every other operation is forwarded as is.
+                let app_node = node_slot::current_node().await;
                 let simplified_operation = match simplify(
-                    &app_node.node,
+                    app_node.as_ref().map(|app_node| &app_node.node),
                     n.topic.into(),
                     n.header.hash(),
                     n.header.clone(),
