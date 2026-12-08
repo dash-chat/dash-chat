@@ -9,15 +9,52 @@ use dashchat_node::NodeConfig;
 use dashchat_node::testing::*;
 use p2panda::network::MdnsDiscoveryMode;
 use patchbay::{Lab, Router};
-use patchbay_utils::{Wifi, on_every_wifi};
+use patchbay_utils::{Wifi, on_wifi};
 
 const DELIVERED_WITHIN: Duration = Duration::from_secs(10);
 /// How long the app gives a photo to load before showing it as failed.
 const PHOTO_LOAD_TIMEOUT: Duration = Duration::from_secs(30);
 const PHOTO_BYTES: usize = 1024 * 1024;
 
-on_every_wifi!(two_phones_become_contacts_and_chat);
-on_every_wifi!(a_photo_reaches_the_other_phone);
+#[tokio::test]
+async fn two_phones_become_contacts_and_chat_on_a_reliable_wifi() -> anyhow::Result<()> {
+    two_phones_become_contacts_and_chat(Wifi::Reliable).await
+}
+
+#[tokio::test]
+async fn two_phones_become_contacts_and_chat_on_a_good_wifi() -> anyhow::Result<()> {
+    two_phones_become_contacts_and_chat(Wifi::Good).await
+}
+
+#[tokio::test]
+async fn two_phones_become_contacts_and_chat_on_a_congested_wifi() -> anyhow::Result<()> {
+    two_phones_become_contacts_and_chat(Wifi::Congested).await
+}
+
+#[tokio::test]
+async fn two_phones_become_contacts_and_chat_at_the_edge_of_range() -> anyhow::Result<()> {
+    two_phones_become_contacts_and_chat(Wifi::EdgeOfRange).await
+}
+
+#[tokio::test]
+async fn a_photo_reaches_the_other_phone_on_a_reliable_wifi() -> anyhow::Result<()> {
+    a_photo_reaches_the_other_phone(Wifi::Reliable).await
+}
+
+#[tokio::test]
+async fn a_photo_reaches_the_other_phone_on_a_good_wifi() -> anyhow::Result<()> {
+    a_photo_reaches_the_other_phone(Wifi::Good).await
+}
+
+#[tokio::test]
+async fn a_photo_reaches_the_other_phone_on_a_congested_wifi() -> anyhow::Result<()> {
+    a_photo_reaches_the_other_phone(Wifi::Congested).await
+}
+
+#[tokio::test]
+async fn a_photo_reaches_the_other_phone_at_the_edge_of_range() -> anyhow::Result<()> {
+    a_photo_reaches_the_other_phone(Wifi::EdgeOfRange).await
+}
 
 async fn two_phones_become_contacts_and_chat(wifi: Wifi) -> anyhow::Result<()> {
     let (_lab, alice, bobbi) = wifi_network_with_two_phones(wifi).await?;
@@ -87,8 +124,11 @@ async fn phone(
     name: &'static str,
     wifi: Wifi,
 ) -> anyhow::Result<TestNode> {
-    let phone = lab.add_device(name).uplink(lan.id()).build().await?;
-    wifi.connect(&phone).await?;
+    let phone = lab
+        .add_device(name)
+        .uplink(on_wifi(lan, wifi))
+        .build()
+        .await?;
     Ok(phone
         .spawn(move |_| TestNode::new(mdns_config(), name))?
         .await?)
