@@ -36,7 +36,7 @@ async fn photo_reaches_receiver_when_sender_and_receiver_are_never_online_togeth
         .add_mailbox_client(common::app_mailbox_client(&alice, &mailbox.id, &link.url))
         .await;
     let bobbi = TestNode::new(config.clone(), "bobbi").await;
-    connect_to_mailbox(&bobbi, &mailbox).await;
+    common::connect_to_mailbox(&bobbi, &mailbox).await;
     alice
         .behavior()
         .initiate_and_establish_contact(&bobbi)
@@ -71,7 +71,7 @@ async fn photo_reaches_receiver_when_sender_and_receiver_are_never_online_togeth
     alice.shutdown().await;
 
     let bobbi = TestNode::new_at_path(config.clone(), "bobbi", bobbi_dir).await;
-    connect_to_mailbox(&bobbi, &mailbox).await;
+    common::connect_to_mailbox(&bobbi, &mailbox).await;
     wait_for_photo(&bobbi, chat, meta).await;
 }
 
@@ -89,7 +89,7 @@ async fn photo_reaches_receiver_when_online_senders_first_transfer_fails() {
         .add_mailbox_client(common::app_mailbox_client(&alice, &mailbox.id, &link.url))
         .await;
     let bobbi = TestNode::new(config.clone(), "bobbi").await;
-    connect_to_mailbox(&bobbi, &mailbox).await;
+    common::connect_to_mailbox(&bobbi, &mailbox).await;
     alice
         .behavior()
         .initiate_and_establish_contact(&bobbi)
@@ -197,7 +197,7 @@ async fn photo_reaches_mailbox_through_a_member_after_its_sender_is_gone() {
         "alice's upload of the kept photo landed, so bobbi has nothing to relay"
     );
 
-    connect_to_mailbox(&bobbi, &mailbox).await;
+    common::connect_to_mailbox(&bobbi, &mailbox).await;
     poll.wait_for(|| async {
         mailbox_holds_blob(&mailbox, media::photo_hash(&kept_meta))
             .await
@@ -210,7 +210,7 @@ async fn photo_reaches_mailbox_through_a_member_after_its_sender_is_gone() {
     assert!(!mailbox_holds_blob(&mailbox, media::photo_hash(&deleted_meta)).await);
 
     let carol = TestNode::new_at_path(config.clone(), "carol", carol_dir).await;
-    connect_to_mailbox(&carol, &mailbox).await;
+    common::connect_to_mailbox(&carol, &mailbox).await;
     wait_for_photo(&carol, chat, kept_meta).await;
     assert!(
         !carol
@@ -242,19 +242,6 @@ async fn mailbox_holds_blob(
         .await
         .unwrap()
         .contains(&hash)
-}
-
-/// Register `mailbox` on `node` the way the app registers the cloud mailbox,
-/// dialing address included.
-async fn connect_to_mailbox(
-    node: &TestNode,
-    mailbox: &mailbox_server::test_utils::StandaloneMailbox,
-) {
-    node.add_mailbox_client(common::app_mailbox_client(node, &mailbox.id, &mailbox.url))
-        .await;
-    node.insert_peer_addr(mailbox.endpoint_addr.clone())
-        .await
-        .unwrap();
 }
 
 async fn wait_until_mailbox_holds_message(
