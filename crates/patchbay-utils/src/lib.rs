@@ -10,7 +10,7 @@
 //! They need unprivileged user namespaces and `tc` and `nft` on the PATH.
 #![cfg(target_os = "linux")]
 
-use patchbay::{Device, LinkCondition, LinkDirection};
+use patchbay::{Device, IfaceConfig, LinkCondition, LinkDirection, Router};
 
 /// For a `#[ctor::ctor]` of the test binary: a process can only enter a user
 /// namespace while it has a single thread, and the test harness starts its
@@ -19,7 +19,7 @@ pub fn enter_user_namespace() {
     patchbay::init_userns().expect("patchbay needs unprivileged user namespaces");
 }
 
-/// The Wi-Fi a device is on. Two devices on one Wi-Fi talk through its access
+/// The Wi-Fi a device can be on. Two devices on one Wi-Fi talk through its access
 /// point, so what reaches one from the other has crossed two such links.
 ///
 /// None of them varies the delay from packet to packet: netem reorders packets
@@ -32,54 +32,19 @@ pub enum Wifi {
     EdgeOfRange,
 }
 
-impl Wifi {
-    pub async fn connect(self, device: &Device) -> anyhow::Result<()> {
-        let condition = match self {
-            Wifi::Reliable => return Ok(()),
-            Wifi::Good => LinkCondition::wifi().jitter_ms(0),
-            Wifi::Congested => LinkCondition::wifi_bad().jitter_ms(0),
-            Wifi::EdgeOfRange => LinkCondition::new()
-                .rate_mbit(5)
-                .rtt_ms(50)
-                .bursty_loss(2.5),
-        };
-        device
-            .default_iface()
-            .expect("a lab device has an interface")
-            .set_condition(condition, LinkDirection::Both)
-            .await
-    }
-}
-
-/// Declares a test per kind of Wi-Fi for `async fn $scenario(wifi: Wifi) ->
-/// anyhow::Result<()>`, in a module named after it.
-#[macro_export]
-macro_rules! on_every_wifi {
-    ($scenario:ident) => {
-        mod $scenario {
-            use $crate::Wifi;
-
-            #[tokio::test]
-            async fn reliable() -> anyhow::Result<()> {
-                super::$scenario(Wifi::Reliable).await
-            }
-
-            #[tokio::test]
-            async fn good() -> anyhow::Result<()> {
-                super::$scenario(Wifi::Good).await
-            }
-
-            #[tokio::test]
-            async fn congested() -> anyhow::Result<()> {
-                super::$scenario(Wifi::Congested).await
-            }
-
-            #[tokio::test]
-            async fn edge_of_range() -> anyhow::Result<()> {
-                super::$scenario(Wifi::EdgeOfRange).await
-            }
-        }
+/// A device's link to `router`, as a Wi-Fi of that kind makes it.
+pub fn on_wifi(router: &Router, wifi: Wifi) -> IfaceConfig {
+    let link = IfaceConfig::routed(router.id());
+    let condition = match wifi {
+        Wifi::Reliable => return link,
+        Wifi::Good => LinkCondition::wifi().jitter_ms(0),
+        Wifi::Congested => LinkCondition::wifi_bad().jitter_ms(0),
+        Wifi::EdgeOfRange => LinkCondition::new()
+            .rate_mbit(5)
+            .rtt_ms(50)
+            .bursty_loss(2.5),
     };
+    link.condition(condition, LinkDirection::Both)
 }
 
 pub async fn block_multicast(device: &Device) -> anyhow::Result<()> {
