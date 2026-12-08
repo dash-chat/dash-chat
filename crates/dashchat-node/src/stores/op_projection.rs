@@ -365,7 +365,9 @@ impl OpProjection {
     }
 
     /// Every preaccept log between us and `peer`, whichever of the spaces
-    /// named for our direct chat its operations were written for.
+    /// named for our direct chat its operations were written for. Normally
+    /// that is one log, written by whoever sent the contact request, or two
+    /// when both of us requested the other.
     pub async fn preaccept_logs_with(&self, peer: DeviceId) -> anyhow::Result<Vec<PreacceptLog>> {
         let rows: Vec<(Topic<crate::topic::kind::Untyped>, DeviceId)> = sqlx::query_as(
             "SELECT DISTINCT l.inbox_topic_id, l.sender_device_id
@@ -397,9 +399,10 @@ impl OpProjection {
         Ok(rows.into_iter().map(|(peer,)| peer).collect())
     }
 
-    /// Stop reading the preaccept logs between us and `peer`: the space our
-    /// direct chat settled on holds everything in them. An operation that
-    /// still arrives in one brings its log back.
+    /// Stop reading the preaccept logs between us and `peer`, because the
+    /// space our direct chat settled on now holds everything in them. If an
+    /// operation still arrives in one of the logs later, that log is read
+    /// again.
     pub async fn forget_preaccept_logs(&self, peer: DeviceId) -> anyhow::Result<()> {
         sqlx::query(
             "DELETE FROM preaccept_logs WHERE chat_id IN
@@ -541,9 +544,9 @@ impl OpProjection {
         Ok(self.tombstones(topic).await?.into_keys().collect())
     }
 
-    /// The reason `op_hash` was tombstoned, or `None` if it isn't: a
-    /// tombstone is on what an operation's reference names, so on every copy
-    /// of it, whenever each is processed.
+    /// The reason `op_hash` was tombstoned, or `None` if it isn't. A
+    /// tombstone is stored against an operation's reference, so it applies
+    /// to every copy of the operation, including copies processed later.
     pub async fn tombstone_reason(
         &self,
         topic: TopicId,
@@ -645,8 +648,10 @@ impl OpProjection {
             .collect()
     }
 
-    /// Whether `op_hash` was processed as an operation of `topic`.
-    pub async fn is_referenced_in(&self, topic: TopicId, op_hash: Hash) -> anyhow::Result<bool> {
+    /// Whether we processed `op_hash` as an operation of `topic`. Every
+    /// operation we process gets a row in `op_references`, which holds the
+    /// reference that other operations name it by.
+    pub async fn was_processed_in(&self, topic: TopicId, op_hash: Hash) -> anyhow::Result<bool> {
         let row: Option<(i64,)> =
             sqlx::query_as("SELECT 1 FROM op_references WHERE topic_id = ? AND op_hash = ?")
                 .bind(topic.as_bytes().to_vec())
@@ -771,17 +776,23 @@ impl OpProjection {
 
             Payload::Chat(ChatPayload::DeleteMessage { targets }) => {
                 let (canonical, copies) = self.resolve_delete_targets(topic, targets).await?;
-                self.validate_delete(topic, &operation.processed().header(), &canonical, node)
-                    .await?;
-                for target in targets {
-                    self.add_reference_tombstone(target, TombstoneReason::DeletedForEveryone)
-                        .await?;
+                let header = operation.processed().header();
+                if self
+                    .validate_delete(topic, &header, &canonical, node)
+                    .await?
+                {
+                    for target in targets {
+                        self.add_reference_tombstone(target, TombstoneReason::DeletedForEveryone)
+                            .await?;
+                    }
+                    Some(SystemNotification::Tombstones {
+                        topic: topic.into(),
+                        hashes: copies,
+                        reason: TombstoneReason::DeletedForEveryone,
+                    })
+                } else {
+                    None
                 }
-                Some(SystemNotification::Tombstones {
-                    topic: topic.into(),
-                    hashes: copies,
-                    reason: TombstoneReason::DeletedForEveryone,
-                })
             }
 
             Payload::Chat(ChatPayload::EditMessage { target, .. }) => {
@@ -1058,13 +1069,16 @@ impl OpProjection {
         Ok(None)
     }
 
+    /// Check a delete for everyone against its targets. Returns whether
+    /// there is anything left for it to delete: `false` when every target
+    /// is tombstoned already.
     async fn validate_delete(
         &self,
         topic: TopicId,
         header: &Header,
         payload: &BTreeSet<Hash>,
         node: BadUseOfNode,
-    ) -> Result<(), ProjectionError> {
+    ) -> Result<bool, ProjectionError> {
         let hash = header.hash();
         let author = DeviceId::from(header.verifying_key);
 
@@ -1089,22 +1103,17 @@ impl OpProjection {
             }
         }
 
-        // A copy of a delete we applied before, like one from a preaccept log
-        // published again into the space, or a duplicate delivery: its
-        // targets' bodies are gone, so the rest can't be validated again.
-        let mut reasons = Vec::new();
-        for h in payload.iter() {
-            reasons.push(self.tombstone_reason(topic, *h).await?);
+        // Nothing is left to delete when every target is tombstoned already,
+        // whether it was deleted for everyone or only for us. That is the case
+        // for a copy of a delete we applied before, like one from a preaccept
+        // log that was published again into the space. The targets' bodies
+        // are gone, so the checks below could not run anyway.
+        let mut all_tombstoned = !payload.is_empty();
+        for target in payload.iter() {
+            all_tombstoned &= self.is_tombstoned(topic, *target).await?;
         }
-        let for_everyone = Some(TombstoneReason::DeletedForEveryone);
-        if !reasons.is_empty() && reasons.iter().all(|reason| *reason == for_everyone) {
-            return Ok(());
-        }
-        if !reasons.contains(&None) {
-            return Err(ProjectionError::invalid(format!(
-                "delete targets what was already deleted for me: {:?}",
-                hash.aliased()
-            )));
+        if all_tombstoned {
+            return Ok(false);
         }
 
         let chat_id = ChatId::from_topic_id(topic);
@@ -1124,7 +1133,7 @@ impl OpProjection {
             )));
         }
 
-        Ok(())
+        Ok(true)
     }
 
     // === setters === //
@@ -1540,8 +1549,8 @@ impl OpProjection {
         for root in self.resolve_op_reference(chat_topic, message).await? {
             hashes.extend(forward_edit_closure(&valid_ops, root));
         }
-        // The message itself by its reference, so that a copy of it we have
-        // not processed yet is covered as well.
+        // Tombstone the message itself by its reference as well, so that a
+        // copy of it that we have not processed yet is covered too.
         self.add_reference_tombstone(message, TombstoneReason::DeletedForMe)
             .await?;
         for hash in &hashes {
@@ -1598,9 +1607,10 @@ impl OpProjection {
         Ok(())
     }
 
-    /// What tells the frontend that an operation is tombstoned from the
-    /// start: a copy of a message deleted earlier, like one deleted from a
-    /// preaccept log that its author publishes again into the space.
+    /// The notification that tells the frontend an operation was already
+    /// tombstoned when we processed it, if it was. This happens for a copy of
+    /// a message that was deleted earlier, such as one deleted from a
+    /// preaccept log whose author then publishes it again into the space.
     async fn tombstone_notice(
         &self,
         topic: TopicId,
@@ -1734,8 +1744,8 @@ impl OpProjection {
         Ok(seq.map(|seq| SeqNum::try_from(seq)).transpose()?)
     }
 
-    /// Tombstone what `reference` names: every copy of the operation, those
-    /// not processed yet included.
+    /// Tombstone every copy of the operation that `reference` names,
+    /// including copies we have not processed yet.
     ///
     /// Reasons are first-write-wins, with one deliberate
     /// exception: a `DeletedForMe` upgrades an existing `DeletedForEveryone` (so
@@ -1761,8 +1771,8 @@ impl OpProjection {
         Ok(())
     }
 
-    /// Tombstone the operation `op_hash` processed in `topic`, by its
-    /// reference.
+    /// Tombstone the operation `op_hash`, which we processed in `topic`. The
+    /// tombstone is stored against the operation's reference.
     async fn add_tombstone(
         &self,
         topic: TopicId,
@@ -2354,8 +2364,8 @@ mod tests {
         );
         assert!(!db.is_tombstoned(topic_a, unprocessed).await.unwrap());
 
-        // Only what was processed in a topic is tombstoned there, and a copy
-        // processed later is tombstoned from the start.
+        // A topic only lists the tombstoned operations that were processed
+        // in it, and a copy processed later is tombstoned right away.
         assert!(db.tombstoned_hashes(topic_b).await.unwrap().is_empty());
         record_reference(&db, topic_b, hash1, 0).await;
         assert_eq!(

@@ -563,8 +563,9 @@ async fn a_message_deleted_before_accepting_keeps_its_place() {
 
     alice.accept_contact(bobbi.agent_id()).await.unwrap();
 
-    // The frontend hears of the delete's copy in the space: the copy in the
-    // preaccept log is no longer served once it is there.
+    // The frontend must be told about the copy of the delete in the space,
+    // because the copy in the preaccept log is no longer served once the
+    // space holds one.
     let delete_hash = delete.hash();
     alice
         .watcher

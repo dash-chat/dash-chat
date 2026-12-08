@@ -928,9 +928,11 @@ impl Node {
         });
     }
 
-    /// Whose preaccept messages to look at again after an operation: one
-    /// written in a preaccept log may need replaying, and one the peer wrote
-    /// in a direct chat may be the last of theirs we waited for.
+    /// The peer whose preaccept messages should be looked at again now that
+    /// this operation was processed, if any. There are two cases: the
+    /// operation was written in a preaccept log and may need replaying, or
+    /// the peer wrote it in our direct chat and it may be the last of their
+    /// replayed messages that we were waiting for.
     async fn preaccept_replay_peer(
         &self,
         topic: TopicId,

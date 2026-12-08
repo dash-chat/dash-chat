@@ -50,8 +50,9 @@ export class DirectChatStore {
 			const fetchOps = async () => {
 				try {
 					const ops = await this.messagesClient.getPreacceptOps(this.chatId);
-					// The preaccept logs only change by growing, or by an operation
-					// dropping out once the chat itself holds it.
+					// The preaccept logs only change in two ways: an operation is
+					// added, or one drops out because the chat itself now holds it.
+					// Either way the length changes.
 					if (state.value?.length !== ops.length) state.value = ops;
 				} catch (error) {
 					state.setError(error);
@@ -75,8 +76,9 @@ export class DirectChatStore {
 		);
 	});
 
-	/** The chat to show for this one: itself, unless the peer and we scanned
-	 * each other and our direct chat settled on the space the peer created. */
+	/** The chat that should be shown in place of this one. Normally that is
+	 * this chat itself. It is a different one if the peer and we scanned each
+	 * other, and our direct chat settled on the space the peer created. */
 	settledChatId = reactive(async (): Promise<ChatId> => {
 		if ((await this.contact()) !== undefined) return this.chatId;
 		const request = await this.outgoingRequest();
