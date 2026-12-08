@@ -560,8 +560,6 @@ export class MockBackend {
 				return [this.me.inboxTopic];
 			case 'agent_for_device':
 				return this.agentFor(args.devicePubkey as DeviceId) ?? null;
-			case 'direct_chat_id':
-				return chatIdForDevices(me, args.peer as DeviceId);
 			case 'get_profile':
 				return null;
 			case 'set_profile':

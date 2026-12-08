@@ -60,13 +60,13 @@ reporting = { path = "crates/reporting" }
 #   wipe what the other processed. Each keeps its own ack cursor.
 # - `SpaceSubscription::ack` and the operation on `StreamEvent::Member`, so a
 #   space's control operations can be acknowledged under the explicit policy.
-p2panda = { git = "https://github.com/dash-chat/p2panda", rev = "2adf7a6b154356daadad6fb2309231cb02e9d064" }
-p2panda-auth = { git = "https://github.com/dash-chat/p2panda", rev = "2adf7a6b154356daadad6fb2309231cb02e9d064", features = [
+p2panda = { git = "https://github.com/dash-chat/p2panda", rev = "8fecc98565b009b3cd0ce1340a5fa71ac66b3ec5" }
+p2panda-auth = { git = "https://github.com/dash-chat/p2panda", rev = "8fecc98565b009b3cd0ce1340a5fa71ac66b3ec5", features = [
   "serde",
 ] }
-p2panda-core = { git = "https://github.com/dash-chat/p2panda", rev = "2adf7a6b154356daadad6fb2309231cb02e9d064" }
-p2panda-net = { git = "https://github.com/dash-chat/p2panda", rev = "2adf7a6b154356daadad6fb2309231cb02e9d064" }
-p2panda-store = { git = "https://github.com/dash-chat/p2panda", rev = "2adf7a6b154356daadad6fb2309231cb02e9d064", features = [
+p2panda-core = { git = "https://github.com/dash-chat/p2panda", rev = "8fecc98565b009b3cd0ce1340a5fa71ac66b3ec5" }
+p2panda-net = { git = "https://github.com/dash-chat/p2panda", rev = "8fecc98565b009b3cd0ce1340a5fa71ac66b3ec5" }
+p2panda-store = { git = "https://github.com/dash-chat/p2panda", rev = "8fecc98565b009b3cd0ce1340a5fa71ac66b3ec5", features = [
   "sqlite",
 ] }
 # Do NOT enable `test_utils` here: it chains through p2panda-auth to
@@ -74,9 +74,9 @@ p2panda-store = { git = "https://github.com/dash-chat/p2panda", rev = "2adf7a6b1
 # mock_instant clock — in normal builds, not just tests. Every operation then
 # carries the same timestamp and timestamp-ordered validation (replies, edits,
 # deletes) collapses.
-p2panda-spaces = { git = "https://github.com/dash-chat/p2panda", rev = "2adf7a6b154356daadad6fb2309231cb02e9d064" }
-p2panda-encryption = { git = "https://github.com/dash-chat/p2panda", rev = "2adf7a6b154356daadad6fb2309231cb02e9d064" }
-p2panda-stream = { git = "https://github.com/dash-chat/p2panda", rev = "2adf7a6b154356daadad6fb2309231cb02e9d064" }
+p2panda-spaces = { git = "https://github.com/dash-chat/p2panda", rev = "8fecc98565b009b3cd0ce1340a5fa71ac66b3ec5" }
+p2panda-encryption = { git = "https://github.com/dash-chat/p2panda", rev = "8fecc98565b009b3cd0ce1340a5fa71ac66b3ec5" }
+p2panda-stream = { git = "https://github.com/dash-chat/p2panda", rev = "8fecc98565b009b3cd0ce1340a5fa71ac66b3ec5" }
 
 # iroh imports must match p2panda iroh dep version
 iroh = { version = "1.5.0", default-features = false, features = [
