@@ -4,13 +4,13 @@
 
 use std::time::Duration;
 
-use crate::common;
+use crate::utils::multicast::{allow_multicast, block_multicast};
+use crate::utils::nodes;
 use dashchat_node::NodeConfig;
 use dashchat_node::testing::*;
 use mailbox_server::test_utils::{StandaloneMailbox, spawn_standalone_mailbox_on};
 use p2panda::network::MdnsDiscoveryMode;
 use patchbay::{Device, Lab};
-use patchbay_utils::{allow_multicast, block_multicast};
 
 const DELIVERED_WITHIN: Duration = Duration::from_secs(30);
 
@@ -65,12 +65,10 @@ async fn lan_with_a_mailbox_and_two_phones() -> anyhow::Result<(
     let bobbi = bobbi_phone
         .spawn(move |_| TestNode::new(mdns_config(), "bobbi"))?
         .await?;
-    for (node, phone) in [(&alice, &alice_phone), (&bobbi, &bobbi_phone)] {
-        let (node, mailbox) = (node.clone(), mailbox.clone());
-        phone
-            .spawn(async move |_| common::connect_to_mailbox(&node, &mailbox).await)?
-            .await?;
-    }
+    let adding = nodes::add_mailbox(alice.clone(), mailbox.clone());
+    alice_phone.spawn(move |_| adding)?.await?;
+    let adding = nodes::add_mailbox(bobbi.clone(), mailbox.clone());
+    bobbi_phone.spawn(move |_| adding)?.await?;
     Ok((
         lab,
         server,
@@ -81,7 +79,7 @@ async fn lan_with_a_mailbox_and_two_phones() -> anyhow::Result<(
 }
 
 fn mdns_config() -> NodeConfig {
-    let mut config = common::config_fetching_blobs_as_the_app();
+    let mut config = nodes::config_fetching_blobs_as_the_app();
     config.mdns_mode = MdnsDiscoveryMode::Active;
     config
 }

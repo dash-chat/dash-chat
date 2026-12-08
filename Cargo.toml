@@ -39,7 +39,6 @@ mailbox-server = { path = "crates/mailbox-server" }
 mailbox-local-server = { path = "crates/mailbox-local-server" }
 local-hub-discovery = { path = "crates/local-hub-discovery" }
 lan-multicast-probe = { path = "crates/lan-multicast-probe" }
-patchbay-utils = { path = "crates/patchbay-utils" }
 reporting = { path = "crates/reporting" }
 
 # p2panda 0.7.1 with the offline-node backport and the groups extension API,

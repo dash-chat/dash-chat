@@ -36,4 +36,4 @@ jobs:
         uses: taiki-e/install-action@nextest
 
       - name: Test
-        run: cargo nextest run --workspace --test patchbay --profile patchbay
+        run: cargo nextest run -p patchbay-tests --profile patchbay

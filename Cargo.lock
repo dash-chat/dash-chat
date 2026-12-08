@@ -2244,7 +2244,6 @@ dependencies = [
  "bytes",
  "cap",
  "chrono",
- "ctor",
  "dashchat-compat",
  "dashchat-node",
  "dashchat-utils",
@@ -2270,8 +2269,6 @@ dependencies = [
  "p2panda-spaces",
  "p2panda-store",
  "p2panda-stream",
- "patchbay",
- "patchbay-utils",
  "pretty_assertions",
  "rand 0.9.5",
  "reporting",
@@ -8053,11 +8050,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "patchbay-utils"
+name = "patchbay-tests"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "ctor",
+ "dashchat-node",
+ "dashchat-utils",
+ "mailbox-client",
+ "mailbox-server",
+ "p2panda",
  "patchbay",
  "tokio",
 ]
