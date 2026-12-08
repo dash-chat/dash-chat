@@ -143,7 +143,7 @@ impl TestMailbox {
 /// server is listening before test setup tries to use it.
 pub async fn wait_for_mailbox_health(url: &str) {
     let health = format!("{url}/health");
-    let http = mailbox_client::http_client().unwrap();
+    let http = dashchat_utils::http_client().unwrap();
     for _ in 0..100 {
         if let Ok(resp) = http.get(&health).send().await {
             if resp.status().is_success() {
@@ -161,7 +161,7 @@ async fn inspection_client(url: &str) -> ToyMailboxClient<MailboxOperation> {
         iroh::SecretKey::generate().public(),
         Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
         mailbox_client::testing::noop_upload_lifecycle(),
-        Arc::new(mailbox_client::http_client().unwrap()),
+        Arc::new(dashchat_utils::http_client().unwrap()),
     )
     .await
     .unwrap()
@@ -173,7 +173,7 @@ async fn register_served_mailbox(node: &crate::Node, url: &str) {
         node.endpoint_id(),
         node.unfetched_blob_tracker(),
         node.mailboxes.upload_tracker(),
-        Arc::new(mailbox_client::http_client().unwrap()),
+        node.http_client(),
     )
     .await
     .unwrap();

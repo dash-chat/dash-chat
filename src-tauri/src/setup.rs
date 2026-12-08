@@ -1,8 +1,6 @@
-use std::sync::Arc;
-
 use dashchat_node::Node;
 use mailbox_client::backends::toy::ToyMailboxClient;
-use mailbox_client::{HttpClient, MailboxClient, MailboxId};
+use mailbox_client::{MailboxClient, MailboxId};
 use tauri::AppHandle;
 use tauri::Manager;
 
@@ -13,16 +11,13 @@ use crate::filesystem::FileSystem;
 /// returning its id. Returns an error (registering nothing)
 /// when the server is unreachable — there is intentionally no fallback id, so
 /// callers retry until the real id is known. `Mailboxes::register` is idempotent.
-pub(crate) async fn track_cloud_mailbox(
-    node: &Node,
-    http: &Arc<HttpClient>,
-) -> anyhow::Result<MailboxId> {
+pub(crate) async fn track_cloud_mailbox(node: &Node) -> anyhow::Result<MailboxId> {
     let cloud = ToyMailboxClient::connect(
         crate::mailbox::default_mailbox_url(),
         node.endpoint_id(),
         node.unfetched_blob_tracker(),
         node.mailboxes.upload_tracker(),
-        http.clone(),
+        node.http_client(),
     )
     .await?;
     // Add the mailbox's dialing address to the p2panda address book so the iroh
@@ -51,14 +46,12 @@ pub(crate) type CloudMailboxAttempt = tokio::task::JoinHandle<anyhow::Result<Mai
 #[cfg_attr(not(mobile), allow(dead_code))]
 pub(crate) async fn track_cloud_mailbox_with_timeout(
     node: &Node,
-    http: &Arc<HttpClient>,
     wait: std::time::Duration,
     attempt: &mut Option<CloudMailboxAttempt>,
 ) -> bool {
     let running = attempt.get_or_insert_with(|| {
         let node = node.clone();
-        let http = http.clone();
-        tokio::spawn(async move { track_cloud_mailbox(&node, &http).await })
+        tokio::spawn(async move { track_cloud_mailbox(&node).await })
     });
     let Ok(finished) = tokio::time::timeout(wait, running).await else {
         log::debug!("cloud mailbox registration still pending after {wait:?}");
@@ -84,11 +77,8 @@ pub(crate) async fn track_cloud_mailbox_with_timeout(
 /// needed when we act as a blob *source*, so the iOS push extension — which only
 /// fetches and runs under a ~30s budget — calls [`track_cloud_mailbox`] directly
 /// to avoid the up-to-10s `wait_endpoint_online` stall.
-pub(crate) async fn register_cloud_mailbox(
-    node: &Node,
-    http: &Arc<HttpClient>,
-) -> anyhow::Result<()> {
-    let cloud_id = track_cloud_mailbox(node, http).await?;
+pub(crate) async fn register_cloud_mailbox(node: &Node) -> anyhow::Result<()> {
+    let cloud_id = track_cloud_mailbox(node).await?;
     // Tell the mailbox our own dialing address so its blob fetch pool can reach
     // us as a source (without this the mailbox knows our EndpointId from blip
     // uploads but cannot dial us). Wait for the relay first so the address we

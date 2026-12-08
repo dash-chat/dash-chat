@@ -164,7 +164,6 @@ async fn handle_push_notifications_with_fallback_messages(
 /// fast enough to flip the connection status on a brief hiccup.
 async fn reconnect_cloud_mailbox(
     node: &dashchat_node::Node,
-    http: &std::sync::Arc<mailbox_client::HttpClient>,
     cloud_id: &mut Option<mailbox_client::MailboxId>,
     attempt: &mut Option<crate::setup::CloudMailboxAttempt>,
 ) {
@@ -176,8 +175,7 @@ async fn reconnect_cloud_mailbox(
         None => None,
     };
     let (Some(id), Some(mailbox)) = (cloud_id.clone(), tracked) else {
-        if crate::setup::track_cloud_mailbox_with_timeout(node, http, REGISTER_WAIT, attempt).await
-        {
+        if crate::setup::track_cloud_mailbox_with_timeout(node, REGISTER_WAIT, attempt).await {
             // Re-resolve next time: the id the server reported can differ from a
             // stale persisted one, which would otherwise never become tracked.
             *cloud_id = None;
@@ -248,11 +246,12 @@ async fn handle_push_notification(
     )
     .await
     .context("failed to get node")?;
+    let node = acquired.node;
+
     log::info!("dashchat node built successfully.");
 
     wait_for_pushed_operation_notification(
-        acquired.node,
-        acquired.http_client,
+        node,
         &filesystem,
         topic_id,
         verifying_key,
@@ -264,7 +263,6 @@ async fn handle_push_notification(
 
 async fn wait_for_pushed_operation_notification(
     node: dashchat_node::Node,
-    http: std::sync::Arc<mailbox_client::HttpClient>,
     filesystem: &FileSystem,
     topic_id: TopicId,
     verifying_key: p2panda_core::VerifyingKey,
@@ -283,7 +281,6 @@ async fn wait_for_pushed_operation_notification(
     let mut cloud_mailbox_attempt = None;
     crate::setup::track_cloud_mailbox_with_timeout(
         &node,
-        &http,
         REGISTER_WAIT,
         &mut cloud_mailbox_attempt,
     )
@@ -306,7 +303,7 @@ async fn wait_for_pushed_operation_notification(
     let mut next_reconnect = tokio::time::Instant::now() + RECONNECT_INTERVAL;
     while tokio::time::Instant::now() < handler_deadline {
         if tokio::time::Instant::now() >= next_reconnect {
-            reconnect_cloud_mailbox(&node, &http, &mut cloud_id, &mut cloud_mailbox_attempt).await;
+            reconnect_cloud_mailbox(&node, &mut cloud_id, &mut cloud_mailbox_attempt).await;
             next_reconnect = tokio::time::Instant::now() + RECONNECT_INTERVAL;
         }
         let log = node

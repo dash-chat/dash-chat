@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 
 use async_rx::StreamExt as _;
 use dashchat_node::Node;
@@ -97,8 +97,6 @@ pub(crate) async fn current_node_for_role(role: NodeRole) -> Option<Node> {
 pub struct AcquiredNode {
     /// The acquired Node.
     pub node: Node,
-    #[cfg_attr(not(mobile), allow(dead_code))]
-    pub http_client: Arc<mailbox_client::HttpClient>,
     /// Whether the Node was newly built for this request (as opposed to reused
     /// from the slot).
     pub is_new: bool,
@@ -146,7 +144,6 @@ pub async fn get_or_build_node(
         if app_node.is_compatible_with(&context) {
             return Ok(AcquiredNode {
                 node: app_node.node,
-                http_client: app_node.http_client,
                 is_new: false,
             });
         }
@@ -160,7 +157,6 @@ pub async fn get_or_build_node(
         if app_node.is_compatible_with(&context) {
             return Ok(AcquiredNode {
                 node: app_node.node,
-                http_client: app_node.http_client,
                 is_new: false,
             });
         }
@@ -210,15 +206,10 @@ pub async fn get_or_build_node(
             return Err(err);
         }
     };
-    let http_client = app_node.http_client.clone();
     *SLOT.lock().await = Some(app_node);
     bump_generation();
 
-    Ok(AcquiredNode {
-        node,
-        http_client,
-        is_new: true,
-    })
+    Ok(AcquiredNode { node, is_new: true })
 }
 
 /// Remove the cached node from the slot and tear it down, aborting app-specific

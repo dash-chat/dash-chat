@@ -162,7 +162,7 @@ mailbox-local-server = { workspace = true }
 [features]
 e2e-tests = [
   "dashchat-node/testing",
-  "mailbox-client/e2e-test-ca",
+  "dashchat-utils/e2e-test-ca",
   "dep:tauri-plugin-wdio-webdriver",
 ]
 

@@ -28,7 +28,6 @@ pub struct TestNode {
     #[deref]
     node: Node,
     pub watcher: Arc<Mutex<Watcher<Notification>>>,
-    http_client: Arc<mailbox_client::HttpClient>,
 
     // store temp directory is deleted when this is dropped
     _store_dir: Arc<TempDir>,
@@ -79,7 +78,6 @@ impl TestNode {
         Self {
             node,
             watcher: Arc::new(Mutex::new(Watcher(notification_rx))),
-            http_client: Arc::new(mailbox_client::http_client().unwrap()),
             _store_dir: Arc::new(dir),
         }
     }
@@ -118,7 +116,6 @@ impl TestNode {
         Self {
             node,
             watcher: Arc::new(Mutex::new(Watcher(notification_rx))),
-            http_client: Arc::new(mailbox_client::http_client().unwrap()),
             _store_dir: store_dir,
         }
     }
@@ -143,10 +140,6 @@ impl TestNode {
 
     pub async fn clear_mailboxes(&self) {
         self.node.mailboxes.clear().await;
-    }
-
-    pub fn http_client(&self) -> Arc<mailbox_client::HttpClient> {
-        self.http_client.clone()
     }
 
     pub fn behavior(&self) -> Behavior {
