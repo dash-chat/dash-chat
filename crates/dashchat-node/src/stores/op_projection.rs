@@ -522,24 +522,48 @@ impl OpProjection {
             .collect()
     }
 
-    /// The reference `hash_fn` produces for a processed operation.
+    /// The reference `hash_fn` produces for an operation processed in `topic`.
     pub async fn op_reference(
         &self,
+        topic: TopicId,
         op_hash: Hash,
         hash_fn: HashFnId,
     ) -> anyhow::Result<Option<OpReference>> {
-        let row: Option<(Vec<u8>,)> =
-            sqlx::query_as("SELECT digest FROM op_references WHERE op_hash = ? AND hash_fn = ?")
-                .bind(op_hash.as_bytes().to_vec())
-                .bind(hash_fn as u8)
-                .fetch_optional(&self.pool)
-                .await?;
+        let row: Option<(Vec<u8>,)> = sqlx::query_as(
+            "SELECT digest FROM op_references WHERE topic_id = ? AND op_hash = ? AND hash_fn = ?",
+        )
+        .bind(topic.as_bytes().to_vec())
+        .bind(op_hash.as_bytes().to_vec())
+        .bind(hash_fn as u8)
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row.map(|(digest,)| OpReference { hash_fn, digest }))
     }
 
-    /// Every operation processed in `topic` that `reference` names, in the
-    /// order their author published them. More than one when the same
-    /// operation was published into the topic repeatedly.
+    /// Every reference recorded in `topic` with the operation it was recorded
+    /// for, the operations sharing a reference in the order
+    /// [`Self::resolve_op_reference`] returns them.
+    pub async fn op_references(&self, topic: TopicId) -> anyhow::Result<Vec<(Hash, OpReference)>> {
+        let rows: Vec<(Vec<u8>, u8, Vec<u8>)> = sqlx::query_as(
+            "SELECT op_hash, hash_fn, digest FROM op_references
+             WHERE topic_id = ?
+             ORDER BY seq_num, op_hash",
+        )
+        .bind(topic.as_bytes().to_vec())
+        .fetch_all(&self.pool)
+        .await?;
+        rows.into_iter()
+            .map(|(op_hash, hash_fn, digest)| {
+                let hash_fn = serde_json::from_value(hash_fn.into())?;
+                Ok((hash_from_db(op_hash)?, OpReference { hash_fn, digest }))
+            })
+            .collect()
+    }
+
+    /// Every operation processed in `topic` that `reference` names, by
+    /// sequence number and then by hash: copies can sit in different logs, so
+    /// this is only an order all peers and the frontend agree on. More than
+    /// one when the same operation was published into the topic repeatedly.
     pub async fn resolve_op_reference(
         &self,
         topic: TopicId,
@@ -857,8 +881,17 @@ impl OpProjection {
         Ok(())
     }
 
-    /// The operations a delete names: the earliest published of each target
-    /// for validating the edit chain, and every copy of them for tombstoning.
+    /// The operations a delete names: the first copy of each target for
+    /// validating the delete, and every copy of them for tombstoning.
+    /// Unresolved targets are ones we never read (not synced yet, or synced
+    /// without a readable payload), and such a delete can't be validated.
+    //
+    // TODO: A delete processed before its target is dropped for good. This is
+    // only applicable for cross-device deletes, and is fixed once we have
+    // custom processors for partial ordering.
+    //
+    // Validating one copy covers them all: a `ContentV1` digest includes the
+    // author, so every copy is by the author that copy was checked for.
     async fn resolve_delete_targets(
         &self,
         topic: TopicId,
@@ -879,8 +912,7 @@ impl OpProjection {
         Ok((canonical, copies))
     }
 
-    /// The earliest published tombstoned operation `reference` names in
-    /// `topic`, if any.
+    /// The first tombstoned operation `reference` names in `topic`, if any.
     async fn tombstoned_copy(
         &self,
         topic: TopicId,
@@ -922,14 +954,9 @@ impl OpProjection {
         }
 
         // Authorship: a delete may only tombstone operations authored by the
-        // same agent as the deleter. Check every *target* op (the hashes in the
-        // payload), not the delete op itself. Body-less/tombstoned copies still
-        // carry the author's key in their header, so late joiners can enforce
-        // this too.
-        //
-        // TODO: Targets we haven't synced yet can't be checked here.
-        // This is only applicable for cross-device deletes,
-        // and is fixed once we have custom processors for partial ordering.
+        // same agent as the deleter. Check every *target* op, not the delete
+        // op itself. A target whose body is gone since we recorded its
+        // reference still carries the author's key in its header.
         //
         // TODO: Needs to be multi-device aware
         for target in payload.iter() {
@@ -1204,7 +1231,6 @@ impl OpProjection {
         Ok(hashes)
     }
 
-    /// Idempotent, so replays are harmless.
     async fn record_op_reference(
         &self,
         topic: TopicId,
@@ -1216,15 +1242,32 @@ impl OpProjection {
             operation_timestamp(operation),
             plaintext,
         );
+        self.add_op_reference(
+            topic,
+            operation.id(),
+            reference,
+            operation.processed().header().seq_num,
+        )
+        .await
+    }
+
+    /// Idempotent, so replays are harmless.
+    async fn add_op_reference(
+        &self,
+        topic: TopicId,
+        op_hash: Hash,
+        reference: OpReference,
+        seq_num: SeqNum,
+    ) -> anyhow::Result<()> {
         sqlx::query(
             "INSERT OR IGNORE INTO op_references (topic_id, op_hash, hash_fn, digest, seq_num)
              VALUES (?, ?, ?, ?, ?)",
         )
         .bind(topic.as_bytes().to_vec())
-        .bind(operation.id().as_bytes().to_vec())
+        .bind(op_hash.as_bytes().to_vec())
         .bind(reference.hash_fn as u8)
         .bind(reference.digest)
-        .bind(operation.processed().header().seq_num as i64)
+        .bind(seq_num as i64)
         .execute(&self.pool)
         .await?;
         Ok(())
@@ -1427,7 +1470,7 @@ mod tests {
         DeviceId::from(p2panda::SigningKey::from_bytes(&[n; 32]).verifying_key())
     }
 
-    fn reference(hash: Hash) -> OpReference {
+    fn hash_reference(hash: Hash) -> OpReference {
         OpReference {
             hash_fn: HashFnId::ContentV1,
             digest: hash.as_bytes().to_vec(),
@@ -1440,7 +1483,7 @@ mod tests {
         hash: Hash,
         seq: SeqNum,
     ) -> OpReference {
-        let reference = reference(hash);
+        let reference = hash_reference(hash);
         sqlx::query(
             "INSERT INTO op_references (topic_id, op_hash, hash_fn, digest, seq_num)
              VALUES (?, ?, ?, ?, ?)",
@@ -1679,7 +1722,7 @@ mod tests {
         let (acker, author) = (device(10), device(20));
         let recorded = || db.recorded_message_ack(topic, acker, author);
         let ack = |label: &[u8], seq: SeqNum| AckedOp {
-            reference: reference(Hash::digest(label)),
+            reference: hash_reference(Hash::digest(label)),
             seq,
         };
 
@@ -1761,7 +1804,7 @@ mod tests {
 
         // ...but an ack from the author's own sibling device does not.
         let newer_a = AckedOp {
-            reference: reference(Hash::digest(b"a6")),
+            reference: hash_reference(Hash::digest(b"a6")),
             seq: 6,
         };
         db.record_message_ack(topic, sibling_a, author_a, &newer_a)
@@ -1773,7 +1816,7 @@ mod tests {
         // An acker with no agent mapping counts as another agent, and the
         // fold takes the max seq per author across ackers.
         let newest_a = AckedOp {
-            reference: reference(Hash::digest(b"a8")),
+            reference: hash_reference(Hash::digest(b"a8")),
             seq: 8,
         };
         db.record_message_ack(topic, device(99), author_a, &newest_a)
@@ -1786,6 +1829,128 @@ mod tests {
         assert_eq!(
             delivered,
             maplit::btreemap![author_a => newest_a.clone(), author_b => head_b.clone()]
+        );
+    }
+
+    fn reference(n: u8) -> OpReference {
+        OpReference {
+            hash_fn: HashFnId::ContentV1,
+            digest: vec![n; 32],
+        }
+    }
+
+    /// Copies of one operation resolve lowest sequence number first, the hash
+    /// ordering those that share one, and only within their topic.
+    #[tokio::test]
+    async fn test_op_reference_copies_resolve_in_a_fixed_order() {
+        let db = projection().await;
+        let topic = *Topic::<kind::Untyped>::new([1; 32]);
+        let other_topic = *Topic::<kind::Untyped>::new([2; 32]);
+        let (low, high) = (Hash::from_bytes([1; 32]), Hash::from_bytes([2; 32]));
+        let first = Hash::from_bytes([9; 32]);
+        let elsewhere = Hash::from_bytes([3; 32]);
+
+        db.add_op_reference(topic, high, reference(7), 5)
+            .await
+            .unwrap();
+        db.add_op_reference(topic, low, reference(7), 5)
+            .await
+            .unwrap();
+        db.add_op_reference(topic, first, reference(7), 2)
+            .await
+            .unwrap();
+        db.add_op_reference(topic, Hash::from_bytes([4; 32]), reference(8), 0)
+            .await
+            .unwrap();
+        db.add_op_reference(other_topic, elsewhere, reference(7), 0)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            db.resolve_op_reference(topic, &reference(7)).await.unwrap(),
+            vec![first, low, high]
+        );
+        assert_eq!(
+            db.resolve_op_reference(topic, &reference(6)).await.unwrap(),
+            vec![]
+        );
+        let copies: Vec<Hash> = db
+            .op_references(topic)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|(hash, found)| (found == reference(7)).then_some(hash))
+            .collect();
+        assert_eq!(copies, vec![first, low, high]);
+
+        assert_eq!(
+            db.op_reference(topic, low, HashFnId::ContentV1)
+                .await
+                .unwrap(),
+            Some(reference(7))
+        );
+        assert_eq!(
+            db.op_reference(other_topic, low, HashFnId::ContentV1)
+                .await
+                .unwrap(),
+            None
+        );
+    }
+
+    /// A delete is validated against the first copy of each target and
+    /// tombstones every copy; one unresolved target invalidates it.
+    #[tokio::test]
+    async fn test_delete_targets_resolve_to_first_copy_and_all_copies() {
+        let db = projection().await;
+        let topic = *Topic::<kind::Untyped>::new([1; 32]);
+        let (original, republished) = (Hash::from_bytes([5; 32]), Hash::from_bytes([1; 32]));
+        let edit = Hash::from_bytes([6; 32]);
+        db.add_op_reference(topic, republished, reference(7), 4)
+            .await
+            .unwrap();
+        db.add_op_reference(topic, original, reference(7), 1)
+            .await
+            .unwrap();
+        db.add_op_reference(topic, edit, reference(8), 2)
+            .await
+            .unwrap();
+
+        let (canonical, copies) = db
+            .resolve_delete_targets(topic, &maplit::btreeset![reference(7), reference(8)])
+            .await
+            .unwrap();
+        assert_eq!(canonical, maplit::btreeset![original, edit]);
+        assert_eq!(copies, maplit::btreeset![original, republished, edit]);
+
+        let unresolved = db
+            .resolve_delete_targets(topic, &maplit::btreeset![reference(7), reference(9)])
+            .await;
+        assert!(matches!(unresolved, Err(ProjectionError::InvalidOp(_))));
+    }
+
+    /// An edit inherits the tombstone of whichever copy of its target has one.
+    #[tokio::test]
+    async fn test_tombstoned_copy_finds_a_later_copy() {
+        let db = projection().await;
+        let topic = *Topic::<kind::Untyped>::new([1; 32]);
+        let (original, republished) = (Hash::from_bytes([5; 32]), Hash::from_bytes([1; 32]));
+        db.add_op_reference(topic, original, reference(7), 1)
+            .await
+            .unwrap();
+        db.add_op_reference(topic, republished, reference(7), 4)
+            .await
+            .unwrap();
+        assert_eq!(
+            db.tombstoned_copy(topic, &reference(7)).await.unwrap(),
+            None
+        );
+
+        db.add_tombstone(topic, republished, TombstoneReason::DeletedForMe)
+            .await
+            .unwrap();
+        assert_eq!(
+            db.tombstoned_copy(topic, &reference(7)).await.unwrap(),
+            Some((republished, TombstoneReason::DeletedForMe))
         );
     }
 

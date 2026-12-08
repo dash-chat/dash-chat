@@ -411,7 +411,7 @@ async fn invalid_deletes_are_rejected() {
 
     // Receiver-side: bobbi injects the delete anyway, bypassing author-side
     // validation. It must be ignored everywhere.
-    let reference = alice.op_reference(msg.hash()).await.unwrap();
+    let reference = alice.op_reference(chat, msg.hash()).await.unwrap();
     bobbi
         .delete_message_raw(chat, std::iter::once(reference).collect())
         .await
@@ -495,7 +495,7 @@ async fn mixed_hash_delete_cannot_censor_another_author() {
         hash_fn: HashFnId::ContentV1,
         digest: vec![0xAB; 32],
     };
-    let reference = alice.op_reference(msg.hash()).await.unwrap();
+    let reference = alice.op_reference(chat, msg.hash()).await.unwrap();
     bobbi
         .delete_message_raw(chat, [reference, not_a_chat_op].into_iter().collect())
         .await
@@ -578,7 +578,7 @@ async fn delete_cannot_censor_unsynced_message_from_another_author() {
         .await
         .unwrap();
 
-    let reference = bobbi.op_reference(msg.hash()).await.unwrap();
+    let reference = bobbi.op_reference(chat, msg.hash()).await.unwrap();
     mallory
         .delete_message_raw(chat, std::iter::once(reference).collect())
         .await
@@ -697,7 +697,7 @@ async fn junk_hash_in_payload_cannot_disable_delete_chain_validation() {
 
     // Control: deleting the tip edit alone is a partial chain, and every hash
     // resolves, so full validation runs and rejects it.
-    let edit_reference = alice.op_reference(edit.hash()).await.unwrap();
+    let edit_reference = alice.op_reference(chat, edit.hash()).await.unwrap();
     alice
         .delete_message_raw(chat, maplit::btreeset![edit_reference.clone()])
         .await
