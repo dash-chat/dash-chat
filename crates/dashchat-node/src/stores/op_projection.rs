@@ -1053,23 +1053,6 @@ impl OpProjection {
         let hash = header.hash();
         let author = DeviceId::from(header.verifying_key);
 
-        // On replay (or a duplicate delivery) the delete has already
-        // been applied and its targets' bodies are gone, which would
-        // fail validation; skip silently instead.
-        let mut already_applied = true;
-        for h in payload.iter() {
-            if !self.is_tombstoned(topic, *h).await? {
-                already_applied = false;
-                break;
-            }
-        }
-        if already_applied {
-            return Err(ProjectionError::invalid(format!(
-                "delete has already been applied: {:?}",
-                hash.aliased()
-            )));
-        }
-
         // Authorship: a delete may only tombstone operations authored by the
         // same agent as the deleter. Check every *target* op, not the delete
         // op itself. A target whose body is gone since we recorded its
@@ -1089,6 +1072,24 @@ impl OpProjection {
                     author.aliased()
                 )));
             }
+        }
+
+        // A copy of a delete we applied before, like one from a preaccept log
+        // published again into the space, or a duplicate delivery: its
+        // targets' bodies are gone, so the rest can't be validated again.
+        let mut reasons = Vec::new();
+        for h in payload.iter() {
+            reasons.push(self.tombstone_reason(topic, *h).await?);
+        }
+        let for_everyone = Some(TombstoneReason::DeletedForEveryone);
+        if !reasons.is_empty() && reasons.iter().all(|reason| *reason == for_everyone) {
+            return Ok(());
+        }
+        if !reasons.contains(&None) {
+            return Err(ProjectionError::invalid(format!(
+                "delete targets what was already deleted for me: {:?}",
+                hash.aliased()
+            )));
         }
 
         let chat_id = ChatId::from_topic_id(topic);
@@ -2219,9 +2220,9 @@ mod tests {
         assert!(matches!(unresolved, Err(ProjectionError::InvalidOp(_))));
     }
 
-    /// An edit inherits the tombstone of whichever copy of its target has one.
+    /// A tombstone on one copy of an edit's target is on every copy of it.
     #[tokio::test]
-    async fn test_tombstoned_copy_finds_a_later_copy() {
+    async fn test_tombstoned_copy_covers_every_copy() {
         let db = projection().await;
         let topic = *Topic::<kind::Untyped>::new([1; 32]);
         let (original, republished) = (Hash::from_bytes([5; 32]), Hash::from_bytes([1; 32]));
@@ -2241,7 +2242,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             db.tombstoned_copy(topic, &reference(7)).await.unwrap(),
-            Some((republished, TombstoneReason::DeletedForMe))
+            Some((original, TombstoneReason::DeletedForMe))
         );
     }
 

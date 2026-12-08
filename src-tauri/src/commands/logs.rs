@@ -263,7 +263,7 @@ pub async fn get_preaccept_ops(
     for (header, payload) in ops {
         let hash = header.hash();
         let reference = node
-            .recorded_op_reference(hash)
+            .recorded_op_reference(chat_id.into(), hash)
             .await
             .map_err(|err| format!("{err:?}"))?;
         let body = payload

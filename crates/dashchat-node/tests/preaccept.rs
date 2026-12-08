@@ -1,3 +1,4 @@
+use dashchat_node::stores::TombstoneReason;
 use dashchat_node::topic::{application_log_id, preaccept_log_path};
 use dashchat_node::{testing::*, *};
 use mailbox_client::backends::mem::MemMailbox;
@@ -447,4 +448,121 @@ async fn a_request_written_after_the_others_expired_replaces_it() {
         .await
         .unwrap();
     wait_for_messages(&alice, alice_chat, &["hello"]).await;
+}
+
+/// What the deletes `author` published into the space target, as the
+/// frontend reads them from the log.
+async fn space_delete_targets(
+    node: &TestNode,
+    chat: ChatId,
+    author: &TestNode,
+) -> Vec<OpReference> {
+    let log_id = application_log_id(chat.into());
+    let log = node
+        .op_store
+        .get_log(&author.device_id(), &log_id, None)
+        .await
+        .unwrap();
+    let mut found = Vec::new();
+    for op in log {
+        let Ok(Some(body)) = op.body else { continue };
+        if let Ok(Payload::Chat(ChatPayload::DeleteMessage { targets })) =
+            Payload::try_from_body(&body)
+        {
+            found.extend(targets);
+        }
+    }
+    found
+}
+
+async fn wait_for_space_copy(node: &TestNode, chat: ChatId, author: &TestNode, of: &Header) {
+    PollConfig::seconds(20)
+        .wait_for(|| async {
+            let log = space_log(node, chat, author).await;
+            log.iter()
+                .any(|header| header.extensions.timestamp() == of.extensions.timestamp())
+                .then_some(())
+                .ok_or("the space does not hold the copy yet")
+        })
+        .await
+        .unwrap();
+}
+
+/// A message deleted for ourselves while it only sat in a preaccept log
+/// stays deleted when its author publishes it into the space.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_deleted_for_me_stays_deleted_when_replayed() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let chat = request_contact(&bobbi, &alice).await;
+    let message = bobbi.send_message_raw(chat, "oops".into()).await.unwrap();
+    bobbi.send_message_raw(chat, "kept".into()).await.unwrap();
+    wait_for_messages(&alice, chat, &["oops", "kept"]).await;
+    alice
+        .delete_message_for_me(chat, message.hash())
+        .await
+        .unwrap();
+    wait_for_messages(&alice, chat, &["kept"]).await;
+
+    alice.accept_contact(bobbi.agent_id()).await.unwrap();
+
+    wait_for_space_copy(&alice, chat, &bobbi, &message).await;
+    wait_for_replayed(&alice, &[chat]).await;
+    wait_for_messages(&alice, chat, &["kept"]).await;
+    wait_for_messages(&bobbi, chat, &["oops", "kept"]).await;
+}
+
+/// A message deleted for everyone before accepting keeps its place in the
+/// chat: the operation is still served, without a payload, on both sides
+/// and after accepting too, as it can not be published into the space.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_deleted_before_accepting_keeps_its_place() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let chat = request_contact(&bobbi, &alice).await;
+    let message = bobbi.send_message_raw(chat, "oops".into()).await.unwrap();
+    wait_for_messages(&alice, chat, &["oops"]).await;
+    let delete = bobbi
+        .delete_message_for_everyone(chat, message.hash())
+        .await
+        .unwrap();
+    wait_for_messages(&alice, chat, &[]).await;
+
+    alice.accept_contact(bobbi.agent_id()).await.unwrap();
+
+    // The frontend hears of the delete's copy in the space: the copy in the
+    // preaccept log is no longer served once it is there.
+    let delete_hash = delete.hash();
+    alice
+        .watcher
+        .lock()
+        .await
+        .watch_mapped(std::time::Duration::from_secs(20), |n: &Notification| {
+            let op = n.op()?;
+            let is_delete = matches!(
+                op.payload,
+                Some(Payload::Chat(ChatPayload::DeleteMessage { .. }))
+            );
+            (is_delete && op.header.hash() != delete_hash).then_some(())
+        })
+        .await
+        .expect("the delete published into the space is announced");
+
+    for node in [&alice, &bobbi] {
+        wait_for_space_copy(node, chat, &bobbi, &delete).await;
+        wait_for_replayed(node, &[chat]).await;
+        let ops = node.preaccept_chat_ops(chat).await.unwrap();
+        let deleted: Vec<_> = ops.iter().map(|(header, _)| header.hash()).collect();
+        assert_eq!(deleted, vec![message.hash()]);
+        let tombstones = node.chat_tombstones(chat).await.unwrap();
+        assert_eq!(
+            tombstones.get(&message.hash()),
+            Some(&TombstoneReason::DeletedForEveryone)
+        );
+        let reference = node.op_reference(chat, message.hash()).await.unwrap();
+        let targets = space_delete_targets(node, chat, &bobbi).await;
+        assert_eq!(targets, vec![reference]);
+    }
 }
