@@ -14,7 +14,7 @@ use crate::manager::Mailboxes;
 #[async_trait::async_trait]
 pub trait BlobSource: Send + Sync + 'static {
     /// Refresh our dialing address with the mailbox before attempting upload.
-    async fn prepare_upload_to(&self, mailbox_id: &mailbox_client::MailboxId);
+    async fn prepare_upload_to(&self, url: &str);
 }
 
 /// One log's walk outcome: the blob candidates found inside its
@@ -391,16 +391,16 @@ pub async fn sync_blobs_to_mailboxes<Item, Store>(
         }
 
         let client = tracked.client().await;
-        if client.url().is_none() {
+        let Some(url) = client.url() else {
             continue; // non-HTTP mailbox (e.g. in-memory test mailbox)
-        }
+        };
 
         let candidates = blob_candidates_for(mailboxes, &mailbox_id, &reader).await;
 
         if !candidates.is_nothing_to_announce() {
             // Refresh our dialing address so the mailbox can fetch from us
             // as a backstop if the upload below doesn't land.
-            source.prepare_upload_to(&mailbox_id).await;
+            source.prepare_upload_to(&url).await;
 
             let delivery = BlobDelivery::new(
                 client.clone(),

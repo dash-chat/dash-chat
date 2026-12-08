@@ -1,9 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
-use dashchat_node::mailbox::MailboxOperation;
 use local_hub_discovery::{DiscoveredHub, LocalHubDiscoveryService};
-use mailbox_client::backends::toy::ToyMailboxClient;
 use tokio::sync::{broadcast, watch};
 use tokio_util::task::AbortOnDropHandle;
 
@@ -106,23 +104,12 @@ async fn register_local_hubs(
 ) {
     let mut ours: BTreeSet<String> = BTreeSet::new();
     loop {
-        let mut current = hubs.borrow_and_update().clone();
-        current.retain(|id, _| valid_mailbox_id(id));
+        let current = hubs.borrow_and_update().clone();
         reconcile(&node, &mut ours, &current).await;
         if hubs.changed().await.is_err() {
             return;
         }
     }
-}
-
-/// No client can be built for a hub whose announced id is not a mailbox id, now
-/// or on a retry.
-fn valid_mailbox_id(id: &mailbox_client::MailboxId) -> bool {
-    let valid = mailbox_client::addr_from_id(id).is_ok();
-    if !valid {
-        log::warn!("Ignoring a local hub whose id names no mailbox: {id}");
-    }
-    valid
 }
 
 /// A hub the node already holds at the nearest address it answers on is left
@@ -174,36 +161,21 @@ fn hub_url(addr: SocketAddr) -> String {
 async fn register_local_hub(node: &dashchat_node::Node, hub: &DiscoveredHub, addr: SocketAddr) {
     let id = &hub.mailbox_id;
     let url = hub_url(addr);
-    let client = match hub_client(node, id, addr) {
-        Ok(client) => client,
-        Err(err) => {
-            log::warn!("Local hub announced an id that names no mailbox ({id}): {err}");
-            return;
-        }
-    };
     node.mailboxes
         .register(
-            client
-                .with_blob_reader(node.blob_reader())
-                .with_blob_pusher(node.blob_pusher().await),
+            mailbox_client::backends::toy::ToyMailboxClient::new(
+                id.clone(),
+                url.clone(),
+                node.endpoint_id(),
+                node.unfetched_blob_tracker(),
+                node.mailboxes.upload_tracker(),
+                node.http_client(),
+            )
+            .with_blob_reader(node.blob_reader())
+            .with_blob_pusher(node.blob_pusher().await),
         )
         .await;
     log::info!("*** Registered local mailbox client via mdns: {id} ({url}) ***");
-}
-
-fn hub_client(
-    node: &dashchat_node::Node,
-    id: &str,
-    addr: SocketAddr,
-) -> anyhow::Result<ToyMailboxClient<MailboxOperation>> {
-    Ok(ToyMailboxClient::new(
-        mailbox_client::addr_from_id(&id.to_string())?,
-        hub_url(addr),
-        node.endpoint_id(),
-        node.unfetched_blob_tracker(),
-        node.mailboxes.upload_tracker(),
-        node.http_client(),
-    ))
 }
 
 /// Hand each hub our dialing address, and hand it over again whenever ours
@@ -219,8 +191,7 @@ async fn hand_over_our_addr(
     let mut network = network_watch::network_change();
     let mut handed_over: BTreeMap<String, SocketAddr> = BTreeMap::new();
     loop {
-        let mut current = hubs.borrow_and_update().clone();
-        current.retain(|id, _| valid_mailbox_id(id));
+        let current = hubs.borrow_and_update().clone();
         // A hub that left forgot our address, so it has to be told again if it
         // comes back at the address it left from.
         handed_over.retain(|id, _| current.contains_key(id));
@@ -280,14 +251,13 @@ fn hubs_missing_our_addr(
 /// Reports whether the hub now holds our address, so a failed exchange is tried
 /// again rather than recorded as done.
 async fn exchange_addrs(node: &dashchat_node::Node, id: &str, addr: SocketAddr) -> bool {
-    let hub = match hub_client(node, id, addr) {
-        Ok(hub) => hub,
-        Err(err) => {
-            log::warn!("Local hub announced an id that names no mailbox ({id}): {err}");
-            return false;
-        }
-    };
-    let learnt = match hub.health().await {
+    let url = hub_url(addr);
+    let learnt = match mailbox_client::backends::toy::fetch_mailbox_health(
+        &node.http_client(),
+        &url,
+    )
+    .await
+    {
         Ok(health) => match node.insert_peer_addr(health.endpoint_addr).await {
             Ok(()) => true,
             Err(err) => {
@@ -300,7 +270,7 @@ async fn exchange_addrs(node: &dashchat_node::Node, id: &str, addr: SocketAddr) 
             false
         }
     };
-    let handed_over = match node.register_with_mailbox(&hub).await {
+    let handed_over = match node.register_with_mailbox(&url).await {
         Ok(()) => true,
         Err(err) => {
             log::warn!("Failed to register our addr with local mailbox {id}: {err}");

@@ -28,7 +28,7 @@ async fn test_health_check() {
     // The dialing address clients add to their address book must deserialize as
     // an `iroh::EndpointAddr` and identify the same endpoint as `endpoint_id`.
     // This is the wire contract the entire client-side dialability feature
-    // depends on; if it regresses, the client fails to parse it and no
+    // depends on; if it regresses, `fetch_mailbox_health` fails to parse and no
     // mailbox is ever made dialable.
     let endpoint_addr: iroh::EndpointAddr = serde_json::from_value(body["endpoint_addr"].clone())
         .expect("endpoint_addr should deserialize as an iroh::EndpointAddr");

@@ -20,12 +20,8 @@ impl NodeBlobSource {
 
 #[async_trait::async_trait]
 impl BlobSource for NodeBlobSource {
-    async fn prepare_upload_to(&self, mailbox_id: &mailbox_client::MailboxId) {
-        let Some(mailbox) = self.node.mailboxes.tracked_mailbox(mailbox_id).await else {
-            return;
-        };
-        let mailbox = mailbox.client().await;
-        if let Err(err) = self.node.register_with_mailbox(mailbox.as_ref()).await {
+    async fn prepare_upload_to(&self, url: &str) {
+        if let Err(err) = self.node.register_with_mailbox(url).await {
             tracing::warn!(?err, "failed to refresh our address on the mailbox");
         }
     }
