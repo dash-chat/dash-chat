@@ -1,4 +1,4 @@
-use dashchat_utils::SeqNum;
+use dashchat_utils::{HttpClient, SeqNum};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use mailbox_server::{
 use crate::blobs::blob_delivery::BlobDelivery;
 use crate::{
     BlobReader, BlobUploadError, BlobUploadLifecycle, FetchRequest, FetchResponse,
-    FetchTopicResponse, HttpClient, IrohPusher, MailboxClient, MailboxId, MailboxItem, MailboxKey,
+    FetchTopicResponse, IrohPusher, MailboxClient, MailboxId, MailboxItem, MailboxKey,
     PublishResponse, UnfetchedBlobTracker, blob_transfer_timeout,
 };
 
@@ -418,7 +418,7 @@ mod tests {
             iroh::SecretKey::from_bytes(&[3; 32]).public(),
             std::sync::Arc::new(crate::NoopUnfetchedBlobTracker),
             crate::testing::noop_upload_lifecycle(),
-            std::sync::Arc::new(crate::http_client().unwrap()),
+            std::sync::Arc::new(dashchat_utils::http_client().unwrap()),
         )
     }
 
@@ -729,7 +729,7 @@ mod tests {
             iroh::SecretKey::from_bytes(&[3; 32]).public(),
             std::sync::Arc::new(crate::NoopUnfetchedBlobTracker),
             crate::testing::noop_upload_lifecycle(),
-            std::sync::Arc::new(crate::http_client().unwrap()),
+            std::sync::Arc::new(dashchat_utils::http_client().unwrap()),
         )
         .with_blob_reader(std::sync::Arc::new(StubReader(data.clone())));
 

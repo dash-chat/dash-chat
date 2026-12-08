@@ -1,11 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
-use std::sync::Arc;
 
 use dashchat_node::mailbox::MailboxOperation;
 use local_hub_discovery::{DiscoveredHub, LocalHubDiscoveryService};
 use mailbox_client::backends::toy::ToyMailboxClient;
-use mailbox_client::HttpClient;
 use tokio::sync::{broadcast, watch};
 use tokio_util::task::AbortOnDropHandle;
 
@@ -83,19 +81,15 @@ pub(crate) async fn probe_cloud_mailbox(node: &dashchat_node::Node) {
 /// keep those hubs holding our dialing address.
 pub fn spawn_local_mailbox_mdns_discovery(
     node: dashchat_node::Node,
-    http: Arc<HttpClient>,
 ) -> anyhow::Result<AbortOnDropHandle<()>> {
     let discovery = LocalHubDiscoveryService::spawn(local_hub_discovery::service_name());
     let hubs = discovery.hubs();
 
     let handler_task = tokio::spawn(async move {
         let _discovery = discovery;
-        let _handing_over = AbortOnDropHandle::new(tokio::spawn(hand_over_our_addr(
-            node.clone(),
-            http.clone(),
-            hubs.clone(),
-        )));
-        register_local_hubs(node, http, hubs).await;
+        let _handing_over =
+            AbortOnDropHandle::new(tokio::spawn(hand_over_our_addr(node.clone(), hubs.clone())));
+        register_local_hubs(node, hubs).await;
     });
 
     Ok(AbortOnDropHandle::new(handler_task))
@@ -108,14 +102,13 @@ pub fn spawn_local_mailbox_mdns_discovery(
 /// while failing HTTP churn through register and unregister.
 async fn register_local_hubs(
     node: dashchat_node::Node,
-    http: Arc<HttpClient>,
     mut hubs: watch::Receiver<BTreeMap<String, DiscoveredHub>>,
 ) {
     let mut ours: BTreeSet<String> = BTreeSet::new();
     loop {
         let mut current = hubs.borrow_and_update().clone();
         current.retain(|id, _| valid_mailbox_id(id));
-        reconcile(&node, &http, &mut ours, &current).await;
+        reconcile(&node, &mut ours, &current).await;
         if hubs.changed().await.is_err() {
             return;
         }
@@ -137,7 +130,6 @@ fn valid_mailbox_id(id: &mailbox_client::MailboxId) -> bool {
 /// is polled rather than whichever address won the probe race.
 async fn reconcile(
     node: &dashchat_node::Node,
-    http: &Arc<HttpClient>,
     ours: &mut BTreeSet<String>,
     current: &BTreeMap<String, DiscoveredHub>,
 ) {
@@ -147,7 +139,7 @@ async fn reconcile(
         };
         ours.insert(hub.mailbox_id.clone());
         if registered_url(node, hub).await.as_deref() != Some(hub_url(addr).as_str()) {
-            register_local_hub(node, http, hub, addr).await;
+            register_local_hub(node, hub, addr).await;
         }
     }
     // Only what this loop put there: inferring it from the node's mailboxes
@@ -179,15 +171,10 @@ fn hub_url(addr: SocketAddr) -> String {
 /// Safe to re-run — `MailboxManager::register` swaps the client in place —
 /// which matters because [`reconcile`] runs this again whenever the address the
 /// node holds is no longer the nearest one the hub answers on.
-async fn register_local_hub(
-    node: &dashchat_node::Node,
-    http: &Arc<HttpClient>,
-    hub: &DiscoveredHub,
-    addr: SocketAddr,
-) {
+async fn register_local_hub(node: &dashchat_node::Node, hub: &DiscoveredHub, addr: SocketAddr) {
     let id = &hub.mailbox_id;
     let url = hub_url(addr);
-    let client = match hub_client(node, http, id, addr) {
+    let client = match hub_client(node, id, addr) {
         Ok(client) => client,
         Err(err) => {
             log::warn!("Local hub announced an id that names no mailbox ({id}): {err}");
@@ -206,7 +193,6 @@ async fn register_local_hub(
 
 fn hub_client(
     node: &dashchat_node::Node,
-    http: &Arc<HttpClient>,
     id: &str,
     addr: SocketAddr,
 ) -> anyhow::Result<ToyMailboxClient<MailboxOperation>> {
@@ -216,7 +202,7 @@ fn hub_client(
         node.endpoint_id(),
         node.unfetched_blob_tracker(),
         node.mailboxes.upload_tracker(),
-        http.clone(),
+        node.http_client(),
     ))
 }
 
@@ -228,7 +214,6 @@ fn hub_client(
 /// the LAN and takes seconds to fail.
 async fn hand_over_our_addr(
     node: dashchat_node::Node,
-    http: Arc<HttpClient>,
     mut hubs: watch::Receiver<BTreeMap<String, DiscoveredHub>>,
 ) {
     let mut network = network_watch::network_change();
@@ -246,12 +231,7 @@ async fn hand_over_our_addr(
                 .into_iter()
                 .map(|(id, addr)| {
                     let node = &node;
-                    let http = &http;
-                    async move {
-                        exchange_addrs(node, http, &id, addr)
-                            .await
-                            .then_some((id, addr))
-                    }
+                    async move { exchange_addrs(node, &id, addr).await.then_some((id, addr)) }
                 }),
         )
         .await;
@@ -299,13 +279,8 @@ fn hubs_missing_our_addr(
 ///
 /// Reports whether the hub now holds our address, so a failed exchange is tried
 /// again rather than recorded as done.
-async fn exchange_addrs(
-    node: &dashchat_node::Node,
-    http: &Arc<HttpClient>,
-    id: &str,
-    addr: SocketAddr,
-) -> bool {
-    let hub = match hub_client(node, http, id, addr) {
+async fn exchange_addrs(node: &dashchat_node::Node, id: &str, addr: SocketAddr) -> bool {
+    let hub = match hub_client(node, id, addr) {
         Ok(hub) => hub,
         Err(err) => {
             log::warn!("Local hub announced an id that names no mailbox ({id}): {err}");

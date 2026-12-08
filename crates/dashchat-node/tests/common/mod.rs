@@ -103,7 +103,7 @@ pub async fn spawn_standalone_mailbox_on(ip: std::net::IpAddr) -> StandaloneMail
         iroh::SecretKey::generate().public(),
         Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
         mailbox_client::testing::noop_upload_lifecycle(),
-        Arc::new(mailbox_client::http_client().unwrap()),
+        Arc::new(dashchat_utils::http_client().unwrap()),
     )
     .await
     .unwrap();
@@ -234,6 +234,6 @@ pub fn inspection_client(
         iroh::SecretKey::generate().public(),
         Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
         mailbox_client::testing::noop_upload_lifecycle(),
-        std::sync::Arc::new(mailbox_client::http_client().unwrap()),
+        std::sync::Arc::new(dashchat_utils::http_client().unwrap()),
     )
 }
