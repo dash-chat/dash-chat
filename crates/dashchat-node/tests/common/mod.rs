@@ -182,22 +182,20 @@ pub fn inspection_client(
     )
 }
 
-/// Registers `mailbox` on `node` the way the app registers the cloud mailbox.
-pub async fn add_mailbox(node: TestNode, mailbox: mailbox_server::test_utils::StandaloneMailbox) {
+/// Register `mailbox` on `node` the way the app registers the cloud mailbox,
+/// dialing address included.
+pub async fn connect_to_mailbox(
+    node: &TestNode,
+    mailbox: &mailbox_server::test_utils::StandaloneMailbox,
+) {
+    node.add_mailbox_client(
+        app_mailbox_client(node, &mailbox.id, &mailbox.url)
+            .with_blob_pusher(node.blob_pusher().await),
+    )
+    .await;
     node.insert_peer_addr(mailbox.endpoint_addr.clone())
         .await
         .unwrap();
-    let client = ToyMailboxClient::<MailboxOperation>::new(
-        mailbox.id,
-        &mailbox.url,
-        node.endpoint_id(),
-        node.unfetched_blob_tracker(),
-        node.mailboxes.upload_tracker(),
-        node.http_client(),
-    )
-    .with_blob_reader(node.blob_reader())
-    .with_blob_pusher(node.blob_pusher().await);
-    node.add_mailbox_client(client).await;
 }
 
 pub fn config_fetching_blobs_as_the_app() -> dashchat_node::NodeConfig {

@@ -107,7 +107,9 @@ async fn node_in(
     let node = device
         .spawn(move |_| TestNode::new(common::config_fetching_blobs_as_the_app(), name))?
         .await?;
-    let adding = common::add_mailbox(node.clone(), mailbox.clone());
-    device.spawn(move |_| adding)?.await?;
+    let (connecting, mailbox) = (node.clone(), mailbox.clone());
+    device
+        .spawn(async move |_| common::connect_to_mailbox(&connecting, &mailbox).await)?
+        .await?;
     Ok(node)
 }

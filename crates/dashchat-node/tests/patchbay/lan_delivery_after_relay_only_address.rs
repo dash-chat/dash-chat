@@ -65,10 +65,12 @@ async fn lan_with_a_mailbox_and_two_phones() -> anyhow::Result<(
     let bobbi = bobbi_phone
         .spawn(move |_| TestNode::new(mdns_config(), "bobbi"))?
         .await?;
-    let adding = common::add_mailbox(alice.clone(), mailbox.clone());
-    alice_phone.spawn(move |_| adding)?.await?;
-    let adding = common::add_mailbox(bobbi.clone(), mailbox.clone());
-    bobbi_phone.spawn(move |_| adding)?.await?;
+    for (node, phone) in [(&alice, &alice_phone), (&bobbi, &bobbi_phone)] {
+        let (node, mailbox) = (node.clone(), mailbox.clone());
+        phone
+            .spawn(async move |_| common::connect_to_mailbox(&node, &mailbox).await)?
+            .await?;
+    }
     Ok((
         lab,
         server,
