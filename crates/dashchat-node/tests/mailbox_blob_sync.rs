@@ -67,7 +67,7 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
     // keeping that clone alive would hold the node's store lock open, deadlocking
     // the `new_at_path` restart below.
     let alice = TestNode::new(config.clone(), "alice").await;
-    let alice_mailbox = ToyMailboxClient::<MailboxOperation>::new(
+    let alice_mailbox_client = ToyMailboxClient::<MailboxOperation>::new(
         mailbox_client::addr_from_id(&mailbox_id).unwrap(),
         &url,
         alice.endpoint_id(),
@@ -75,9 +75,9 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
         alice.mailboxes.upload_tracker(),
         alice.http_client(),
     );
-    alice.add_mailbox_client(alice_mailbox.clone()).await;
+    alice.add_mailbox_client(alice_mailbox_client.clone()).await;
     let bobbi = TestNode::new(config.clone(), "bobbi").await;
-    let bobbi_mailbox = ToyMailboxClient::<MailboxOperation>::new(
+    let bobbi_mailbox_client = ToyMailboxClient::<MailboxOperation>::new(
         mailbox_client::addr_from_id(&mailbox_id).unwrap(),
         &url,
         bobbi.endpoint_id(),
@@ -85,14 +85,20 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
         bobbi.mailboxes.upload_tracker(),
         bobbi.http_client(),
     );
-    bobbi.add_mailbox_client(bobbi_mailbox.clone()).await;
+    bobbi.add_mailbox_client(bobbi_mailbox_client.clone()).await;
 
     // Simulate alice and bobbi discovering the relay's address over mDNS
     // and announcing their own address to the relay, but not to each other.
     teach_peers(&alice, [&relay]).await.unwrap();
     teach_peers(&bobbi, [&relay]).await.unwrap();
-    alice.register_with_mailbox(&alice_mailbox).await.unwrap();
-    bobbi.register_with_mailbox(&bobbi_mailbox).await.unwrap();
+    alice
+        .register_with_mailbox(&alice_mailbox_client)
+        .await
+        .unwrap();
+    bobbi
+        .register_with_mailbox(&bobbi_mailbox_client)
+        .await
+        .unwrap();
 
     // Establish contact while both are online (no media exchanged yet).
     alice
