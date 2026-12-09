@@ -354,6 +354,8 @@ export type InboxPayload = {
 		profile: Profile;
 		agent_id: AgentId;
 		reply_topic: TopicId;
+		/** The id the chat goes by while the request is pending. The backend
+		 * adds it to a request someone sent us; the request does not carry it. */
 		direct_chat_id: ChatId;
 		expires_at: number;
 	};
