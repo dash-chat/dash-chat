@@ -629,12 +629,15 @@ impl Node {
                         if is_advertised_topic && author != self.device_id() {
                             self.save_keybundle(keybundle.clone()).await?;
                         }
-                        // Mutual add: each of us requested the other in time,
-                        // so each request accepts the other. One of us two
-                        // then answers the other without waiting for a manual
-                        // tap, which creates the space. Whichever of the two
-                        // requests we process second gets us here. A read-only
-                        // node (the push extension) leaves this to the app.
+                        // Mutual add: each of us requested the other in time.
+                        // Neither request accepts the other by itself. One of
+                        // us two answers the other's with a
+                        // `ContactRequestAccept` without waiting for a manual
+                        // tap, which creates the space, and that message is
+                        // what accepts the chat, on both sides. Whichever of
+                        // the two requests we process second gets us here. A
+                        // read-only node (the push extension) leaves this to
+                        // the app.
                         let peer = self.sealed_peer(topic_id, author, sealed)?;
                         let crossed = self
                             .projection
@@ -898,8 +901,8 @@ impl Node {
     }
 
     /// What follows from the projection accepting the contact request between
-    /// us and `peer`, whichever operation did it: an acceptance, or the second
-    /// of two requests that crossed.
+    /// us and `peer`, which it does when it reduces a `ContactRequestAccept`:
+    /// our own if we accepted, theirs if they did.
     ///
     /// A read-only node (the push extension) establishes the contact's topics
     /// so it can notify on their messages, and leaves the rest to the app,
