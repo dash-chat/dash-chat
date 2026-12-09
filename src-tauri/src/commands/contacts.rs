@@ -1,5 +1,5 @@
 use dashchat_node::{
-    topic::kind::Inbox, AddContactQrCode, AddContactResult, AgentId, DeviceId, Topic,
+    topic::kind::Inbox, AddContactQrCode, AddContactResult, AgentId, ChatId, DeviceId, Topic,
 };
 use std::{collections::BTreeSet, str::FromStr};
 use tauri::State;
@@ -54,10 +54,9 @@ pub async fn add_contact(
 pub async fn accept_contact(
     agent_id: AgentId,
     app_node_manager: State<'_, AppNodeManager>,
-) -> Result<(), Error> {
+) -> Result<ChatId, Error> {
     let node = app_node_manager.get().await?;
-    node.accept_contact(agent_id).await?;
-    Ok(())
+    Ok(node.accept_contact(agent_id).await?)
 }
 
 #[tauri::command]

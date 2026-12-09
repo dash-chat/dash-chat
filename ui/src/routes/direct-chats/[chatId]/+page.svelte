@@ -89,6 +89,13 @@
 
 	const blocked = useReactivePromise(store.isBlocked);
 
+	const settledChatId = useReactiveValue(store.settledChatId);
+	$effect(() => {
+		if ($settledChatId !== undefined && $settledChatId !== chatId) {
+			goto(`/direct-chats/${$settledChatId}`, { replaceState: true });
+		}
+	});
+
 	const peerAgentId = useReactiveValue(store.peerAgentId);
 
 	const readTracker = createReadMessagesTracker(store.messages, useDeviceId());
@@ -111,8 +118,13 @@
 
 	async function acceptContactRequest(contactRequest: ContactRequest) {
 		try {
-			await contactsStore.client.acceptContact(contactRequest.agentId);
+			const acceptedChatId = await contactsStore.client.acceptContact(
+				contactRequest.agentId,
+			);
 			showToast(m.contactAccepted());
+			if (acceptedChatId !== chatId) {
+				goto(`/direct-chats/${acceptedChatId}`, { replaceState: true });
+			}
 		} catch (e) {
 			console.error(e);
 			const error = e as AddContactError;

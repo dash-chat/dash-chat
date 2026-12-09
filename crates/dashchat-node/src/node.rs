@@ -48,7 +48,7 @@ use tokio::task::JoinHandle;
 use crate::OnlinePeers;
 use crate::chat::{
     ChatMessageContent, ChatOp, ChatOpKind, EditCandidate, ReplyCandidate, ValidChatOps,
-    collect_deletable_edit_chain, preferred_direct_chat_id, resolve_message_root,
+    collect_deletable_edit_chain, resolve_message_root,
 };
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
@@ -298,7 +298,7 @@ pub struct Node {
     message_ack_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
 
     // Items largely to do with creation of direct chat space
-    direct_chat_admission: Arc<Mutex<()>>,
+    contact_acceptance: Arc<Mutex<()>>,
     profile_push: Arc<Mutex<()>>,
 
     device_group_topic: DeviceGroupId,
@@ -532,7 +532,7 @@ impl Node {
             network_change_handle: Default::default(),
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
-            direct_chat_admission: Default::default(),
+            contact_acceptance: Default::default(),
             profile_push: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
@@ -874,15 +874,20 @@ impl Node {
         self.device_group_topic
     }
 
-    /// The space our direct chat with `peer` takes place in, once a contact
-    /// request from either of us has been processed.
+    /// The id of our direct chat with `peer`, once a contact request from
+    /// either of us has been processed.
     ///
-    /// When both did, each created a space. Until the two get reconciled, both
-    /// sides settle on the [`preferred_direct_chat_id`] of them.
+    /// Once the request is accepted, this is the space the chat takes place
+    /// in. Before that no space exists, and this is the placeholder id of the
+    /// request: of ours, when each of us requested the other.
     pub async fn direct_chat_id(&self, peer: DeviceId) -> anyhow::Result<Option<DirectChatId>> {
-        let spaces = self.projection.direct_chat_spaces(peer).await?;
-        let space_ids: Vec<DirectChatId> = spaces.iter().map(|(space, _)| *space).collect();
-        Ok(preferred_direct_chat_id(&space_ids))
+        if let Some(space) = self.projection.accepted_direct_chat(peer).await? {
+            return Ok(Some(space));
+        }
+        let me = self.device_id();
+        let mut requested = self.projection.requested_direct_chats(peer).await?;
+        requested.sort_by_key(|(_, requester)| *requester != me);
+        Ok(requested.first().map(|(chat, _)| *chat))
     }
 
     #[cfg(feature = "testing")]
@@ -903,55 +908,25 @@ impl Node {
             .ok_or_else(|| anyhow::anyhow!("no direct chat with {:?}", peer.aliased()))
     }
 
-    /// The space we created for our direct chat with `peer`, if we requested
-    /// contact with them before.
+    /// The placeholder id we gave our direct chat with `peer`, if we
+    /// requested contact with them before.
     pub(crate) async fn requested_direct_chat_id(
         &self,
         peer: DeviceId,
     ) -> anyhow::Result<Option<DirectChatId>> {
-        let spaces = self.projection.direct_chat_spaces(peer).await?;
-        Ok(spaces
+        let requested = self.projection.requested_direct_chats(peer).await?;
+        Ok(requested
             .into_iter()
             .find(|(_, requester)| *requester == self.device_id())
-            .map(|(space, _)| space))
+            .map(|(chat, _)| chat))
     }
 
-    /// Create the space for a direct chat we are requesting, with only us in
-    /// it: the other side is admitted once their key bundle has reached us.
-    ///
-    /// Nothing links the space to the peer until our request is processed. A
-    /// request that fails to publish leaves it behind, and the next attempt
-    /// creates another.
-    async fn create_direct_chat_space(&self) -> anyhow::Result<DirectChatId> {
-        let (chat_id, _) = self.create_space(vec![]).await?;
-        self.publish_my_profile_to(chat_id).await?;
-        tracing::info!(chat_id = ?chat_id.aliased(), "created direct chat space");
-        Ok(chat_id)
-    }
-
-    /// Admit `peer` to the direct chat space we created for them, once their
-    /// key bundle has reached us.
-    pub(crate) async fn admit_to_direct_chat(
-        &self,
-        peer: DeviceId,
-        chat_id: DirectChatId,
-    ) -> anyhow::Result<()> {
-        // A read-only node (the push extension) leaves admitting to the app.
-        if self.config.read_only {
-            return Ok(());
-        }
+    /// Create the space of our direct chat with `peer`, whose contact request
+    /// we are accepting, with the two of us in it as equals.
+    async fn create_direct_chat_space(&self, peer: DeviceId) -> anyhow::Result<DirectChatId> {
         self.keybundle_of(peer).await?;
-        let _admitting = self.direct_chat_admission.lock().await;
-        let is_member = self
-            .space_members(chat_id.into())
-            .await?
-            .iter()
-            .any(|(member, _)| *member == peer);
-        if is_member {
-            return Ok(());
-        }
+        let (chat_id, _) = self.create_space(vec![]).await?;
         let space = self.streams.space(chat_id.into()).await?;
-
         self.add_member_to_space(&space, *peer, AccessLevel::Write)
             .await?;
         // TODO(ACID): Ensure the self-demotion happens ASAP if interrupted.
@@ -959,16 +934,35 @@ impl Node {
         space
             .run(async move |s| s.demote(myself, AccessLevel::Write).await)
             .await??;
-        Ok(())
+        self.publish_my_profile_to(chat_id).await?;
+        tracing::info!(chat_id = ?chat_id.aliased(), "created direct chat space");
+        Ok(chat_id)
     }
 
-    /// Run [`Self::admit_to_direct_chat`] in the background, since the key
-    /// bundle of someone whose code we scanned arrives via sync at a later time.
-    pub(crate) async fn spawn_direct_chat_admission(&self, peer: DeviceId, chat_id: DirectChatId) {
+    /// When each of us two requested the other, only one of us answers, so
+    /// that only one space gets created. This is whether that one is us.
+    pub(crate) fn answers_crossed_requests_with(&self, peer: DeviceId) -> bool {
+        self.device_id() < peer
+    }
+
+    /// Whether `peer` sent us a contact request that we have not answered.
+    async fn has_unanswered_request_from(&self, peer: DeviceId) -> anyhow::Result<bool> {
+        let Some(agent_id) = self.lookup_contact(peer).await? else {
+            return Ok(false);
+        };
+        let reply_topic = self
+            .find_contact_request_reply_topic(agent_id, peer)
+            .await?;
+        Ok(reply_topic.is_some())
+    }
+
+    /// Accept the contact request of `peer` in the background, as the answer
+    /// to two requests that crossed.
+    pub(crate) fn spawn_crossed_request_accept(&self, peer_agent_id: AgentId) {
         let node = self.clone();
         tokio::spawn(async move {
-            if let Err(err) = node.admit_to_direct_chat(peer, chat_id).await {
-                tracing::warn!(?err, peer = ?peer.aliased(), "failed to admit to direct chat");
+            if let Err(err) = node.accept_contact(peer_agent_id).await {
+                tracing::warn!(?err, "failed to auto-accept mutual contact request");
             }
         });
     }
@@ -2240,18 +2234,14 @@ impl Node {
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
 
-        // A request sent again after the first expired keeps the same space.
-        let direct_chat_topic_id = match self
+        // No space exists until the request is accepted. Until then the chat
+        // goes by a placeholder id, which a request sent again after the
+        // first expired keeps.
+        let direct_chat_topic_id = self
             .requested_direct_chat_id(contact.device_pubkey)
             .await
             .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?
-        {
-            Some(direct_chat_id) => direct_chat_id,
-            None => self
-                .create_direct_chat_space()
-                .await
-                .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?,
-        };
+            .unwrap_or_else(Topic::random);
 
         let request = self
             .sealed_payload(
@@ -2302,8 +2292,23 @@ impl Node {
         .await
         .map_err(|e| Error::AuthorOperation(e.to_string()))?;
 
-        self.spawn_direct_chat_admission(contact.device_pubkey, direct_chat_topic_id)
-            .await;
+        // When their request reached us before we sent ours, no later
+        // operation arrives here to make us answer it, so it is answered now.
+        let peer = contact.device_pubkey;
+        if self.answers_crossed_requests_with(peer)
+            && self
+                .has_unanswered_request_from(peer)
+                .await
+                .map_err(|e| Error::AuthorOperation(e.to_string()))?
+        {
+            if let Some(agent_id) = self
+                .lookup_contact(peer)
+                .await
+                .map_err(|e| Error::AuthorOperation(e.to_string()))?
+            {
+                self.spawn_crossed_request_accept(agent_id);
+            }
+        }
 
         Ok(AddContactResult::NewRequest(direct_chat_topic_id))
     }
@@ -2334,10 +2339,11 @@ impl Node {
     /// accepting now performs the network establishment we deliberately deferred
     /// — registering the requester as a bootstrap node and subscribing to their
     /// topics — replies with our profile (which also signals acceptance so the
-    /// requester can complete their side), publishes the contact marker, and
-    /// takes part in the direct chat space the requester created.
+    /// requester can complete their side), creates the space of the direct
+    /// chat with the two of us in it, and publishes the contact marker.
+    /// Returns that space, which the chat goes by from now on.
     #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, fields(me = ?self.device_id().aliased())))]
-    pub async fn accept_contact(&self, agent_id: AgentId) -> Result<(), AddContactError> {
+    pub async fn accept_contact(&self, agent_id: AgentId) -> Result<DirectChatId, AddContactError> {
         // The requester's device was mapped to their agent_id when the request
         // arrived; recover it to establish their network presence.
         let device_pubkey = self
@@ -2353,6 +2359,21 @@ impl Node {
             })?;
         self.establish_contact(device_pubkey).await?;
 
+        // An acceptance that is sent again has to name the same space.
+        let _accepting = self.contact_acceptance.lock().await;
+        let accepted = self
+            .projection
+            .accepted_direct_chat(device_pubkey)
+            .await
+            .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
+        let direct_chat_topic = match accepted {
+            Some(space) => space,
+            None => self
+                .create_direct_chat_space(device_pubkey)
+                .await
+                .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?,
+        };
+
         // Reply to the requester with our profile over their private reply
         // topic. This is the point at which we first disclose our profile and
         // signals that we accepted, letting them complete the exchange.
@@ -2361,7 +2382,7 @@ impl Node {
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?
         {
-            self.reply_to_contact_request(reply_topic, device_pubkey)
+            self.reply_to_contact_request(reply_topic, device_pubkey, direct_chat_topic)
                 .await?;
         } else {
             tracing::warn!(
@@ -2370,47 +2391,35 @@ impl Node {
             );
         }
 
-        let direct_chat_topic = self
-            .known_direct_chat_id(device_pubkey)
-            .await
-            .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
         self.publish_add_contact(agent_id, direct_chat_topic)
             .await?;
-
-        self.join_space(direct_chat_topic)
-            .await
-            .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
         // Messages the requester sent before acceptance were processed but
         // deliberately not acked; now that they are a contact, cover them.
         self.mark_ack_topic_dirty(direct_chat_topic);
 
-        Ok(())
+        Ok(direct_chat_topic)
     }
 
     /// Finish the exchange once the owner of a code we scanned has accepted:
-    /// record them as a contact, make sure they are in the direct chat space
-    /// we created, and show up in the chat.
+    /// join the space they created for our direct chat, record them as a
+    /// contact, and show up in the chat.
     pub(crate) async fn complete_accepted_request(
         &self,
         owner: DeviceId,
         agent_id: AgentId,
+        direct_chat_id: DirectChatId,
     ) -> anyhow::Result<()> {
-        let requested = self.requested_direct_chat_id(owner).await?;
-        let direct_chat_id = self.known_direct_chat_id(owner).await?;
+        if !self
+            .projection
+            .can_be_direct_chat_with(owner, direct_chat_id)
+            .await?
+        {
+            anyhow::bail!("the acceptance names a chat that is already in use");
+        }
         self.join_space(direct_chat_id).await?;
-        // Recorded before admitting: an admission that fails is tried again
-        // on the next start, an acceptance is only processed once.
         self.publish_add_contact(agent_id, direct_chat_id).await?;
         // Our admission may have been processed before the contact was recorded.
         self.spawn_missing_profile_push(direct_chat_id);
-        if let Some(requested) = requested {
-            if let Err(err) = self.admit_to_direct_chat(owner, requested).await {
-                tracing::warn!(
-                    ?err,
-                    "failed to admit an accepted contact to the direct chat"
-                );
-            }
-        }
         // Messages they sent before we recorded the acceptance were processed
         // but dropped by the ack filter; now that they are a contact, cover them.
         self.mark_ack_topic_dirty(direct_chat_id);
@@ -2476,6 +2485,7 @@ impl Node {
         &self,
         reply_topic: Topic<kind::Inbox>,
         requester: DeviceId,
+        direct_chat_id: DirectChatId,
     ) -> Result<(), Error> {
         let Some(profile) = self
             .my_profile()
@@ -2499,6 +2509,7 @@ impl Node {
                     profile,
                     keybundle,
                     agent_id: self.agent_id(),
+                    direct_chat_id,
                 },
             )
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
@@ -2567,7 +2578,8 @@ impl Node {
             .map_err(|e| Error::AuthorOperation(e.to_string()))?
         {
             if let Some(direct_chat_id) = self
-                .direct_chat_id(device_id)
+                .projection
+                .accepted_direct_chat(device_id)
                 .await
                 .map_err(|e| Error::AuthorOperation(e.to_string()))?
             {
@@ -2606,7 +2618,8 @@ impl Node {
                 .map_err(|e| Error::AuthorOperation(e.to_string()))?
             {
                 if let Some(direct_chat_id) = self
-                    .direct_chat_id(device_id)
+                    .projection
+                    .accepted_direct_chat(device_id)
                     .await
                     .map_err(|e| Error::AuthorOperation(e.to_string()))?
                 {
@@ -2738,7 +2751,7 @@ impl Node {
         for agent_id in self.accepted_contact_agent_ids().await? {
             for device_id in self.projection.lookup_devices_by_agent_id(agent_id).await? {
                 if !self.projection.is_author_blocked(&device_id).await? {
-                    chat_ids.extend(self.direct_chat_id(device_id).await?);
+                    chat_ids.extend(self.projection.accepted_direct_chat(device_id).await?);
                 }
             }
         }
@@ -2836,16 +2849,6 @@ impl Node {
                 error!(topic = ?topic.aliased(), ?err, "failed to initialize subscribed space");
                 failures += 1;
             }
-        }
-
-        // Whoever we requested contact with and have not admitted yet, whether
-        // or not they answered meanwhile.
-        for (peer, direct_chat_id) in self
-            .projection
-            .requested_direct_chat_spaces(self.device_id())
-            .await?
-        {
-            self.spawn_direct_chat_admission(peer, direct_chat_id).await;
         }
 
         // Chats we were admitted to without getting to push our profile.

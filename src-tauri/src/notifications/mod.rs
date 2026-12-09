@@ -562,8 +562,8 @@ async fn auth_control_op_notification(
         )
     };
 
-    // Whoever requested contact admits us to the direct chat space they
-    // created, which is not a group at all.
+    // Whoever accepts our contact request admits us to the direct chat space
+    // they created, which is not a group at all.
     if is_direct_chat_with(node, topic, sender_device_id).await {
         return None;
     }
