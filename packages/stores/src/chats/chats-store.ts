@@ -113,9 +113,8 @@ export class ChatsStore {
 		for (const request of requests) chatIds.add(request.chatId);
 		for (const request of outgoing) {
 			// Once they are a contact, their chat is already listed above under
-			// the id it settled on. That id differs from this request's when
-			// they scanned us too, so listing the request would show the chat
-			// twice.
+			// the id of its space, which differs from the placeholder id of this
+			// request. Listing the request too would show the chat twice.
 			const agentId = await this.contactsStore.agentForDevice(
 				request.devicePubkey,
 			);

@@ -23,22 +23,13 @@ impl Node {
         chat_id: ChatId,
         payload: ChatPayload,
     ) -> anyhow::Result<Header> {
-        let chat_id = self.settled_chat(chat_id).await?;
+        // A write may still be addressed to the placeholder id of a request
+        // that was accepted since.
+        let chat_id = self.projection.current_chat_id(chat_id).await?;
         match self.unaccepted_request_inbox(chat_id).await? {
             Some((inbox, peer)) => self.publish_preaccept(chat_id, inbox, peer, payload).await,
             None => self.publish(chat_id, Payload::Chat(payload), None).await,
         }
-    }
-
-    /// If `chat_id` points to a space which lost the tie-break of a crossed
-    /// request, returns the `ChatId` of the space that won. Otherwise returns
-    /// the input as is.
-    async fn settled_chat(&self, chat_id: ChatId) -> anyhow::Result<ChatId> {
-        let Some(peer) = self.projection.direct_chat_peer(chat_id).await? else {
-            return Ok(chat_id);
-        };
-        let settled = self.projection.accepted_direct_chat(peer).await?;
-        Ok(settled.unwrap_or(chat_id))
     }
 
     /// The inbox we requested contact on and its owner, when `chat_id` is the
@@ -136,20 +127,23 @@ impl Node {
         }))
     }
 
-    /// What was written into `chat_id` before its contact request was
-    /// accepted, by either side, in no particular order. If any pre-accept
+    /// What was written into the direct chat `chat_id` before its contact
+    /// request was accepted, by either side, in no particular order. This
+    /// includes operations that name another id for the same chat, which is
+    /// the placeholder id of either side's request. If any pre-accept
     /// operations were also replayed into the chat space, those are omitted.
     /// An operation whose payload was deleted comes with `None` for payload.
     pub async fn preaccept_chat_ops(
         &self,
         chat_id: ChatId,
     ) -> anyhow::Result<Vec<(Header, Option<ChatPayload>)>> {
-        let settled = match self.projection.direct_chat_peer(chat_id).await? {
-            Some(peer) => self.projection.accepted_direct_chat(peer).await?,
-            None => None,
+        let Some(peer) = self.projection.direct_chat_peer(chat_id).await? else {
+            return Ok(vec![]);
         };
+        let space = self.projection.accepted_direct_chat(peer).await?;
+        let chat_id = space.unwrap_or(chat_id);
         let mut ops = Vec::new();
-        for log in self.projection.preaccept_logs(chat_id).await? {
+        for log in self.projection.preaccept_logs_with(peer).await? {
             for (header, op) in self.read_preaccept_log(log).await? {
                 let Some(op) = op else {
                     let hash = header.hash();
@@ -162,10 +156,10 @@ impl Node {
                     }
                     continue;
                 };
-                if op.chat_id != chat_id {
+                if self.projection.direct_chat_peer(op.chat_id).await? != Some(peer) {
                     continue;
                 }
-                let replayed = match settled {
+                let replayed = match space {
                     Some(space) => self.is_replayed(space, &header, &op).await?,
                     None => false,
                 };
@@ -241,8 +235,8 @@ impl Node {
     }
 
     /// Once the contact request between us and `peer` is accepted, publish
-    /// everything we wrote to them before acceptance into the space that our
-    /// direct chat settled on, keeping each operation's original timestamp.
+    /// everything we wrote to them before acceptance into the space of our
+    /// direct chat, keeping each operation's original timestamp.
     /// When the space holds everything from both sides' preaccept logs, stop
     /// reading the logs.
     ///
