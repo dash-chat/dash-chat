@@ -429,7 +429,7 @@ mod tests {
     #[test]
     fn redacts_preaccept_payload_bytes() {
         for input in [
-            "Preaccept { direct_chat_id: chat, payload: [104, 101, 108, 108, 111] }",
+            "Preaccept { payload: [104, 101, 108, 108, 111] }",
             r#"{"type":"Preaccept","payload":{"payload":[104,101,108,108,111]}}"#,
         ] {
             let result = redact(input);
