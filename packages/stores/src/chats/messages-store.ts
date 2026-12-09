@@ -71,6 +71,8 @@ export type Bodyless = {
 export interface PreacceptSource {
 	/** The operations of both sides' preaccept logs. */
 	ops: () => ReactivePromise<SimplifiedOperation<Payload>[]>;
+	/** Whether the peer's contact request to us is still unanswered. */
+	requestUnanswered: () => ReactivePromise<boolean>;
 }
 
 // The messages of a single chat, direct or group alike: the message log with
@@ -92,6 +94,14 @@ export class MessagesStore {
 
 	private preacceptOps = reactive(async () =>
 		this.preaccept === undefined ? [] : await this.preaccept.ops(),
+	);
+
+	/** Whether messages can be deleted: not those of a contact request we have
+	 * not answered yet. */
+	canDelete = reactive(
+		async () =>
+			this.preaccept === undefined ||
+			!(await this.preaccept.requestUnanswered()),
 	);
 
 	/** The chat's own logs and, in a direct chat, what was written before its
