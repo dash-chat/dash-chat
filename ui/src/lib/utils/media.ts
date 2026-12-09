@@ -122,10 +122,13 @@ export async function pickMedia(
 
 /**
  * Take a photo with the device camera, resolving with it or `null` if the user
- * backed out.
+ * backed out. `'user'` asks for the camera facing the user, which only iOS
+ * honors.
  */
-export async function capturePhoto(): Promise<File | null> {
-	const list = await openFileInput({ accept: 'image/*', capture: true });
+export async function capturePhoto(
+	camera: '' | 'user' = '',
+): Promise<File | null> {
+	const list = await openFileInput({ accept: 'image/*', capture: camera });
 	return list?.[0] ?? null;
 }
 
