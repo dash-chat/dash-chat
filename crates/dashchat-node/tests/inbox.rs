@@ -160,7 +160,7 @@ async fn test_expired_unsynced_request_can_be_sent_again() {
     };
     assert_eq!(
         first_chat, second_chat,
-        "a repeated request must keep the placeholder chat id of the first"
+        "a repeated request must keep the chat id of the first"
     );
     introduce_peers([&alice, &bobbi]).await.unwrap();
 
@@ -369,9 +369,9 @@ fn mailbox_only_config() -> NodeConfig {
     NodeConfig::testing().no_p2p().no_blob_sync()
 }
 
-/// The requester names a placeholder id for the direct chat in the request,
-/// and every pair gets its own. Whoever accepts creates the space, and both
-/// sides use that one from then on.
+/// Until a request is accepted its direct chat goes by an id both sides
+/// derive, and every pair gets its own. Whoever accepts creates the space,
+/// and both sides use that one from then on.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_direct_chat_takes_place_in_the_acceptors_space() {
     dashchat_node::testing::setup_tracing(&TRACING_FILTER, true);
@@ -497,7 +497,7 @@ async fn test_crossed_requests_settle_on_one_direct_chat_space() {
     else {
         panic!("bobbi's scan must send a request");
     };
-    assert_ne!(alice_chat, bobbi_chat);
+    assert_eq!(alice_chat, bobbi_chat);
 
     alice.add_mailbox_client(mailbox.client()).await;
     bobbi.add_mailbox_client(mailbox.client()).await;
@@ -522,7 +522,7 @@ async fn test_crossed_requests_settle_on_one_direct_chat_space() {
 
     let chat = alice.direct_chat_with(&bobbi).await;
     assert_eq!(chat, bobbi.direct_chat_with(&alice).await);
-    assert!(![alice_chat, bobbi_chat].contains(&chat));
+    assert_ne!(chat, alice_chat);
 
     poll.wait_for(|| async {
         alice

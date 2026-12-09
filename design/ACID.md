@@ -1,7 +1,7 @@
 # ACID and replay: known gaps
 
 Status: findings from a review of the pre-accept work (contact requests,
-preaccept logs, acceptance, replay into the settled space). Three are fixed;
+preaccept logs, acceptance, replay into the settled space). Five are fixed;
 the rest are open and listed here so they are not lost.
 
 ## What "ACID / replay safe" means here
@@ -57,30 +57,33 @@ delete-for-me also covers a message this device has not received yet.
 
 ### 3. Own preaccept operations depended on reduce order
 
-Only our own contact request registered the chat a preaccept operation names.
-Reduced before the request (a rebuild, or the push extension's import), our
+Only our own contact request registered the pending chat of a preaccept
+operation. Reduced before the request (a rebuild, or the push extension's import), our
 own preaccept operations were rejected as invalid, for good.
 
 Now `claim_preaccept_chat` registers the chat for our own operations as it
 does for the peer's.
 
+### 4. A peer's preaccept operation could take the row of our request
+
+`contact_requests` was keyed by `(peer, chat)`, with the chat id named by the
+request and by every preaccept operation. A preaccept operation from the peer
+that named *our* id, reduced before our own request, inserted the row with the
+peer as requester, and our request then had no row to be dated in.
+
+Now nothing names an id for the pending chat: both sides derive it from the
+two device ids (`pending_direct_chat_id`), and `contact_requests` is keyed by
+`(peer, requester)`.
+
+### 5. More than one request per `(peer, requester)` was ambiguous
+
+A peer could send two requests naming different ids, or a preaccept operation
+naming another id than its request, which left several dated rows and no
+order to read them in.
+
+Now there is one row per `(peer, requester)`.
+
 ## Open
-
-### 4. A peer's preaccept operation can take the row of our request
-
-`contact_requests` is keyed by `(peer, chat)`. A preaccept operation from
-the peer that names *our* placeholder id, reduced before our own request, inserts the
-row with the peer as requester. Our request's insert is then ignored, and
-`record_contact_request` finds no row for us: our request has no
-`requested_at`, so it cannot cross and an acceptance cannot settle.
-
-### 5. More than one request per `(peer, requester)` is ambiguous
-
-`record_contact_request` dates every row of a requester, and `contact_request`
-reads one with no order. A peer that sends two requests naming different
-placeholder ids, or a preaccept operation naming another id than its request,
-leaves several dated rows. The space does not depend on which one is read,
-since the acceptance names it.
 
 ### 6. First settlement wins, so settlement depends on arrival order
 
@@ -106,12 +109,11 @@ its row and is not read until another operation arrives in that log.
 
 ### 9. A chat id can be claimed in the wrong order
 
-`register_direct_chat_space` refuses an id known as a group chat, but
+An acceptance may not name a space known as a group chat, but
 `mark_group_as_group_chat` does not refuse one known as a direct chat. A peer
-who names a group's id as "our direct chat" before we reduce the group's
-`IntroduceAgents` wins; with a pending request to them, our group messages
-could be sealed into their inbox. A rebuild in the other order gives a
-different projection.
+whose acceptance names a group's id as the space of our direct chat, before
+we reduce the group's `IntroduceAgents`, wins. A rebuild in the other order
+gives a different projection.
 
 ### 10. The requested-inbox row is written after the contact is established
 
