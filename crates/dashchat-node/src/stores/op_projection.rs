@@ -1129,9 +1129,9 @@ impl OpProjection {
     // === setters === //
 
     /// Check that a preaccept operation sits in the direct chat of its two
-    /// parties. One from someone else names the placeholder id of the chat,
-    /// like their contact request does, so it records the id too. The two
-    /// travel in different logs and either can arrive first.
+    /// parties. It names the placeholder id of the chat like its author's
+    /// contact request does, so it records the id too. The two travel in
+    /// different logs and either can be reduced first.
     async fn claim_preaccept_chat(
         &self,
         my_device: DeviceId,
@@ -1139,10 +1139,13 @@ impl OpProjection {
         author: DeviceId,
         op: &crate::node::PreacceptOp,
     ) -> Result<(), ProjectionError> {
-        if author != my_device {
-            self.register_contact_request(my_device, author, my_device, op.chat_id)
-                .await?;
-        }
+        let recipient = if author == my_device {
+            op.peer
+        } else {
+            my_device
+        };
+        self.register_contact_request(my_device, author, recipient, op.chat_id)
+            .await?;
         if self.direct_chat_peer(op.chat_id).await? != Some(op.peer) {
             return Err(ProjectionError::invalid(format!(
                 "preaccept operation names a chat that is not with {:?}",
