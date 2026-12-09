@@ -38,6 +38,10 @@ const DEVICE_GROUP_TOPIC_KEY: &str = "device_group_topic";
 ///   contact request flow
 /// - Bob drops X
 ///
+/// If Alice also scanned Bob's code before accepting, the two requests cross.
+/// One of the two then accepts the other's request as above without a tap in
+/// the UI, and their own request stays unanswered.
+///
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
 #[repr(i64)]
 enum InboxRole {
