@@ -57,7 +57,7 @@ describe('Settings pages', () => {
 		await agent.profilePage.ready();
 		await agent.profilePage.editPhoto.click();
 		await agent.editPhotoPage.ready();
-		await agent.editPhotoPage.defaultAvatar(11).click();
+		await agent.editPhotoPage.pickDefaultAvatar(2);
 		const picked = await agent.editPhotoPage.avatar.imageSrc();
 		expect(picked).toMatch(/^data:image\/png;base64,/);
 		await agent.editPhotoPage.save();
