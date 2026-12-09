@@ -12239,7 +12239,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-virtual-keyboard"
 version = "0.1.0"
-source = "git+https://github.com/dash-chat/tauri-plugin-virtual-keyboard?rev=6163645a2c730338cadc0d9def0ff3091be0515b#6163645a2c730338cadc0d9def0ff3091be0515b"
+source = "git+https://github.com/dash-chat/tauri-plugin-virtual-keyboard?rev=cc8c6870f7255b9f06f428bac77ac77396e4eaaa#cc8c6870f7255b9f06f428bac77ac77396e4eaaa"
 dependencies = [
  "serde",
  "tauri",
