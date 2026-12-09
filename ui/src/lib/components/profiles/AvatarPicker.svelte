@@ -156,7 +156,7 @@
 					<div class="column" style="align-items: center; gap: 8px;">
 						<Button
 							tonal
-							onClick={async () => setAvatar(await capturePhoto())}
+							onClick={async () => setAvatar(await capturePhoto('user'))}
 							class="icon-only"
 							data-testid="edit-photo-camera"
 						>
