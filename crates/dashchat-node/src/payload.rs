@@ -67,6 +67,10 @@ pub enum InboxPlaintext {
     /// (device_pubkey), a step toward dropping `agent_id` from the QR code.
     /// `direct_chat_id` is the space the owner created for their direct chat
     /// with the scanner, with both of them in it.
+    ///
+    /// This is the one message that accepts a contact request. When each of
+    /// the two requested the other, one of them still sends it, in answer to
+    /// the other's request, and nothing answers their own.
     ContactRequestAccept {
         profile: Profile,
         keybundle: p2panda::spaces::Member,

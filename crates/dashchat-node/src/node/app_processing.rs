@@ -626,14 +626,15 @@ impl Node {
                         if is_advertised_topic && author != self.device_id() {
                             self.save_keybundle(keybundle.clone()).await?;
 
-                            // Mutual add: if we also sent this peer a contact
-                            // request, each request is an implicit acceptance
-                            // of the other. One of us two then answers the
-                            // other automatically rather than waiting for a
-                            // manual tap. Spawned so we don't await publishing
-                            // (which needs this same processor) and deadlock. A
-                            // read-only node (the push extension) leaves the
-                            // accept to the app.
+                            // Mutual add: we also sent this peer a contact
+                            // request. Neither request accepts the other by
+                            // itself. One of us two answers the other's with a
+                            // `ContactRequestAccept` without waiting for a
+                            // manual tap, and that is what accepts the chat,
+                            // on both sides. Spawned so we don't await
+                            // publishing (which needs this same processor) and
+                            // deadlock. A read-only node (the push extension)
+                            // leaves the accept to the app.
                             if !self.config.read_only
                                 && self.answers_crossed_requests_with(author)
                                 && self.has_outgoing_pending_request(author).await?

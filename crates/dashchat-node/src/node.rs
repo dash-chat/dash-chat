@@ -962,6 +962,12 @@ impl Node {
 
     /// When each of us two requested the other, only one of us answers, so
     /// that only one space gets created. This is whether that one is us.
+    ///
+    /// The two requests accept nothing by themselves. The one who answers
+    /// accepts the other's request like a tap on accept would, as soon as it
+    /// holds both requests. The chat is accepted on each side once the
+    /// `ContactRequestAccept` that comes of it is processed there, and the
+    /// request of the one who answered is never answered.
     pub(crate) fn answers_crossed_requests_with(&self, peer: DeviceId) -> bool {
         self.device_id() < peer
     }
