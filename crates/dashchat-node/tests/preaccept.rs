@@ -1,5 +1,5 @@
 use dashchat_node::stores::TombstoneReason;
-use dashchat_node::topic::{application_log_id, preaccept_log_path};
+use dashchat_node::topic::{application_log_id, contact_requests_log_id, preaccept_log_path};
 use dashchat_node::{testing::*, *};
 use mailbox_client::backends::mem::MemMailbox;
 use p2panda::operation::{Header, LogId};
@@ -48,9 +48,9 @@ fn log_id(header: &Header) -> LogId {
     header.extensions.log_id()
 }
 
-/// The code owner has not accepted, so takes no part in the space the
-/// requester created. What the requester writes reaches them all the same,
-/// through the requester's preaccept log on their inbox.
+/// The code owner has not accepted, so the chat has no space yet. What the
+/// requester writes reaches them all the same, through the requester's
+/// preaccept log on their inbox.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_reaches_the_owner_before_they_accept() {
     let mailbox = Mailbox::new();
@@ -73,8 +73,10 @@ async fn a_message_reaches_the_owner_before_they_accept() {
     );
 }
 
-/// Once the owner accepts, both are in the space: what was written before
-/// stays readable to both, and what follows is written into the space.
+/// Once the owner accepts, both are in the space the owner created. What
+/// was written before stays readable to both there, and what follows is
+/// written into the space, even when it is still addressed to the
+/// placeholder id of the request.
 #[tokio::test(flavor = "multi_thread")]
 async fn messages_from_before_accepting_stay_once_the_space_is_shared() {
     let mailbox = Mailbox::new();
@@ -99,14 +101,16 @@ async fn messages_from_before_accepting_stay_once_the_space_is_shared() {
         })
         .await
         .unwrap();
+    let space = alice.direct_chat_with(&bobbi).await;
+    assert_ne!(space, chat);
     let header = bobbi
         .send_message_raw(chat, "after accepting".into())
         .await
         .unwrap();
 
-    assert_eq!(log_id(&header), application_log_id(chat.into()));
+    assert_eq!(log_id(&header), application_log_id(space.into()));
     for node in [&alice, &bobbi] {
-        wait_for_messages(node, chat, &["before accepting", "after accepting"]).await;
+        wait_for_messages(node, space, &["before accepting", "after accepting"]).await;
     }
 }
 
@@ -142,9 +146,9 @@ async fn a_message_can_be_edited_and_deleted_before_accepting() {
     wait_for_messages(&alice, chat, &[]).await;
 }
 
-/// Each scanned the other's code, so each created a space and wrote into
-/// their own before the other's request arrived. Both messages end up in the
-/// space the two settle on, whichever space they were written for.
+/// Each scanned the other's code and wrote to the other before the other's
+/// request arrived, under the placeholder id of their own request. Both
+/// messages end up in the one chat the two requests lead to.
 #[tokio::test(flavor = "multi_thread")]
 async fn crossed_requests_deliver_both_sides_messages() {
     let mailbox = Mailbox::new();
@@ -153,7 +157,6 @@ async fn crossed_requests_deliver_both_sides_messages() {
     let bobbi = TestNode::new(config, "bobbi").await;
     let alice_chat = request_contact(&alice, &bobbi).await;
     let bobbi_chat = request_contact(&bobbi, &alice).await;
-    let chat = preferred_direct_chat_id(&[alice_chat, bobbi_chat]).unwrap();
     alice
         .send_message_raw(alice_chat, "from alice".into())
         .await
@@ -166,21 +169,19 @@ async fn crossed_requests_deliver_both_sides_messages() {
     alice.add_mailbox_client(mailbox.client()).await;
     bobbi.add_mailbox_client(mailbox.client()).await;
 
+    let space = wait_for_accepted_chat(&alice, &bobbi).await;
     for node in [&alice, &bobbi] {
-        wait_for_messages(node, chat, &["from alice", "from bobbi"]).await;
-        wait_for_replayed(node, &[alice_chat, bobbi_chat]).await;
+        wait_for_messages(node, space, &["from alice", "from bobbi"]).await;
+        wait_for_replayed(node, space).await;
     }
 }
 
-/// Nothing of the chats is read from a preaccept log any more.
-async fn wait_for_replayed(node: &TestNode, chats: &[ChatId]) {
+/// Nothing of the chat is read from a preaccept log any more.
+async fn wait_for_replayed(node: &TestNode, chat: ChatId) {
     PollConfig::seconds(20)
         .wait_for(|| async {
-            let mut left = 0;
-            for chat in chats {
-                let ops = node.preaccept_chat_ops(*chat).await.unwrap();
-                left += ops.iter().filter(|(_, payload)| payload.is_some()).count();
-            }
+            let ops = node.preaccept_chat_ops(chat).await.unwrap();
+            let left = ops.iter().filter(|(_, payload)| payload.is_some()).count();
             (left == 0).then_some(()).ok_or(format!(
                 "{left} operations are still read from preaccept logs"
             ))
@@ -211,11 +212,12 @@ async fn messages_from_before_accepting_are_replayed_into_the_space() {
     let reference = alice.op_reference(chat, first.hash()).await.unwrap();
 
     alice.accept_contact(bobbi.agent_id()).await.unwrap();
+    let space = wait_for_accepted_chat(&alice, &bobbi).await;
 
     for node in [&alice, &bobbi] {
-        wait_for_replayed(node, &[chat]).await;
-        wait_for_messages(node, chat, &["first", "second"]).await;
-        let replayed = space_log(node, chat, &bobbi).await;
+        wait_for_replayed(node, space).await;
+        wait_for_messages(node, space, &["first", "second"]).await;
+        let replayed = space_log(node, space, &bobbi).await;
         let written: Vec<u64> = [&first, &second]
             .iter()
             .map(|header| header.extensions.timestamp().into())
@@ -232,7 +234,7 @@ async fn messages_from_before_accepting_are_replayed_into_the_space() {
             .unwrap();
         assert_ne!(copy.hash(), first.hash());
         assert_eq!(
-            node.op_reference(chat, copy.hash()).await.unwrap(),
+            node.op_reference(space, copy.hash()).await.unwrap(),
             reference
         );
     }
@@ -254,18 +256,19 @@ async fn an_edit_from_before_accepting_is_replayed_with_its_message() {
     wait_for_messages(&alice, chat, &["frist"]).await;
 
     alice.accept_contact(bobbi.agent_id()).await.unwrap();
+    let space = wait_for_accepted_chat(&alice, &bobbi).await;
 
     for node in [&alice, &bobbi] {
-        wait_for_replayed(node, &[chat]).await;
-        wait_for_messages(node, chat, &["frist"]).await;
+        wait_for_replayed(node, space).await;
+        wait_for_messages(node, space, &["frist"]).await;
     }
-    let replayed = space_log(&bobbi, chat, &bobbi).await;
+    let replayed = space_log(&bobbi, space, &bobbi).await;
     let edit_copy = replayed
         .iter()
         .find(|header| header.extensions.timestamp() == edit.extensions.timestamp())
         .unwrap();
     bobbi
-        .edit_message(chat, edit_copy.hash(), "first!")
+        .edit_message(space, edit_copy.hash(), "first!")
         .await
         .unwrap();
 }
@@ -299,22 +302,28 @@ async fn a_preaccept_message_sits_in_its_own_log_of_the_inbox() {
     assert_eq!(header.seq_num, 0);
 }
 
-async fn wait_for_accepted_chat(node: &TestNode, peer: &TestNode, expected: ChatId) {
-    PollConfig::seconds(20)
-        .wait_for(|| async {
-            let accepted = node.accepted_direct_chat(peer.device_id()).await.unwrap();
-            (accepted == Some(expected))
-                .then_some(())
-                .ok_or(format!("settled on {accepted:?}, expected {expected:?}"))
-        })
-        .await
-        .unwrap();
+/// Waits until both hold a space for their direct chat, and returns it once
+/// it is the same one on both sides.
+async fn wait_for_accepted_chat(alice: &TestNode, bobbi: &TestNode) -> ChatId {
+    let mut spaces = vec![];
+    for (node, peer) in [(alice, bobbi), (bobbi, alice)] {
+        PollConfig::seconds(20)
+            .wait_for(|| async {
+                let accepted = node.accepted_direct_chat(peer.device_id()).await.unwrap();
+                accepted.map(|_| ()).ok_or("the chat has no space yet")
+            })
+            .await
+            .unwrap();
+        spaces.extend(node.accepted_direct_chat(peer.device_id()).await.unwrap());
+    }
+    assert_eq!(spaces[0], spaces[1]);
+    spaces[0]
 }
 
-/// Nothing is settled while the request waits. Once the owner accepts, both
-/// sides hold the requester's space as the one of their direct chat.
+/// There is no space while the request waits. Once the owner accepts, both
+/// sides hold the space the owner created as the one of their direct chat.
 #[tokio::test(flavor = "multi_thread")]
-async fn accepting_settles_both_sides_on_the_requesters_space() {
+async fn accepting_moves_both_sides_to_the_owners_space() {
     let mailbox = Mailbox::new();
     let alice = node(&mailbox, "alice").await;
     let bobbi = node(&mailbox, "bobbi").await;
@@ -329,13 +338,12 @@ async fn accepting_settles_both_sides_on_the_requesters_space() {
 
     alice.behavior().accept_next_contact().await.unwrap();
 
-    wait_for_accepted_chat(&alice, &bobbi, chat).await;
-    wait_for_accepted_chat(&bobbi, &alice, chat).await;
+    assert_ne!(wait_for_accepted_chat(&alice, &bobbi).await, chat);
 }
 
-/// Neither taps accept: each one's request accepts the other's, without a
-/// `ContactRequestAccept` from either, and both settle on the same one of
-/// the two spaces.
+/// Neither taps accept: each one's request accepts the other's. One of the
+/// two answers with a `ContactRequestAccept` on its own, and both end up in
+/// the one space that it creates.
 #[tokio::test(flavor = "multi_thread")]
 async fn crossed_requests_settle_both_sides_on_the_same_space() {
     let mailbox = Mailbox::new();
@@ -344,20 +352,19 @@ async fn crossed_requests_settle_both_sides_on_the_same_space() {
     let bobbi = TestNode::new(config, "bobbi").await;
     let alice_chat = request_contact(&alice, &bobbi).await;
     let bobbi_chat = request_contact(&bobbi, &alice).await;
-    let chat = preferred_direct_chat_id(&[alice_chat, bobbi_chat]).unwrap();
 
     alice.add_mailbox_client(mailbox.client()).await;
     bobbi.add_mailbox_client(mailbox.client()).await;
 
-    wait_for_accepted_chat(&alice, &bobbi, chat).await;
-    wait_for_accepted_chat(&bobbi, &alice, chat).await;
-
-    assert_contacts_without_an_accept(&alice, &bobbi).await;
+    let chat = wait_for_accepted_chat(&alice, &bobbi).await;
+    assert!(![alice_chat, bobbi_chat].contains(&chat));
+    assert_contacts_through_one_accept(&alice, &bobbi).await;
 }
 
-/// Both become contacts of each other, and neither published a
-/// `ContactRequestAccept` to get there.
-async fn assert_contacts_without_an_accept(alice: &TestNode, bobbi: &TestNode) {
+/// Both become contacts of each other, through the one
+/// `ContactRequestAccept` that one of them published.
+async fn assert_contacts_through_one_accept(alice: &TestNode, bobbi: &TestNode) {
+    let mut accepts = 0;
     for (node, peer) in [(alice, bobbi), (bobbi, alice)] {
         PollConfig::seconds(20)
             .wait_for(|| async {
@@ -370,14 +377,13 @@ async fn assert_contacts_without_an_accept(alice: &TestNode, bobbi: &TestNode) {
             .await
             .unwrap();
         for reply in peer.local_store.get_reply_inbox_topics().await.unwrap() {
-            let accepts = node
-                .op_store
-                .get_log(&node.device_id(), &reply.topic.into(), None)
-                .await
-                .unwrap();
-            assert!(accepts.is_empty(), "a request already accepts the other's");
+            let log_id = contact_requests_log_id(reply.topic.into());
+            let author = node.device_id();
+            let log = node.op_store.get_log(&author, &log_id, None).await;
+            accepts += log.unwrap().len();
         }
     }
+    assert_eq!(accepts, 1, "only one of the two answers the other");
 }
 
 async fn wait_for_request_from(node: &TestNode, requester: &TestNode) {
@@ -391,7 +397,7 @@ async fn wait_for_request_from(node: &TestNode, requester: &TestNode) {
 }
 
 /// Alice has Bobbi's request and scans his code instead of tapping accept:
-/// her request accepts his, on her side as much as on his.
+/// the two requests accept each other all the same.
 #[tokio::test(flavor = "multi_thread")]
 async fn scanning_someone_who_requested_us_accepts_them() {
     let mailbox = Mailbox::new();
@@ -402,10 +408,9 @@ async fn scanning_someone_who_requested_us_accepts_them() {
 
     let alice_chat = request_contact(&alice, &bobbi).await;
 
-    let chat = preferred_direct_chat_id(&[alice_chat, bobbi_chat]).unwrap();
-    wait_for_accepted_chat(&alice, &bobbi, chat).await;
-    wait_for_accepted_chat(&bobbi, &alice, chat).await;
-    assert_contacts_without_an_accept(&alice, &bobbi).await;
+    let chat = wait_for_accepted_chat(&alice, &bobbi).await;
+    assert!(![alice_chat, bobbi_chat].contains(&chat));
+    assert_contacts_through_one_accept(&alice, &bobbi).await;
 }
 
 /// Bobbi's request expired before Alice wrote hers, so the two did not
@@ -437,17 +442,17 @@ async fn a_request_written_after_the_others_expired_replaces_it() {
 
     bobbi.accept_contact(alice.agent_id()).await.unwrap();
 
-    wait_for_accepted_chat(&alice, &bobbi, alice_chat).await;
-    wait_for_accepted_chat(&bobbi, &alice, alice_chat).await;
+    let space = wait_for_accepted_chat(&alice, &bobbi).await;
+    assert_ne!(space, alice_chat);
     for (node, peer) in [(&alice, &bobbi), (&bobbi, &alice)] {
         let chat = node.direct_chat_id(peer.device_id()).await.unwrap();
-        assert_eq!(chat, Some(alice_chat));
+        assert_eq!(chat, Some(space));
     }
     bobbi
         .send_message_raw(alice_chat, "hello".into())
         .await
         .unwrap();
-    wait_for_messages(&alice, alice_chat, &["hello"]).await;
+    wait_for_messages(&alice, space, &["hello"]).await;
 }
 
 /// What the deletes `author` published into the space target, as the
@@ -505,12 +510,12 @@ async fn a_message_deleted_for_me_stays_deleted_when_replayed() {
         .unwrap();
     wait_for_messages(&alice, chat, &["kept"]).await;
 
-    alice.accept_contact(bobbi.agent_id()).await.unwrap();
+    let space = alice.accept_contact(bobbi.agent_id()).await.unwrap();
 
-    wait_for_space_copy(&alice, chat, &bobbi, &message).await;
-    wait_for_replayed(&alice, &[chat]).await;
-    wait_for_messages(&alice, chat, &["kept"]).await;
-    wait_for_messages(&bobbi, chat, &["oops", "kept"]).await;
+    wait_for_space_copy(&alice, space, &bobbi, &message).await;
+    wait_for_replayed(&alice, space).await;
+    wait_for_messages(&alice, space, &["kept"]).await;
+    wait_for_messages(&bobbi, space, &["oops", "kept"]).await;
 }
 
 /// A message deleted for everyone before accepting keeps its place in the
@@ -531,6 +536,7 @@ async fn a_message_deleted_before_accepting_keeps_its_place() {
     wait_for_messages(&alice, chat, &[]).await;
 
     alice.accept_contact(bobbi.agent_id()).await.unwrap();
+    let space = wait_for_accepted_chat(&alice, &bobbi).await;
 
     // The frontend must be told about the copy of the delete in the space,
     // because the copy in the preaccept log is no longer served once the
@@ -552,18 +558,18 @@ async fn a_message_deleted_before_accepting_keeps_its_place() {
         .expect("the delete published into the space is announced");
 
     for node in [&alice, &bobbi] {
-        wait_for_space_copy(node, chat, &bobbi, &delete).await;
-        wait_for_replayed(node, &[chat]).await;
-        let ops = node.preaccept_chat_ops(chat).await.unwrap();
+        wait_for_space_copy(node, space, &bobbi, &delete).await;
+        wait_for_replayed(node, space).await;
+        let ops = node.preaccept_chat_ops(space).await.unwrap();
         let deleted: Vec<_> = ops.iter().map(|(header, _)| header.hash()).collect();
         assert_eq!(deleted, vec![message.hash()]);
-        let tombstones = node.chat_tombstones(chat).await.unwrap();
+        let tombstones = node.chat_tombstones(space).await.unwrap();
         assert_eq!(
             tombstones.get(&message.hash()),
             Some(&TombstoneReason::DeletedForEveryone)
         );
-        let reference = node.op_reference(chat, message.hash()).await.unwrap();
-        let targets = space_delete_targets(node, chat, &bobbi).await;
+        let reference = node.op_reference(space, message.hash()).await.unwrap();
+        let targets = space_delete_targets(node, space, &bobbi).await;
         assert_eq!(targets, vec![reference]);
     }
 }
