@@ -1148,7 +1148,8 @@ impl OpProjection {
     /// the space of our direct chat from now on.
     ///
     /// Reducing a `ContactRequestAccept` that answers a request leads here,
-    /// on both sides: whoever accepted reduces their own.
+    /// on both sides: whoever accepted reduces their own. Two requests that
+    /// cross do not lead here until one of them is answered that way.
     async fn accept_direct_chat(
         &self,
         peer: DeviceId,
@@ -1249,9 +1250,9 @@ impl OpProjection {
     }
 
     /// Whether two requests crossed: each of us requested the other before
-    /// the other's request expired, so each request accepts the other. One
-    /// of us two then answers with a `ContactRequestAccept` without being
-    /// asked, which is what creates the space.
+    /// the other's request expired. That accepts nothing yet. One of us two
+    /// then answers the other's request with a `ContactRequestAccept`
+    /// without being asked, which creates the space and accepts the chat.
     pub async fn requests_crossed(
         &self,
         my_device: DeviceId,

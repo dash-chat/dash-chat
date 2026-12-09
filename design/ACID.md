@@ -118,10 +118,11 @@ gives a different projection.
 ### 10. The requested-inbox row is written after the contact is established
 
 In `add_contact`, publishing our request awaits its processing. When that
-request completes a crossing, the contact is established (and requested inbox
-rows removed) before `add_contact` adds its own row, which then survives
-until it expires. `PendingContactRequest` is published after the contact
-exists, too.
+request completes a crossing and we are the one who answers, our acceptance
+starts in the background right then. It can establish the contact (and remove
+the requested inbox rows) before `add_contact` adds its own row, which then
+survives until it expires. `PendingContactRequest` can be published after the
+contact exists, too.
 
 ### 11. A republished message notifies again
 
