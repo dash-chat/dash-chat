@@ -125,9 +125,10 @@ test('a mutual add is writable at once, before the peer profile arrives', () => 
 
 test('entering a link into a dead network makes a contact on neither side', () => {
 	// Entering a link only leaves a placeholder; the contact marker is written
-	// by whoever receives the second request, and its reply is what lets the
-	// other write theirs. Cut the only path these two have between the adds
-	// and neither ever gets there.
+	// by the one of the two who answers, once it holds both requests, and its
+	// reply is what lets the other write theirs. A answers here, and B's
+	// request cannot reach it: cut the only path these two have between the
+	// adds and neither ever gets there.
 	const m = new ExpectedModel(
 		[A, B].map(name => ({ ...phone(name), p2p: false })),
 		[],
@@ -144,6 +145,41 @@ test('entering a link into a dead network makes a contact on neither side', () =
 	m.setCloudUsable(true);
 	assert.deepEqual(m.contactsOf(A), [B]);
 	assert.deepEqual(m.contactsOf(B), [A]);
+});
+
+test('of a pair that each entered the other link, the lower device id answers', () => {
+	// B holds A's request when it enters A's link, so B has both requests
+	// with no round trip. Whether that makes B a contact there and then
+	// depends on which of the two answers.
+	const pair = (aId: string, bId: string) => {
+		const m = new ExpectedModel(
+			[
+				{ ...phone(A), p2p: false, deviceId: aId },
+				{ ...phone(B), p2p: false, deviceId: bId },
+			],
+			[],
+			true,
+		);
+		m.recordAdded(A, B);
+		m.setCloudUsable(false);
+		m.recordAdded(B, A);
+		return m;
+	};
+
+	const bAnswers = pair('ff', '00');
+	assert.deepEqual(bAnswers.contactsOf(B), [A]);
+	assert.deepEqual(bAnswers.contactsOf(A), []);
+	bAnswers.setCloudUsable(true);
+	assert.deepEqual(bAnswers.contactsOf(A), [B]);
+
+	// A answers, and cannot before B's request reaches it. B waits for that
+	// answer, though it holds both requests.
+	const aAnswers = pair('00', 'ff');
+	assert.deepEqual(aAnswers.contactsOf(B), []);
+	assert.deepEqual(aAnswers.contactsOf(A), []);
+	aAnswers.setCloudUsable(true);
+	assert.deepEqual(aAnswers.contactsOf(A), [B]);
+	assert.deepEqual(aAnswers.contactsOf(B), [A]);
 });
 
 test('a group a blocked peer invites you into never arrives', () => {
