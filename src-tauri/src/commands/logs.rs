@@ -176,11 +176,11 @@ fn readable_payload(
         return Ok(Some(serde_json::to_value(payload)?));
     };
     let node = node.ok_or_else(|| anyhow::anyhow!("no node to open an inbox message with"))?;
-    let Ok(plaintext) = node.open_sealed_payload(topic, author, sealed) else {
+    let Some(readable) = node.readable_inbox_message(topic, author, sealed) else {
         return Ok(None);
     };
     Ok(Some(
-        serde_json::json!({ "type": "Inbox", "payload": plaintext }),
+        serde_json::json!({ "type": "Inbox", "payload": readable }),
     ))
 }
 

@@ -719,6 +719,26 @@ impl Node {
         Ok(payload.recipient(&self.node_keys.private_key, topic, author)?)
     }
 
+    /// An inbox message as the frontend reads it, if this device can open it.
+    /// A contact request someone sent us does not name a chat, so it comes
+    /// with the id our chat with them goes by while the request is pending,
+    /// as `direct_chat_id`.
+    pub fn readable_inbox_message(
+        &self,
+        topic: TopicId,
+        author: DeviceId,
+        sealed: &Sealed<InboxPlaintext>,
+    ) -> Option<serde_json::Value> {
+        let plaintext = self.open_sealed_payload(topic, author, sealed).ok()?;
+        let mut readable = serde_json::to_value(&plaintext).ok()?;
+        if matches!(plaintext, InboxPlaintext::ContactRequest { .. }) && author != self.device_id()
+        {
+            let chat = crate::pending_direct_chat_id(self.device_id(), author);
+            readable["payload"]["direct_chat_id"] = serde_json::to_value(chat).ok()?;
+        }
+        Some(readable)
+    }
+
     /// The inbox message a notification carries, when it is addressed to
     /// this device.
     pub fn inbox_message(&self, notification: &OpNotification) -> Option<InboxPlaintext> {
