@@ -320,9 +320,9 @@ export class ContactsStore {
 					// We have already accepted this contact request
 					if (contacts.includes(agentId)) continue;
 
-					// Mutual add: our own outgoing request to this device makes
-					// their request an implicit acceptance the node completes
-					// automatically — never surface it for a manual tap.
+					// Mutual add: we requested this device too. One of the two
+					// nodes accepts the other's request automatically, so never
+					// surface theirs for a manual tap.
 					if (outgoingDevices.has(operation.header.verifying_key)) continue;
 
 					// Time-based rejection: only filter if request was made BEFORE rejection

@@ -341,9 +341,9 @@ async fn accepting_moves_both_sides_to_the_owners_space() {
     assert_ne!(wait_for_accepted_chat(&alice, &bobbi).await, chat);
 }
 
-/// Neither taps accept: each one's request accepts the other's. One of the
-/// two answers with a `ContactRequestAccept` on its own, and both end up in
-/// the one space that it creates.
+/// Neither taps accept. One of the two answers the other's request with a
+/// `ContactRequestAccept` on its own, and both end up in the one space that
+/// it creates.
 #[tokio::test(flavor = "multi_thread")]
 async fn crossed_requests_settle_both_sides_on_the_same_space() {
     let mailbox = Mailbox::new();
@@ -397,7 +397,7 @@ async fn wait_for_request_from(node: &TestNode, requester: &TestNode) {
 }
 
 /// Alice has Bobbi's request and scans his code instead of tapping accept:
-/// the two requests accept each other all the same.
+/// the two requests cross all the same, and one of the two answers.
 #[tokio::test(flavor = "multi_thread")]
 async fn scanning_someone_who_requested_us_accepts_them() {
     let mailbox = Mailbox::new();
