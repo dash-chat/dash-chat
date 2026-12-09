@@ -75,8 +75,8 @@ pub struct NodeConfig {
     pub use_relay: bool,
     /// Whether the node fails to start when it can't open an IPv6 socket.
     /// On in production to keep p2panda's long-standing strict behaviour, so a
-    /// host without IPv6 fails loudly. Tests and e2e builds turn it off so they
-    /// run on hosts without IPv6.
+    /// host without IPv6 fails loudly. Tests and e2e builds keep it on unless
+    /// [`ipv6_required_by_env`] says otherwise, so they can run on hosts without IPv6.
     pub require_ipv6: bool,
     /// Whether to participate in peer-to-peer connectivity with other Dash Chat
     /// clients. When disabled, all communication flows through mailbox servers.
@@ -194,7 +194,7 @@ impl NodeConfig {
             // to effect expected behavior of existing tests.
             mdns_mode: MdnsDiscoveryMode::Disabled,
             use_relay: false,
-            require_ipv6: false,
+            require_ipv6: ipv6_required_by_env(),
             enable_p2p: true,
             enable_blob_sync: true,
             // Retry blob downloads quickly so tests don't wait on the
@@ -223,6 +223,12 @@ impl NodeConfig {
         self.network_id = p2panda::Topic::random().into();
         self
     }
+}
+
+/// Whether IPv6 is required, unless `DASHCHAT_OPTIONAL_IPV6=1` opts out for
+/// tests and e2e builds on hosts without IPv6.
+pub fn ipv6_required_by_env() -> bool {
+    !std::env::var("DASHCHAT_OPTIONAL_IPV6").is_ok_and(|v| v == "1")
 }
 
 impl Default for NodeConfig {

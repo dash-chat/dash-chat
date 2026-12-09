@@ -171,7 +171,7 @@ impl NodeContext {
             // ALPN is hashed with the network id, so foreign connections are
             // rejected at protocol negotiation.
             config.network_id = e2e_network_id();
-            config.require_ipv6 = false;
+            config.require_ipv6 = dashchat_node::node::ipv6_required_by_env();
             config
         } else {
             dashchat_node::NodeConfig::default()
@@ -251,10 +251,10 @@ mod tests {
     }
 
     #[test]
-    fn ipv6_is_required_outside_e2e_builds() {
+    fn ipv6_is_required_unless_an_e2e_build_opts_out() {
         assert_eq!(
             app_context().node_config().require_ipv6,
-            !cfg!(feature = "e2e-tests")
+            !cfg!(feature = "e2e-tests") || dashchat_node::node::ipv6_required_by_env()
         );
     }
 

@@ -964,7 +964,7 @@ mod tests {
 
     async fn spawn_node_on(network_id: Topic) -> Node {
         Node::builder()
-            .require_ipv6(false)
+            .require_ipv6(crate::node::ipv6_required_by_env())
             .network_id(network_id.into())
             .spawn()
             .await

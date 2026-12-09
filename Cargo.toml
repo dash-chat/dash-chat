@@ -62,8 +62,8 @@ reporting = { path = "crates/reporting" }
 #   and starts and ends sync only on a topic's own neighbour changes.
 # - `require_ipv6` (dash-chat/p2panda#3, cherry-picked onto this pin as branch
 #   `dashchat-0.8.0-optional-ipv6`): whether the node fails to start without an
-#   IPv6 socket. Production keeps the default (`true`); tests set it to `false`
-#   so they run on hosts without IPv6.
+#   IPv6 socket. It stays `true` everywhere; tests and e2e builds set it to
+#   `false` only under `DASHCHAT_OPTIONAL_IPV6=1`, for hosts without IPv6.
 p2panda = { git = "https://github.com/dash-chat/p2panda", rev = "9ae0660e" }
 p2panda-auth = { git = "https://github.com/dash-chat/p2panda", rev = "9ae0660e", features = [
   "serde",
