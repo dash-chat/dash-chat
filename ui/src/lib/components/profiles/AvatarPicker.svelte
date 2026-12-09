@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { flushSync } from 'svelte';
+	import { flushSync, onMount } from 'svelte';
 	import TextAvatarPicker from './TextAvatarPicker.svelte';
 	import { DEFAULT_AVATAR_ICONS, defaultAvatar } from './default-avatars';
 	import '@awesome.me/webawesome/dist/components/icon/icon.js';
@@ -43,13 +43,20 @@
 		avatar = undefined;
 	}
 
-	async function selectDefaultAvatar(icon: string) {
-		try {
-			avatar = await defaultAvatar(icon);
-			onSelect?.();
-		} catch (e) {
-			showToast(m.errorUnexpected(), 'unexpected', e);
+	// Drawn up front, like Signal's preset avatars, so a pick is synchronous.
+	let defaultAvatars = $state<Record<string, string>>({});
+	onMount(() => {
+		for (const icon of DEFAULT_AVATAR_ICONS) {
+			defaultAvatar(icon).then(
+				drawn => (defaultAvatars[icon] = drawn),
+				e => showToast(m.errorUnexpected(), 'unexpected', e),
+			);
 		}
+	});
+
+	function selectDefaultAvatar(icon: string) {
+		avatar = defaultAvatars[icon];
+		onSelect?.();
 	}
 
 	let focusTextAvatarInput: (() => void) | undefined = $state();
@@ -182,6 +189,7 @@
 					<button
 						data-testid="default-avatar-{i}"
 						class="w-[72px] h-[72px] rounded-full bg-gray-200 border-none cursor-pointer flex items-center justify-center transition-all duration-200 hover:scale-105 hover:bg-gray-300 active:scale-95"
+						disabled={defaultAvatars[icon] === undefined}
 						onclick={() => selectDefaultAvatar(icon)}
 					>
 						<img src={icon} alt="" class="size-10" />
