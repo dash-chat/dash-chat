@@ -894,16 +894,14 @@ impl Node {
     /// either of us has been processed.
     ///
     /// Once the request is accepted, this is the space the chat takes place
-    /// in. Before that no space exists, and this is the placeholder id of the
-    /// request: of ours, when each of us requested the other.
+    /// in. Before that no space exists, and this is the id both of us derive
+    /// for the pending chat.
     pub async fn direct_chat_id(&self, peer: DeviceId) -> anyhow::Result<Option<DirectChatId>> {
         if let Some(space) = self.projection.accepted_direct_chat(peer).await? {
             return Ok(Some(space));
         }
-        let me = self.device_id();
-        let mut requested = self.projection.requested_direct_chats(peer).await?;
-        requested.sort_by_key(|(_, requester)| *requester != me);
-        Ok(requested.first().map(|(chat, _)| *chat))
+        let requested = self.projection.has_contact_request_with(peer).await?;
+        Ok(requested.then(|| crate::pending_direct_chat_id(self.device_id(), peer)))
     }
 
     #[cfg(feature = "testing")]
@@ -922,19 +920,6 @@ impl Node {
         self.direct_chat_id(peer)
             .await?
             .ok_or_else(|| anyhow::anyhow!("no direct chat with {:?}", peer.aliased()))
-    }
-
-    /// The placeholder id we gave our direct chat with `peer`, if we
-    /// requested contact with them before.
-    pub(crate) async fn requested_direct_chat_id(
-        &self,
-        peer: DeviceId,
-    ) -> anyhow::Result<Option<DirectChatId>> {
-        let requested = self.projection.requested_direct_chats(peer).await?;
-        Ok(requested
-            .into_iter()
-            .find(|(_, requester)| *requester == self.device_id())
-            .map(|(chat, _)| chat))
     }
 
     /// Create the space of our direct chat with `peer`, whose contact request
@@ -2241,14 +2226,9 @@ impl Node {
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
 
-        // No space exists until the request is accepted. Until then the chat
-        // goes by a placeholder id, which a request sent again after the
-        // first expired keeps.
-        let direct_chat_topic_id = self
-            .requested_direct_chat_id(contact.device_pubkey)
-            .await
-            .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?
-            .unwrap_or_else(Topic::random);
+        // No space exists until the request is accepted.
+        let direct_chat_topic_id =
+            crate::pending_direct_chat_id(self.device_id(), contact.device_pubkey);
 
         let request = self
             .sealed_payload(
@@ -2259,7 +2239,6 @@ impl Node {
                     keybundle,
                     agent_id: self.agent_id(),
                     reply_topic: reply_inbox.topic.clone(),
-                    direct_chat_id: direct_chat_topic_id,
                 },
             )
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
@@ -3398,7 +3377,6 @@ mod forged_contact_request_tests {
                             keybundle: mallory.keybundle().await.unwrap(),
                             agent_id: bobbi.agent_id(),
                             reply_topic: Topic::inbox(),
-                            direct_chat_id: Topic::random(),
                         },
                     )
                     .unwrap(),
@@ -3459,7 +3437,6 @@ mod forged_contact_request_tests {
                             keybundle: mallory.keybundle().await.unwrap(),
                             agent_id: mallory.agent_id(),
                             reply_topic: alice_inbox.topic,
-                            direct_chat_id: Topic::random(),
                         },
                     )
                     .unwrap(),

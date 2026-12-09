@@ -146,7 +146,7 @@ async fn a_message_can_be_edited_and_deleted_before_accepting() {
 }
 
 /// Each scanned the other's code and wrote to the other before the other's
-/// request arrived, under the placeholder id of their own request. Both
+/// request arrived. Both
 /// messages end up in the one chat the two requests lead to.
 #[tokio::test(flavor = "multi_thread")]
 async fn crossed_requests_deliver_both_sides_messages() {

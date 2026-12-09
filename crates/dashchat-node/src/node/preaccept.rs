@@ -6,6 +6,7 @@ use super::*;
 
 /// A chat operation read from a preaccept log.
 pub(crate) struct PreacceptOp {
+    /// The id the direct chat goes by until its request is accepted.
     pub chat_id: ChatId,
     /// The other party of the direct chat.
     pub peer: DeviceId,
@@ -25,7 +26,7 @@ impl Node {
     ) -> anyhow::Result<Header> {
         let chat_id = self.settled_chat(chat_id).await?;
         match self.unaccepted_request_inbox(chat_id).await? {
-            Some((inbox, peer)) => self.publish_preaccept(chat_id, inbox, peer, payload).await,
+            Some((inbox, peer)) => self.publish_preaccept(inbox, peer, payload).await,
             None => self.publish(chat_id, Payload::Chat(payload), None).await,
         }
     }
@@ -65,7 +66,6 @@ impl Node {
 
     async fn publish_preaccept(
         &self,
-        chat_id: ChatId,
         inbox: Topic<kind::Inbox>,
         peer: DeviceId,
         payload: ChatPayload,
@@ -75,7 +75,6 @@ impl Node {
             sender: self.device_id(),
         };
         let plaintext = InboxPlaintext::Preaccept {
-            direct_chat_id: chat_id,
             payload: Payload::Chat(payload).as_bytes()?,
         };
         let sealed = self.sealed_payload(inbox, peer, &plaintext)?;
@@ -115,28 +114,25 @@ impl Node {
         if log.log_id() != log_id {
             return Ok(None);
         }
-        let Ok(InboxPlaintext::Preaccept {
-            direct_chat_id,
-            payload: plaintext,
-        }) = sealed.open(&self.node_keys.private_key, topic, author)
+        let Ok(InboxPlaintext::Preaccept { payload: plaintext }) =
+            sealed.open(&self.node_keys.private_key, topic, author)
         else {
             return Ok(None);
         };
         let Ok(Payload::Chat(payload)) = Payload::from_bytes(&plaintext) else {
             return Ok(None);
         };
+        let peer = self.sealed_peer(topic, author, sealed)?;
         Ok(Some(PreacceptOp {
-            chat_id: direct_chat_id,
-            peer: self.sealed_peer(topic, author, sealed)?,
+            chat_id: crate::pending_direct_chat_id(self.device_id(), peer),
+            peer,
             payload,
             plaintext,
         }))
     }
 
     /// What was written into the direct chat `chat_id` before its contact
-    /// request was accepted, by either side, in no particular order. This
-    /// includes operations that name another id for the same chat: the
-    /// placeholder id of either side's request.
+    /// request was accepted, by either side, in no particular order.
     pub async fn preaccept_chat_ops(
         &self,
         chat_id: ChatId,
