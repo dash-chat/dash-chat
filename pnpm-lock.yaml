@@ -329,8 +329,8 @@ importers:
         specifier: ^0.0.5
         version: 0.0.5
       tauri-plugin-virtual-keyboard:
-        specifier: github:dash-chat/tauri-plugin-virtual-keyboard#a86d8cf2ea998eba7f93dc6b53674fdb77d3def5
-        version: https://codeload.github.com/dash-chat/tauri-plugin-virtual-keyboard/tar.gz/a86d8cf2ea998eba7f93dc6b53674fdb77d3def5(signalium@3.0.1(patch_hash=808ef432df9e2754631f72ae80c4712f77bd513bb9e8adf12ce1b1fd4feb2421))
+        specifier: github:dash-chat/tauri-plugin-virtual-keyboard#cc8c6870f7255b9f06f428bac77ac77396e4eaaa
+        version: https://codeload.github.com/dash-chat/tauri-plugin-virtual-keyboard/tar.gz/cc8c6870f7255b9f06f428bac77ac77396e4eaaa(signalium@3.0.1(patch_hash=808ef432df9e2754631f72ae80c4712f77bd513bb9e8adf12ce1b1fd4feb2421))
       tauri-plugin-wifi-api:
         specifier: github:dash-chat/tauri-plugin-wifi#eebd1a49ce2d08397fb387da6430905d859177e0
         version: https://codeload.github.com/dash-chat/tauri-plugin-wifi/tar.gz/eebd1a49ce2d08397fb387da6430905d859177e0
@@ -5383,8 +5383,8 @@ packages:
   tauri-plugin-view-api@0.0.5:
     resolution: {integrity: sha512-W5Q3eGT1qQSUUkdoZ4nKlr52GhNtfSQA+4jXi/JlwFizhOTAbbMLa2vTGvOVjq8tVzpFmx9qYU7JBeWFXwacxA==}
 
-  tauri-plugin-virtual-keyboard@https://codeload.github.com/dash-chat/tauri-plugin-virtual-keyboard/tar.gz/a86d8cf2ea998eba7f93dc6b53674fdb77d3def5:
-    resolution: {gitHosted: true, integrity: sha512-n6e3MLgxNCV7u8C9NRcoBJxgTblxqw8izlSOcJxJ90s0M6rWPW1FIpJ8m7Gt8I0aMSL2Q8+8fczWUSno+P/T8w==, tarball: https://codeload.github.com/dash-chat/tauri-plugin-virtual-keyboard/tar.gz/a86d8cf2ea998eba7f93dc6b53674fdb77d3def5}
+  tauri-plugin-virtual-keyboard@https://codeload.github.com/dash-chat/tauri-plugin-virtual-keyboard/tar.gz/cc8c6870f7255b9f06f428bac77ac77396e4eaaa:
+    resolution: {gitHosted: true, integrity: sha512-YwgqvjixVqLqr63XOt8z6fLl8ngvxAESD22vfwhVHEY0iqHcSQtJhdYi5c/WbAmD37NgQrs9l7k/srhnIePsLw==, tarball: https://codeload.github.com/dash-chat/tauri-plugin-virtual-keyboard/tar.gz/cc8c6870f7255b9f06f428bac77ac77396e4eaaa}
     version: 0.1.0
     peerDependencies:
       signalium: ^3
@@ -11223,7 +11223,7 @@ snapshots:
     dependencies:
       '@tauri-apps/api': 2.12.4
 
-  tauri-plugin-virtual-keyboard@https://codeload.github.com/dash-chat/tauri-plugin-virtual-keyboard/tar.gz/a86d8cf2ea998eba7f93dc6b53674fdb77d3def5(signalium@3.0.1(patch_hash=808ef432df9e2754631f72ae80c4712f77bd513bb9e8adf12ce1b1fd4feb2421)):
+  tauri-plugin-virtual-keyboard@https://codeload.github.com/dash-chat/tauri-plugin-virtual-keyboard/tar.gz/cc8c6870f7255b9f06f428bac77ac77396e4eaaa(signalium@3.0.1(patch_hash=808ef432df9e2754631f72ae80c4712f77bd513bb9e8adf12ce1b1fd4feb2421)):
     dependencies:
       '@tauri-apps/api': 2.12.4
       signalium: 3.0.1(patch_hash=808ef432df9e2754631f72ae80c4712f77bd513bb9e8adf12ce1b1fd4feb2421)
