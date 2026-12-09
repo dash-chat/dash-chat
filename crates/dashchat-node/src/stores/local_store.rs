@@ -27,8 +27,7 @@ const DEVICE_GROUP_TOPIC_KEY: &str = "device_group_topic";
 /// - Alice creates a QR code for inbox X as role `Advertised`
 /// - Bob scans, then:
 ///     - Bob creates inbox Y as role `Reply`
-///     - Bob picks a placeholder id P for the direct chat
-///     - Bob publishes ContactRequest (declaring Y and P) to X
+///     - Bob publishes ContactRequest (declaring Y) to X
 ///     - Bob registers X as role `Requested`
 /// - Alice receives ContactRequest on X
 /// - Alice accepts the request (either via UI or mutual request) and:
