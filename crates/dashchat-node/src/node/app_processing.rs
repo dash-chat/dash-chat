@@ -626,20 +626,23 @@ impl Node {
                             self.save_keybundle(keybundle.clone()).await?;
                         }
                         // Mutual add: each of us requested the other in time,
-                        // so each request accepts the other and neither is
-                        // answered with a `ContactRequestAccept`. Whichever of
-                        // the two requests we process second gets us here. A
-                        // read-only node (the push extension) leaves this to
-                        // the app.
+                        // so each request accepts the other. One of us two
+                        // then answers the other without waiting for a manual
+                        // tap, which creates the space. Whichever of the two
+                        // requests we process second gets us here. A read-only
+                        // node (the push extension) leaves this to the app.
                         let peer = self.sealed_peer(topic_id, author, sealed)?;
                         let crossed = self
                             .projection
                             .requests_crossed(self.device_id(), peer)
                             .await?;
-                        if crossed && !self.config.read_only {
+                        if crossed
+                            && !self.config.read_only
+                            && self.answers_crossed_requests_with(peer)
+                            && !self.is_accepted_contact(peer).await?
+                        {
                             if let Some(agent_id) = self.lookup_contact(peer).await? {
-                                self.establish_contact(peer).await?;
-                                self.spawn_complete_accepted_request(peer, agent_id);
+                                self.spawn_crossed_request_accept(agent_id);
                             }
                         }
                     }
