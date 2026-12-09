@@ -624,34 +624,28 @@ impl Node {
                         // the requester's agent_id directly rather than trusting
                         // the embedded QR code's agent_id.
                         if is_advertised_topic && author != self.device_id() {
+                            self.save_keybundle(keybundle.clone()).await?;
+
                             // Mutual add: if we also sent this peer a contact
-                            // request, their incoming request is an implicit
-                            // acceptance — complete the exchange automatically
-                            // rather than waiting for a manual tap. Spawned so we
-                            // don't await publishing (which needs this same
-                            // processor) and deadlock. A read-only node (the push
-                            // extension) leaves the accept to the app.
+                            // request, each request is an implicit acceptance
+                            // of the other. One of us two then answers the
+                            // other automatically rather than waiting for a
+                            // manual tap. Spawned so we don't await publishing
+                            // (which needs this same processor) and deadlock. A
+                            // read-only node (the push extension) leaves the
+                            // accept to the app.
                             if !self.config.read_only
+                                && self.answers_crossed_requests_with(author)
                                 && self.has_outgoing_pending_request(author).await?
                             {
-                                let node = self.clone();
-                                let agent_id = *agent_id;
-                                tokio::spawn(async move {
-                                    if let Err(err) = node.accept_contact(agent_id).await {
-                                        tracing::warn!(
-                                            ?err,
-                                            "failed to auto-accept mutual contact request"
-                                        );
-                                    }
-                                });
+                                self.spawn_crossed_request_accept(*agent_id);
                             }
-
-                            self.save_keybundle(keybundle.clone()).await?;
                         }
                     }
                     InboxPlaintext::ContactRequestAccept {
                         agent_id,
                         keybundle,
+                        direct_chat_id,
                         ..
                     } => {
                         // The op must arrive on our private reply topic and be
@@ -684,6 +678,7 @@ impl Node {
                             if !self.config.read_only {
                                 let node = self.clone();
                                 let agent_id = *agent_id;
+                                let direct_chat_id = *direct_chat_id;
                                 tokio::spawn(async move {
                                     // The accept op can be processed more than once
                                     // (it is replayed when its ack fails), and each
@@ -700,8 +695,9 @@ impl Node {
                                             return;
                                         }
                                     }
-                                    if let Err(err) =
-                                        node.complete_accepted_request(author, agent_id).await
+                                    if let Err(err) = node
+                                        .complete_accepted_request(author, agent_id, direct_chat_id)
+                                        .await
                                     {
                                         tracing::error!(
                                             ?err,

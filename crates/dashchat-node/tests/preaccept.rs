@@ -47,9 +47,9 @@ fn log_id(header: &Header) -> LogId {
     header.extensions.log_id()
 }
 
-/// The code owner has not accepted, so takes no part in the space the
-/// requester created. What the requester writes reaches them all the same,
-/// through the requester's preaccept log on their inbox.
+/// The code owner has not accepted, so the chat has no space yet. What the
+/// requester writes reaches them all the same, through the requester's
+/// preaccept log on their inbox.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_reaches_the_owner_before_they_accept() {
     let mailbox = Mailbox::new();
@@ -72,8 +72,10 @@ async fn a_message_reaches_the_owner_before_they_accept() {
     );
 }
 
-/// Once the owner accepts, both are in the space: what was written before
-/// stays readable to both, and what follows is written into the space.
+/// Once the owner accepts, both are in the space the owner created. What
+/// was written before stays readable to both there, and what follows is
+/// written into the space, even when it is still addressed to the
+/// placeholder id of the request.
 #[tokio::test(flavor = "multi_thread")]
 async fn messages_from_before_accepting_stay_once_the_space_is_shared() {
     let mailbox = Mailbox::new();
@@ -98,14 +100,16 @@ async fn messages_from_before_accepting_stay_once_the_space_is_shared() {
         })
         .await
         .unwrap();
+    let space = alice.direct_chat_with(&bobbi).await;
+    assert_ne!(space, chat);
     let header = bobbi
         .send_message_raw(chat, "after accepting".into())
         .await
         .unwrap();
 
-    assert_eq!(log_id(&header), application_log_id(chat.into()));
+    assert_eq!(log_id(&header), application_log_id(space.into()));
     for node in [&alice, &bobbi] {
-        wait_for_messages(node, chat, &["before accepting", "after accepting"]).await;
+        wait_for_messages(node, space, &["before accepting", "after accepting"]).await;
     }
 }
 
@@ -141,8 +145,9 @@ async fn a_message_can_be_edited_and_deleted_before_accepting() {
     wait_for_messages(&alice, chat, &[]).await;
 }
 
-/// Each scanned the other's code, so each created a space and wrote into
-/// their own before the other's request arrived. Both messages arrive.
+/// Each scanned the other's code and wrote to the other before the other's
+/// request arrived, under the placeholder id of their own request. Both
+/// messages end up in the one chat the two requests lead to.
 #[tokio::test(flavor = "multi_thread")]
 async fn crossed_requests_deliver_both_sides_messages() {
     let mailbox = Mailbox::new();
@@ -163,8 +168,20 @@ async fn crossed_requests_deliver_both_sides_messages() {
     alice.add_mailbox_client(mailbox.client()).await;
     bobbi.add_mailbox_client(mailbox.client()).await;
 
-    wait_for_messages(&bobbi, alice_chat, &["from alice"]).await;
-    wait_for_messages(&alice, bobbi_chat, &["from bobbi"]).await;
+    PollConfig::seconds(20)
+        .wait_for(|| async {
+            let alice_knows = alice.is_accepted_contact(bobbi.device_id()).await.unwrap();
+            let bobbi_knows = bobbi.is_accepted_contact(alice.device_id()).await.unwrap();
+            (alice_knows && bobbi_knows)
+                .then_some(())
+                .ok_or("the crossed requests have not made them contacts yet")
+        })
+        .await
+        .unwrap();
+    let space = alice.direct_chat_with(&bobbi).await;
+    for node in [&alice, &bobbi] {
+        wait_for_messages(node, space, &["from alice", "from bobbi"]).await;
+    }
 }
 
 /// A preaccept log is one per sender, apart from the contact request.

@@ -48,8 +48,10 @@ pub enum InboxPlaintext {
     /// its `ContactRequestAccept` there rather than on the (possibly shared)
     /// advertised inbox, so other scanners of the same QR code never see it.
     /// `agent_id` is the sender's agent id; the recipient records it against the
-    /// op author (device_pubkey). `direct_chat_id` is the space the sender
-    /// created for their direct chat with the recipient.
+    /// op author (device_pubkey). `direct_chat_id` is a placeholder id for the
+    /// sender's direct chat with the recipient. No space exists at it: the
+    /// recipient creates the space when accepting, and the chat then goes by
+    /// the id of that space.
     ContactRequest {
         profile: Profile,
         /// The sender's spaces key bundle. It has to travel here: p2panda only
@@ -65,17 +67,21 @@ pub enum InboxPlaintext {
     /// immediately rather than waiting for chat sync. `agent_id` is the
     /// owner's agent id; the scanner records it against the op author
     /// (device_pubkey), a step toward dropping `agent_id` from the QR code.
+    /// `direct_chat_id` is the space the owner created for their direct chat
+    /// with the scanner, with both of them in it.
     ContactRequestAccept {
         profile: Profile,
         keybundle: p2panda::spaces::Member,
         agent_id: AgentId,
+        direct_chat_id: ChatId,
     },
     /// A chat operation written into a direct chat before its contact request
     /// was accepted. It lives in the sender's preaccept log of the recipient's
-    /// inbox (see [`crate::topic::preaccept_log_path`]), since the recipient
-    /// takes no part in the chat's space yet.
+    /// inbox (see [`crate::topic::preaccept_log_path`]), since the chat has no
+    /// space yet.
     Preaccept {
-        /// The space the sender created for the direct chat.
+        /// The placeholder id of the direct chat, which the contact request
+        /// of either side named.
         direct_chat_id: ChatId,
         /// The [`Payload::Chat`] exactly as the sender encoded it, so that it
         /// keeps its [`OpReference`] once republished into the space.

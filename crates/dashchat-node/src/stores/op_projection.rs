@@ -69,11 +69,15 @@ const MIGRATIONS: &[&str] = &[
         profile BLOB NOT NULL,
         timestamp INTEGER NOT NULL
     )",
-    "CREATE TABLE IF NOT EXISTS direct_chat_spaces (
+    "CREATE TABLE IF NOT EXISTS contact_requests (
         peer_device_id BLOB NOT NULL,
-        space_id BLOB NOT NULL,
+        chat_id BLOB NOT NULL,
         requester_device_id BLOB NOT NULL,
-        PRIMARY KEY (peer_device_id, space_id)
+        PRIMARY KEY (peer_device_id, chat_id)
+    )",
+    "CREATE TABLE IF NOT EXISTS accepted_direct_chats (
+        peer_device_id BLOB PRIMARY KEY,
+        space_id BLOB NOT NULL
     )",
     "CREATE TABLE IF NOT EXISTS preaccept_logs (
         inbox_topic_id BLOB NOT NULL,
@@ -282,14 +286,15 @@ impl OpProjection {
         Ok(row.map(|(profile,)| profile))
     }
 
-    /// The spaces a contact request between us and `peer` named for our direct
-    /// chat, each with the device that requested: at most one from each side.
-    pub async fn direct_chat_spaces(
+    /// The placeholder ids that contact requests between us and `peer` gave
+    /// our direct chat, each with the device that requested. There is at most
+    /// one from each side.
+    pub async fn requested_direct_chats(
         &self,
         peer: DeviceId,
     ) -> anyhow::Result<Vec<(ChatId, DeviceId)>> {
         let rows: Vec<(Topic<crate::topic::kind::Untyped>, DeviceId)> = sqlx::query_as(
-            "SELECT space_id, requester_device_id FROM direct_chat_spaces WHERE peer_device_id = ?",
+            "SELECT chat_id, requester_device_id FROM contact_requests WHERE peer_device_id = ?",
         )
         .bind(peer)
         .fetch_all(&self.pool)
@@ -300,30 +305,18 @@ impl OpProjection {
             .collect())
     }
 
-    /// The spaces `requester` made by requesting contact, each with the peer
-    /// it is for.
-    pub async fn requested_direct_chat_spaces(
-        &self,
-        requester: DeviceId,
-    ) -> anyhow::Result<Vec<(DeviceId, ChatId)>> {
-        let rows: Vec<(DeviceId, Topic<crate::topic::kind::Untyped>)> = sqlx::query_as(
-            "SELECT peer_device_id, space_id FROM direct_chat_spaces WHERE requester_device_id = ?",
-        )
-        .bind(requester)
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(peer, id)| (peer, ChatId::from_topic_id(TopicId::from(id))))
-            .collect())
-    }
-
-    /// The preaccept logs of a direct chat: ours and the peer's, if any.
-    pub async fn preaccept_logs(&self, chat_id: ChatId) -> anyhow::Result<Vec<PreacceptLog>> {
+    /// Every preaccept log between us and `peer`, whichever placeholder id
+    /// its operations name for our direct chat. Normally that is one log,
+    /// written by whoever sent the contact request, or two when both of us
+    /// requested the other.
+    pub async fn preaccept_logs_with(&self, peer: DeviceId) -> anyhow::Result<Vec<PreacceptLog>> {
         let rows: Vec<(Topic<crate::topic::kind::Untyped>, DeviceId)> = sqlx::query_as(
-            "SELECT inbox_topic_id, sender_device_id FROM preaccept_logs WHERE chat_id = ?",
+            "SELECT DISTINCT l.inbox_topic_id, l.sender_device_id
+             FROM preaccept_logs l
+             JOIN contact_requests r ON r.chat_id = l.chat_id
+             WHERE r.peer_device_id = ?",
         )
-        .bind(chat_id.to_vec())
+        .bind(peer)
         .fetch_all(&self.pool)
         .await?;
         Ok(rows
@@ -335,13 +328,28 @@ impl OpProjection {
             .collect())
     }
 
-    /// The device our direct chat in `space` is with, if it is a direct chat.
-    pub async fn direct_chat_peer(&self, space: ChatId) -> anyhow::Result<Option<DeviceId>> {
-        let row: Option<(DeviceId,)> =
-            sqlx::query_as("SELECT peer_device_id FROM direct_chat_spaces WHERE space_id = ?")
-                .bind(space.to_vec())
+    /// The space of our direct chat with `peer`, which exists once the
+    /// contact request between us was accepted.
+    pub async fn accepted_direct_chat(&self, peer: DeviceId) -> anyhow::Result<Option<ChatId>> {
+        let row: Option<(Topic<crate::topic::kind::Untyped>,)> =
+            sqlx::query_as("SELECT space_id FROM accepted_direct_chats WHERE peer_device_id = ?")
+                .bind(peer)
                 .fetch_optional(&self.pool)
                 .await?;
+        Ok(row.map(|(space,)| ChatId::from_topic_id(TopicId::from(space))))
+    }
+
+    /// The device our direct chat `chat` is with, if it is a direct chat.
+    /// `chat` is either the space of an accepted chat or the placeholder id
+    /// of a contact request.
+    pub async fn direct_chat_peer(&self, chat: ChatId) -> anyhow::Result<Option<DeviceId>> {
+        let row: Option<(DeviceId,)> = sqlx::query_as(
+            "SELECT peer_device_id FROM accepted_direct_chats WHERE space_id = ?1
+             UNION SELECT peer_device_id FROM contact_requests WHERE chat_id = ?1",
+        )
+        .bind(chat.to_vec())
+        .fetch_optional(&self.pool)
+        .await?;
         Ok(row.map(|(peer,)| peer))
     }
 
@@ -742,7 +750,7 @@ impl OpProjection {
                         None
                     }
                     DeviceGroupPayload::PendingContactRequest(request) => {
-                        self.register_direct_chat_space(
+                        self.register_contact_request(
                             node.device_id(),
                             author,
                             request.device_pubkey,
@@ -785,7 +793,7 @@ impl OpProjection {
                     let me = node.device_id();
                     let peer = node.0.sealed_peer(topic, author, sealed)?;
                     let recipient = if author == me { peer } else { me };
-                    self.register_direct_chat_space(me, author, recipient, direct_chat_id)
+                    self.register_contact_request(me, author, recipient, direct_chat_id)
                         .await?;
                     Some(
                         self.introduce_agent(author, agent_id, &profile, operation)
@@ -997,9 +1005,9 @@ impl OpProjection {
     // === setters === //
 
     /// Check that a preaccept operation sits in the direct chat of its two
-    /// parties. One from someone else names the space like their contact
-    /// request does, so it records it too: the two travel in different logs
-    /// and either can arrive first.
+    /// parties. One from someone else names the placeholder id of the chat,
+    /// like their contact request does, so it records the id too. The two
+    /// travel in different logs and either can arrive first.
     async fn claim_preaccept_chat(
         &self,
         my_device: DeviceId,
@@ -1008,7 +1016,7 @@ impl OpProjection {
         op: &crate::node::PreacceptOp,
     ) -> Result<(), ProjectionError> {
         if author != my_device {
-            self.register_direct_chat_space(my_device, author, my_device, op.chat_id)
+            self.register_contact_request(my_device, author, my_device, op.chat_id)
                 .await?;
         }
         if self.direct_chat_peer(op.chat_id).await? != Some(op.peer) {
@@ -1029,15 +1037,15 @@ impl OpProjection {
         Ok(())
     }
 
-    /// Record the space a contact request names for the direct chat between its
-    /// requester and recipient, when we are one of the two. A space already
-    /// known as something else is not one a request may claim.
-    async fn register_direct_chat_space(
+    /// Record the placeholder id a contact request gives the direct chat
+    /// between its requester and recipient, when we are one of the two. A
+    /// request may not name an id that is already known as some other chat.
+    async fn register_contact_request(
         &self,
         my_device: DeviceId,
         requester: DeviceId,
         recipient: DeviceId,
-        space: ChatId,
+        chat: ChatId,
     ) -> anyhow::Result<()> {
         let peer = if requester == my_device {
             recipient
@@ -1046,48 +1054,56 @@ impl OpProjection {
         } else {
             return Ok(());
         };
-        let claimed = self
-            .direct_chat_peer(space)
-            .await?
-            .is_some_and(|known_peer| known_peer != peer);
-        if claimed || self.is_group_chat(space).await? {
+        if !self.can_be_direct_chat_with(peer, chat).await? {
             tracing::warn!(
                 requester = ?requester.aliased(),
-                "contact request names a space already in use; ignoring it"
+                "contact request names a chat id already in use; ignoring it"
             );
             return Ok(());
         }
         sqlx::query(
-            "INSERT OR IGNORE INTO direct_chat_spaces (peer_device_id, space_id, requester_device_id) VALUES (?, ?, ?)",
+            "INSERT OR IGNORE INTO contact_requests (peer_device_id, chat_id, requester_device_id) VALUES (?, ?, ?)",
         )
         .bind(peer)
-        .bind(space.to_vec())
+        .bind(chat.to_vec())
         .bind(requester)
         .execute(&self.pool)
         .await?;
         Ok(())
     }
 
-    /// Record a contact's direct chat from our own contact marker, so the chat
-    /// outlives the contact request that named it, which expires with its inbox.
+    /// Whether `chat` is free to be our direct chat with `peer`: it is not a
+    /// group chat, and not a direct chat with someone else.
+    pub async fn can_be_direct_chat_with(
+        &self,
+        peer: DeviceId,
+        chat: ChatId,
+    ) -> anyhow::Result<bool> {
+        let claimed = self
+            .direct_chat_peer(chat)
+            .await?
+            .is_some_and(|known_peer| known_peer != peer);
+        Ok(!claimed && !self.is_group_chat(chat).await?)
+    }
+
+    /// Record the space of a contact's direct chat from our own contact
+    /// marker, which is published once the contact request was accepted.
     async fn register_contact_direct_chat(
         &self,
         agent_id: AgentId,
         space: ChatId,
     ) -> anyhow::Result<()> {
-        if self.direct_chat_peer(space).await?.is_some() {
-            return Ok(());
-        }
-        // TODO(ACID): the marker names neither the contact's device nor who
-        // requested. A replay without the request takes them as the requester,
-        // and records nothing if their device is not known either.
+        // TODO(ACID): the marker does not name the contact's device, so a
+        // replay records nothing if their device is not known.
         for peer in self.lookup_devices_by_agent_id(agent_id).await? {
+            if !self.can_be_direct_chat_with(peer, space).await? {
+                continue;
+            }
             sqlx::query(
-                "INSERT OR IGNORE INTO direct_chat_spaces (peer_device_id, space_id, requester_device_id) VALUES (?, ?, ?)",
+                "INSERT OR IGNORE INTO accepted_direct_chats (peer_device_id, space_id) VALUES (?, ?)",
             )
             .bind(peer)
             .bind(space.to_vec())
-            .bind(peer)
             .execute(&self.pool)
             .await?;
         }

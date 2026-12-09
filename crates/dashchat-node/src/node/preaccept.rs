@@ -23,10 +23,22 @@ impl Node {
         chat_id: ChatId,
         payload: ChatPayload,
     ) -> anyhow::Result<Header> {
+        let chat_id = self.settled_chat(chat_id).await?;
         match self.unaccepted_request_inbox(chat_id).await? {
             Some((inbox, peer)) => self.publish_preaccept(chat_id, inbox, peer, payload).await,
             None => self.publish(chat_id, Payload::Chat(payload), None).await,
         }
+    }
+
+    /// If `chat_id` is the placeholder id of a contact request that was
+    /// accepted since, returns the space the direct chat moved to. Otherwise
+    /// returns the input as is.
+    async fn settled_chat(&self, chat_id: ChatId) -> anyhow::Result<ChatId> {
+        let Some(peer) = self.projection.direct_chat_peer(chat_id).await? else {
+            return Ok(chat_id);
+        };
+        let settled = self.projection.accepted_direct_chat(peer).await?;
+        Ok(settled.unwrap_or(chat_id))
     }
 
     /// The inbox we requested contact on and its owner, when `chat_id` is the
@@ -121,14 +133,19 @@ impl Node {
         }))
     }
 
-    /// What was written into `chat_id` before its contact request was
-    /// accepted, by either side, in no particular order.
+    /// What was written into the direct chat `chat_id` before its contact
+    /// request was accepted, by either side, in no particular order. This
+    /// includes operations that name another id for the same chat: the
+    /// placeholder id of either side's request.
     pub async fn preaccept_chat_ops(
         &self,
         chat_id: ChatId,
     ) -> anyhow::Result<Vec<(Header, ChatPayload)>> {
+        let Some(peer) = self.projection.direct_chat_peer(chat_id).await? else {
+            return Ok(vec![]);
+        };
         let mut ops = Vec::new();
-        for log in self.projection.preaccept_logs(chat_id).await? {
+        for log in self.projection.preaccept_logs_with(peer).await? {
             for op in self
                 .op_store
                 .get_log(&log.sender, &log.log_id(), None)
@@ -143,7 +160,10 @@ impl Node {
                 let opened = self
                     .open_preaccept(log.inbox.into(), log.sender, log.log_id(), &sealed)
                     .await?;
-                if let Some(preaccept) = opened.filter(|op| op.chat_id == chat_id) {
+                let Some(preaccept) = opened else {
+                    continue;
+                };
+                if self.projection.direct_chat_peer(preaccept.chat_id).await? == Some(peer) {
                     ops.push((op.header, preaccept.payload));
                 }
             }
