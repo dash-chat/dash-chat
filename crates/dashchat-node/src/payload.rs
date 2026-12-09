@@ -48,8 +48,9 @@ pub enum InboxPlaintext {
     /// its `ContactRequestAccept` there rather than on the (possibly shared)
     /// advertised inbox, so other scanners of the same QR code never see it.
     /// `agent_id` is the sender's agent id; the recipient records it against the
-    /// op author (device_pubkey). `direct_chat_id` is the space the sender
-    /// created for their direct chat with the recipient.
+    /// op author (device_pubkey). No space exists for the direct chat yet: the
+    /// recipient creates it when accepting. Until then the chat goes by
+    /// [`crate::pending_direct_chat_id`].
     ContactRequest {
         profile: Profile,
         /// The sender's spaces key bundle. It has to travel here: p2panda only
@@ -58,17 +59,19 @@ pub enum InboxPlaintext {
         keybundle: p2panda::spaces::Member,
         agent_id: AgentId,
         reply_topic: Topic<kind::Inbox>,
-        direct_chat_id: ChatId,
     },
     /// Sent by the inbox owner back to the scanner over the scanner's private
     /// reply topic, carrying the owner's profile so the scanner learns it
     /// immediately rather than waiting for chat sync. `agent_id` is the
     /// owner's agent id; the scanner records it against the op author
     /// (device_pubkey), a step toward dropping `agent_id` from the QR code.
+    /// `direct_chat_id` is the space the owner created for their direct chat
+    /// with the scanner, with both of them in it.
     ContactRequestAccept {
         profile: Profile,
         keybundle: p2panda::spaces::Member,
         agent_id: AgentId,
+        direct_chat_id: ChatId,
     },
 }
 

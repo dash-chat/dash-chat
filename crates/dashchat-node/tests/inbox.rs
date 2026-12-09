@@ -160,7 +160,7 @@ async fn test_expired_unsynced_request_can_be_sent_again() {
     };
     assert_eq!(
         first_chat, second_chat,
-        "a repeated request must name the direct chat space of the first"
+        "a repeated request must keep the chat id of the first"
     );
     introduce_peers([&alice, &bobbi]).await.unwrap();
 
@@ -369,10 +369,11 @@ fn mailbox_only_config() -> NodeConfig {
     NodeConfig::testing().no_p2p().no_blob_sync()
 }
 
-/// The requester generates the space of a direct chat and names it in the
-/// request: both sides use that one, and every pair gets its own.
+/// Until a request is accepted its direct chat goes by an id both sides
+/// derive, and every pair gets its own. Whoever accepts creates the space,
+/// and both sides use that one from then on.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_direct_chat_takes_place_in_the_requesters_space() {
+async fn test_direct_chat_takes_place_in_the_acceptors_space() {
     dashchat_node::testing::setup_tracing(&TRACING_FILTER, true);
 
     let poll = PollConfig::seconds(20);
@@ -414,24 +415,30 @@ async fn test_direct_chat_takes_place_in_the_requesters_space() {
     assert_eq!(bobbi.direct_chat_id(carol.device_id()).await.unwrap(), None);
 
     alice.accept_contact(bobbi.agent_id()).await.unwrap();
-    alice
-        .send_message_raw(bobbi_chat, "hi".into())
+    let space = alice.direct_chat_with(&bobbi).await;
+    assert!(![bobbi_chat, carol_chat].contains(&space));
+    alice.send_message_raw(space, "hi".into()).await.unwrap();
+    poll.wait_for(|| async {
+        bobbi
+            .send_message_raw(space, "hey".into())
+            .await
+            .map(|_| ())
+            .map_err(|err| format!("bobbi cannot send yet: {err}"))
+    })
+    .await
+    .unwrap();
+    assert_eq!(bobbi.direct_chat_with(&alice).await, space);
+    poll.consistency([&alice, &bobbi], &[space.into()])
         .await
         .unwrap();
-    bobbi
-        .send_message_raw(bobbi_chat, "hey".into())
-        .await
-        .unwrap();
-    poll.consistency([&alice, &bobbi], &[bobbi_chat.into()])
-        .await
-        .unwrap();
-    assert_eq!(alice.get_messages(bobbi_chat).await.unwrap().len(), 2);
-    assert!(carol.get_messages(bobbi_chat).await.unwrap().is_empty());
+    assert_eq!(alice.get_messages(space).await.unwrap().len(), 2);
+    assert!(carol.get_messages(space).await.unwrap().is_empty());
 }
 
-/// The profile of whoever accepts reaches the space the requester created.
+/// The profile of whoever accepts reaches the requester in the space the
+/// acceptance created.
 #[tokio::test(flavor = "multi_thread")]
-async fn test_acceptor_profile_reaches_the_requesters_space() {
+async fn test_acceptor_profile_reaches_the_requester() {
     dashchat_node::testing::setup_tracing(&TRACING_FILTER, true);
 
     let poll = PollConfig::seconds(20);
@@ -446,17 +453,17 @@ async fn test_acceptor_profile_reaches_the_requesters_space() {
         .await;
 
     let qr = alice.create_add_contact_qr_code().await.unwrap();
-    let AddContactResult::NewRequest(chat) = bobbi.add_contact(qr).await.unwrap() else {
-        panic!("bobbi's scan must send a request");
-    };
+    bobbi.add_contact(qr).await.unwrap();
     poll.wait_for(|| async {
         alice
             .accept_contact(bobbi.agent_id())
             .await
+            .map(|_| ())
             .map_err(|err| format!("alice cannot accept yet: {err}"))
     })
     .await
     .unwrap();
+    let chat = alice.direct_chat_with(&bobbi).await;
 
     poll.wait_for(|| async {
         let published = profiles_in(&bobbi, alice.device_id(), chat).await;
@@ -468,8 +475,9 @@ async fn test_acceptor_profile_reaches_the_requesters_space() {
     .unwrap();
 }
 
-/// Alice and Bobbi scan each other's codes before either request arrives, so
-/// each created a space for the chat. Both must end up talking in the same one.
+/// Alice and Bobbi scan each other's codes before either request arrives.
+/// Only one of them answers the other, so both end up in the one space that
+/// the answer creates.
 #[tokio::test(flavor = "multi_thread")]
 async fn test_crossed_requests_settle_on_one_direct_chat_space() {
     dashchat_node::testing::setup_tracing(&TRACING_FILTER, true);
@@ -489,7 +497,7 @@ async fn test_crossed_requests_settle_on_one_direct_chat_space() {
     else {
         panic!("bobbi's scan must send a request");
     };
-    assert_ne!(alice_chat, bobbi_chat);
+    assert_eq!(alice_chat, bobbi_chat);
 
     alice.add_mailbox_client(mailbox.client()).await;
     bobbi.add_mailbox_client(mailbox.client()).await;
@@ -514,10 +522,7 @@ async fn test_crossed_requests_settle_on_one_direct_chat_space() {
 
     let chat = alice.direct_chat_with(&bobbi).await;
     assert_eq!(chat, bobbi.direct_chat_with(&alice).await);
-    assert_eq!(
-        Some(chat),
-        preferred_direct_chat_id(&[alice_chat, bobbi_chat])
-    );
+    assert_ne!(chat, alice_chat);
 
     poll.wait_for(|| async {
         alice
@@ -541,4 +546,61 @@ async fn test_crossed_requests_settle_on_one_direct_chat_space() {
         .await
         .unwrap();
     assert_eq!(alice.get_messages(chat).await.unwrap().len(), 2);
+}
+
+/// One of the two already holds the other's request when they scan the
+/// other's code. They must become contacts whichever of the two it is.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_scanning_someone_who_requested_us_makes_us_contacts() {
+    dashchat_node::testing::setup_tracing(&TRACING_FILTER, true);
+
+    let poll = PollConfig::seconds(20);
+    let mailbox = mailbox_client::backends::mem::MemMailbox::<mailbox::MailboxOperation>::new();
+    let node = async |name: &str| {
+        TestNode::new(mailbox_only_config(), name)
+            .await
+            .add_mailbox_client(mailbox.client())
+            .await
+    };
+    let (alice, bobbi) = (node("alice").await, node("bobbi").await);
+    let (carol, dave) = (node("carol").await, node("dave").await);
+    // Only one of a pair answers crossed requests, so each pair is tried
+    // with either of them requesting first.
+    let pairs = if alice.device_id() < bobbi.device_id() {
+        [(&alice, &bobbi), (&dave, &carol)]
+    } else {
+        [(&bobbi, &alice), (&carol, &dave)]
+    };
+    let pairs = if carol.device_id() < dave.device_id() {
+        pairs
+    } else {
+        [pairs[0], (pairs[1].1, pairs[1].0)]
+    };
+
+    for (first, second) in pairs {
+        let first_qr = first.create_add_contact_qr_code().await.unwrap();
+        let second_qr = second.create_add_contact_qr_code().await.unwrap();
+        first.add_contact(second_qr).await.unwrap();
+        poll.wait_for(|| async {
+            let known = second.lookup_contact(first.device_id()).await.unwrap();
+            known.map(|_| ()).ok_or("the first request has not arrived")
+        })
+        .await
+        .unwrap();
+        second.add_contact(first_qr).await.unwrap();
+
+        poll.wait_for(|| async {
+            let first_knows = first.get_contacts().await.unwrap();
+            let second_knows = second.get_contacts().await.unwrap();
+            (first_knows.contains(&second.agent_id()) && second_knows.contains(&first.agent_id()))
+                .then_some(())
+                .ok_or("the two requests have not made them contacts yet")
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            first.direct_chat_with(second).await,
+            second.direct_chat_with(first).await
+        );
+    }
 }
