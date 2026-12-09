@@ -985,6 +985,26 @@ impl Node {
         self.device_id() < peer
     }
 
+    /// Accept the contact request of `peer` in the background, if it crossed
+    /// ours, we are the one of the two who answers, and we have not yet.
+    pub(crate) async fn answer_crossed_requests_with(&self, peer: DeviceId) -> anyhow::Result<()> {
+        let crossed = self
+            .projection
+            .requests_crossed(self.device_id(), peer)
+            .await?;
+        if !crossed
+            || self.config.read_only
+            || !self.answers_crossed_requests_with(peer)
+            || self.is_accepted_contact(peer).await?
+        {
+            return Ok(());
+        }
+        if let Some(agent_id) = self.lookup_contact(peer).await? {
+            self.spawn_crossed_request_accept(agent_id);
+        }
+        Ok(())
+    }
+
     /// Accept the contact request of `peer` in the background, as the answer
     /// to two requests that crossed.
     pub(crate) fn spawn_crossed_request_accept(&self, peer_agent_id: AgentId) {
@@ -2397,6 +2417,19 @@ impl Node {
             .is_accepted_contact(device_pubkey)
             .await
             .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
+        // When our requests crossed, only one of us two accepts, so that only
+        // one space gets created.
+        let crossed = self
+            .projection
+            .requests_crossed(self.device_id(), device_pubkey)
+            .await
+            .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
+        if accepted.is_none() && crossed && !self.answers_crossed_requests_with(device_pubkey) {
+            return Err(AddContactError::CreateDirectChat(format!(
+                "the contact request of agent {:?} crossed ours, and is theirs to answer",
+                agent_id.aliased()
+            )));
+        }
         let direct_chat_topic = match accepted {
             Some(space) if is_contact => return Ok(space),
             Some(space) => space,
@@ -2896,6 +2929,10 @@ impl Node {
 
         for peer in self.projection.accepted_direct_chat_peers().await? {
             self.spawn_complete_accepted_request(peer).await?;
+        }
+        // Crossed requests we were to answer, and did not get to.
+        for peer in self.projection.unaccepted_request_peers().await? {
+            self.answer_crossed_requests_with(peer).await?;
         }
         for peer in self.projection.preaccept_peers().await? {
             self.spawn_preaccept_replay(peer);

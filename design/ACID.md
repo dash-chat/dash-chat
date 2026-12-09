@@ -1,7 +1,7 @@
 # ACID and replay: known gaps
 
 Status: findings from a review of the pre-accept work (contact requests,
-preaccept logs, acceptance, replay into the settled space). Five are fixed;
+preaccept logs, acceptance, replay into the settled space). Six are fixed;
 the rest are open and listed here so they are not lost.
 
 ## What "ACID / replay safe" means here
@@ -44,6 +44,25 @@ and then demotes ourselves in two steps, and already carries a `TODO(ACID)`.
 An acceptor that stops between creating the space and publishing the
 acceptance that names it creates another space on the next try, and the first
 is left unused.
+
+### 1b. Answering crossed requests was a one-shot
+
+When two requests cross, the one of the two nodes who answers accepts the
+other's request in a task spawned while processing the second request. A
+crash before that task published its acceptance left both requests
+unanswered. Both frontends hide a request that crossed their own, so nobody
+could accept by hand either, until the requests expired.
+
+Now `initialize_stored_topics` runs `Node::answer_crossed_requests_with` for
+every peer whose request is not accepted yet, which starts the acceptance
+again where it is ours to make. `accept_contact` also refuses to create a
+space for a crossed request that is the peer's to answer, so the two can not
+both create one.
+
+This is one more startup pass next to completing an acceptance (item 1), the
+preaccept replay and the profile push. They all have the same shape (find
+what the projection says is owed, run it again), and may be worth folding
+into one startup remedy.
 
 ### 2. Delete-for-me was undone by replay
 
