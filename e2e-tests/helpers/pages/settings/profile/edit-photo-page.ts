@@ -14,6 +14,10 @@ export class EditPhotoPage extends TestHelper {
 	cameraButton = this.el(tid('edit-photo-camera'));
 	galleryButton = this.el(tid('edit-photo-gallery'));
 
+	defaultAvatar(index: number) {
+		return this.el(tid(`default-avatar-${index}`));
+	}
+
 	async ready() {
 		await this.close.waitForExist();
 	}
