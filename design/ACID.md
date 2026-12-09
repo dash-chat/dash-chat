@@ -28,8 +28,8 @@ is checked against:
 
 ### 1. Completing an acceptance was a one-shot
 
-Joining the direct chat space, recording the contact (`AddContact`) and
-admitting the peer ran in a task spawned while processing the accepting
+Joining the direct chat space and recording the contact (`AddContact`) ran
+in a task spawned while processing the accepting
 operation. A crash after the operation was acknowledged left the projection
 "accepted" with no contact and no joined space, and nothing ran it again.
 
@@ -39,8 +39,11 @@ is recorded. `initialize_stored_topics` starts it for every accepted chat
 whose contact is not recorded yet. Recording the contact is the marker that it
 is done.
 
-Still open inside it: admission (`admit_to_direct_chat`) adds the member and
-then demotes ourselves in two steps, and already carries a `TODO(ACID)`.
+Still open on the acceptor's side: `create_direct_chat_space` adds the member
+and then demotes ourselves in two steps, and already carries a `TODO(ACID)`.
+An acceptor that stops between creating the space and publishing the
+acceptance that names it creates another space on the next try, and the first
+is left unused.
 
 ### 2. Delete-for-me was undone by replay
 
@@ -65,8 +68,8 @@ does for the peer's.
 
 ### 4. A peer's preaccept operation can take the row of our request
 
-`direct_chat_spaces` is keyed by `(peer, space)`. A preaccept operation from
-the peer that names *our* space, reduced before our own request, inserts the
+`contact_requests` is keyed by `(peer, chat)`. A preaccept operation from
+the peer that names *our* placeholder id, reduced before our own request, inserts the
 row with the peer as requester. Our request's insert is then ignored, and
 `record_contact_request` finds no row for us: our request has no
 `requested_at`, so it cannot cross and an acceptance cannot settle.
@@ -75,16 +78,17 @@ row with the peer as requester. Our request's insert is then ignored, and
 
 `record_contact_request` dates every row of a requester, and `contact_request`
 reads one with no order. A peer that sends two requests naming different
-spaces, or a preaccept operation naming another space than its request, can
-leave the two sides on different spaces.
+placeholder ids, or a preaccept operation naming another id than its request,
+leaves several dated rows. The space does not depend on which one is read,
+since the acceptance names it.
 
 ### 6. First settlement wins, so settlement depends on arrival order
 
 `accept_direct_chat` is `INSERT OR IGNORE`. An acceptance settles on the
-requester's space; crossed requests settle on the preferred of the two. The
-two arrive on different topics. No honest sequence produces both, but a peer
-can, and a rebuild that reduces topics in another order can then settle on a
-different space than the live run did.
+space it names, and so does the `AddContact` that records the contact. An
+acceptor only ever names one space, but a peer can send two acceptances
+naming different ones, and a rebuild that reduces them in another order can
+then settle on a different space than the live run did.
 
 ### 7. Replay can publish a duplicate
 

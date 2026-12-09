@@ -77,8 +77,9 @@ export class DirectChatStore {
 	});
 
 	/** The chat that should be shown in place of this one. Normally that is
-	 * this chat itself. It is a different one if the peer and we scanned each
-	 * other, and our direct chat settled on the space the peer created. */
+	 * this chat itself. It is a different one once the peer accepted the
+	 * request we sent them: the chat then moves from the placeholder id of the
+	 * request to the space the peer created for it. */
 	settledChatId = reactive(async (): Promise<ChatId> => {
 		if ((await this.contact()) !== undefined) return this.chatId;
 		const request = await this.outgoingRequest();
