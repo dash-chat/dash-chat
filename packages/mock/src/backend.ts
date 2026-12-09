@@ -586,7 +586,7 @@ export class MockBackend {
 						direct_chat_topic_id: chatIdForDevices(me, peer),
 					},
 				});
-				return undefined;
+				return chatIdForDevices(me, peer);
 			}
 			case 'block_contact':
 				this.deviceGroupOperation({

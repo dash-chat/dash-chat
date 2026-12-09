@@ -111,7 +111,17 @@ export class ChatsStore {
 		const chatIds = new Set<ChatId>();
 		for (const contact of Object.values(contacts)) chatIds.add(contact.chatId);
 		for (const request of requests) chatIds.add(request.chatId);
-		for (const request of outgoing) chatIds.add(request.chatId);
+		for (const request of outgoing) {
+			// Once they are a contact, their chat is already listed above under
+			// the id of its space, which differs from the placeholder id of this
+			// request. Listing the request too would show the chat twice.
+			const agentId = await this.contactsStore.agentForDevice(
+				request.devicePubkey,
+			);
+			if (agentId === undefined || contacts[agentId] === undefined) {
+				chatIds.add(request.chatId);
+			}
+		}
 		return Array.from(chatIds);
 	});
 
