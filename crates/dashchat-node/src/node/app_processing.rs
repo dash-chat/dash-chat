@@ -639,19 +639,7 @@ impl Node {
                         // read-only node (the push extension) leaves this to
                         // the app.
                         let peer = self.sealed_peer(topic_id, author, sealed)?;
-                        let crossed = self
-                            .projection
-                            .requests_crossed(self.device_id(), peer)
-                            .await?;
-                        if crossed
-                            && !self.config.read_only
-                            && self.answers_crossed_requests_with(peer)
-                            && !self.is_accepted_contact(peer).await?
-                        {
-                            if let Some(agent_id) = self.lookup_contact(peer).await? {
-                                self.spawn_crossed_request_accept(agent_id);
-                            }
-                        }
+                        self.answer_crossed_requests_with(peer).await?;
                     }
                     InboxPlaintext::ContactRequestAccept { keybundle, .. } => {
                         // The op must arrive on our private reply topic and be
