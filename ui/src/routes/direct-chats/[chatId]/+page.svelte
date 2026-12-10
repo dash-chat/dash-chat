@@ -104,6 +104,7 @@
 	const peerProfile = useReactivePromise(store.peerProfile);
 	const peerName = useReactivePromise(store.peerName);
 	const contactRequest = useReactivePromise(store.contactRequest);
+	const awaitingAcceptance = useReactiveValue(store.awaitingAcceptance);
 	const messageListData = useReactivePromises(() => [
 		store.groupedEvents(),
 		store.messages.readOnly(),
@@ -724,6 +725,7 @@
 										bind:this={composer}
 										store={store.messages}
 										destinationName={profile ? fullName(profile) : undefined}
+										attachmentsDisabled={$awaitingAcceptance === true}
 										onSent={onMessageSent}
 									/>
 								</div>

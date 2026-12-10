@@ -61,6 +61,8 @@
 		store: MessagesStore;
 		/** Name of the chat, shown in the mobile staged-media page header. */
 		destinationName?: string;
+		/** Leaves the composer with text only: no photos, files or voice notes. */
+		attachmentsDisabled?: boolean;
 		/** Called after a message is successfully sent (e.g. to scroll the chat). */
 		onSent?: (messageHash: Hash) => void;
 	}
@@ -70,6 +72,7 @@
 		placeholder = m.typeMessage(),
 		store,
 		destinationName,
+		attachmentsDisabled = false,
 		onSent,
 	}: Props = $props();
 
@@ -390,7 +393,7 @@
 
 	function onPaste(event: ClipboardEvent) {
 		const files = event.clipboardData?.files;
-		if (!files || files.length === 0) return;
+		if (!files || files.length === 0 || attachmentsDisabled) return;
 		event.preventDefault();
 		stageOrToast(files);
 	}
@@ -412,14 +415,16 @@
 	});
 </script>
 
-<MediaDropOverlay onFiles={stageOrToast} />
+{#if !attachmentsDisabled}
+	<MediaDropOverlay onFiles={stageOrToast} />
+{/if}
 
 {#snippet emojiButton()}
 	<EmojiButton onClick={openEmojiPicker} />
 {/snippet}
 
 {#snippet composerActions()}
-	{#if !editing}
+	{#if !editing && !attachmentsDisabled}
 		{#if theme === 'material'}
 			<!-- Signal gives the inline plus its own HidingLinearLayout, pinned to
 			     the same end as the quick toggle, so neither shifts the other. -->
@@ -496,7 +501,7 @@
 					{#if !isWideScreen.value}
 						<DiscardEditButton onClick={cancelEdit} />
 					{/if}
-				{:else if isMobile && theme === 'ios'}
+				{:else if isMobile && theme === 'ios' && !attachmentsDisabled}
 					<StandaloneAttachButton
 						expanded={showMediaPanel}
 						onClick={toggleMediaPanel}
@@ -543,18 +548,23 @@
 						</div>
 					{:else}
 						<div class="toggle-slot shrink-0">
-							<div class="toggle-child" class:toggle-hidden={!drafting}>
+							<div
+								class="toggle-child"
+								class:toggle-hidden={!drafting && !attachmentsDisabled}
+							>
 								<SendButton onSend={send} disabled={mediaBusy} />
 							</div>
-							<div class="toggle-child" class:toggle-hidden={drafting}>
-								<StandaloneAttachButton
-									expanded={showMediaPanel}
-									onClick={toggleMediaPanel}
-								/>
-							</div>
+							{#if !attachmentsDisabled}
+								<div class="toggle-child" class:toggle-hidden={drafting}>
+									<StandaloneAttachButton
+										expanded={showMediaPanel}
+										onClick={toggleMediaPanel}
+									/>
+								</div>
+							{/if}
 						</div>
 					{/if}
-				{:else}
+				{:else if !attachmentsDisabled}
 					<div
 						class="composer-toggle composer-toggle-smooth flex shrink-0 items-center"
 						class:composer-toggle-hidden={drafting}
