@@ -928,6 +928,12 @@ impl Node {
         Ok(requested.then(|| crate::pending_direct_chat_id(self.device_id(), peer)))
     }
 
+    /// The id `chat` goes by now: a direct chat that was opened under the id
+    /// of its contact request goes by its space once the request is accepted.
+    pub async fn current_chat_id(&self, chat: ChatId) -> anyhow::Result<ChatId> {
+        self.projection.current_chat_id(chat).await
+    }
+
     /// The space of our direct chat with `peer`, which exists once the contact
     /// request between us was accepted.
     pub async fn accepted_direct_chat(
@@ -1544,7 +1550,7 @@ impl Node {
         media: Option<OutgoingMedia>,
         reply: Option<Hash>,
     ) -> Result<Header, SendMessageError> {
-        let chat_id: ChatId = topic.into();
+        let chat_id = self.current_chat_id(topic.into()).await?;
 
         if let Some(target) = reply {
             let valid_ops = self.valid_chat_ops(chat_id).await?;
@@ -1622,7 +1628,7 @@ impl Node {
         target: Hash,
         emoji: Option<String>,
     ) -> anyhow::Result<Header> {
-        let topic = topic.into();
+        let topic = self.current_chat_id(topic.into()).await?;
         let reaction = ChatReaction {
             emoji,
             target: self.op_reference(topic, target).await?,
@@ -1646,7 +1652,7 @@ impl Node {
         edit_hash: Hash,
         message: impl Into<String>,
     ) -> Result<Header, EditMessageError> {
-        let topic = topic.into();
+        let topic = self.current_chat_id(topic.into()).await?;
         let valid_ops = self.valid_chat_ops(topic).await?;
         let now = u64::from(p2panda_core::Timestamp::now());
         EditCandidate {
@@ -1732,6 +1738,21 @@ impl Node {
         self.publish_chat(topic.into(), payload).await
     }
 
+    /// Publish a payload into our device group as written. For testing how
+    /// one written under other circumstances is processed.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn publish_device_group_raw(
+        &self,
+        payload: DeviceGroupPayload,
+    ) -> anyhow::Result<Header> {
+        self.publish(
+            self.device_group_topic(),
+            Payload::DeviceGroup(payload),
+            None,
+        )
+        .await
+    }
+
     /// The operation each reference recorded in a chat names, as
     /// [`Self::resolve_op_reference`] resolves it.
     async fn referenced_ops(&self, chat_id: ChatId) -> anyhow::Result<HashMap<OpReference, Hash>> {
@@ -1778,7 +1799,7 @@ impl Node {
         topic: impl Into<ChatId>,
         target: Hash,
     ) -> Result<Header, DeleteMessageError> {
-        let topic = topic.into();
+        let topic = self.current_chat_id(topic.into()).await?;
         let ops = self.valid_chat_ops(topic).await?;
         let hashes = collect_deletable_edit_chain(&ops, &target)?;
         let now = u64::from(p2panda_core::Timestamp::now());
@@ -1814,7 +1835,7 @@ impl Node {
         topic: impl Into<ChatId>,
         target: Hash,
     ) -> Result<Header, DeleteMessageError> {
-        let chat_id = topic.into();
+        let chat_id = self.current_chat_id(topic.into()).await?;
         let ops = self.valid_chat_ops(chat_id).await?;
         // Resolve to the original message when we can, but fall back to the raw
         // target when its body is gone (already deleted for everyone) — such an
@@ -1847,7 +1868,8 @@ impl Node {
         &self,
         chat_id: impl Into<ChatId>,
     ) -> anyhow::Result<HashMap<Hash, crate::stores::TombstoneReason>> {
-        self.projection.tombstones(chat_id.into().into()).await
+        let chat_id = self.current_chat_id(chat_id.into()).await?;
+        self.projection.tombstones(chat_id.into()).await
     }
 
     /// Publish a delete without validating it. For testing the receiving-side
@@ -2176,8 +2198,8 @@ impl Node {
         // to this device, don't publish a duplicate request or pending marker.
         // Return the existing direct-chat topic id so the caller can navigate
         // there. Once a request expired unanswered, a new scan starts a fresh
-        // exchange; the old reply inbox stays, so a late acceptance of the old
-        // request still lands.
+        // exchange, which replaces the old request: only an acceptance on the
+        // new reply topic counts, and one of the old request is ignored.
         if self
             .is_accepted_contact(contact.device_pubkey)
             .await
@@ -2404,7 +2426,6 @@ impl Node {
                 agent_id.aliased()
             )));
         }
-        self.establish_contact(device_pubkey).await?;
 
         // An acceptance that is sent again has to name the same space.
         let _accepting = self.contact_acceptance.lock().await;
@@ -2430,6 +2451,7 @@ impl Node {
                 agent_id.aliased()
             )));
         }
+        self.establish_contact(device_pubkey).await?;
         let direct_chat_topic = match accepted {
             Some(space) if is_contact => return Ok(space),
             Some(space) => space,
@@ -2736,6 +2758,10 @@ impl Node {
     ) -> Result<(), Error> {
         use crate::payload::ReadMessagesPayload;
 
+        let chat_id = self
+            .current_chat_id(chat_id)
+            .await
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
         let mut messages = Vec::with_capacity(message_hashes.len());
         for hash in message_hashes {
             let reference = self

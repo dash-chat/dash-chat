@@ -670,3 +670,85 @@ async fn accepting_records_the_contact_once() {
         assert_eq!(markers, 1);
     }
 }
+
+/// A caller that has not followed the chat to its space yet still addresses
+/// the placeholder id, also in a write that names a message.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preaccept_message_can_be_acted_on_under_the_placeholder_id_after_accepting() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let chat = request_contact(&bobbi, &alice).await;
+    let kept = bobbi.send_message_raw(chat, "kept".into()).await.unwrap();
+    let gone = bobbi.send_message_raw(chat, "gone".into()).await.unwrap();
+    wait_for_messages(&alice, chat, &["kept", "gone"]).await;
+
+    alice.accept_contact(bobbi.agent_id()).await.unwrap();
+    let space = wait_for_accepted_chat(&alice, &bobbi).await;
+    assert_ne!(space, chat);
+    PollConfig::seconds(20)
+        .wait_for(|| async {
+            let joined = bobbi.is_accepted_contact(alice.device_id()).await.unwrap();
+            joined
+                .then_some(())
+                .ok_or("bobbi has not joined the space yet")
+        })
+        .await
+        .unwrap();
+
+    bobbi
+        .add_reaction(chat, kept.hash(), Some("👍".into()))
+        .await
+        .unwrap();
+    bobbi
+        .delete_message_for_me(chat, gone.hash())
+        .await
+        .unwrap();
+    PollConfig::seconds(20)
+        .wait_for(|| async {
+            let tombstones = bobbi.chat_tombstones(chat).await.unwrap();
+            tombstones
+                .values()
+                .any(|reason| *reason == TombstoneReason::DeletedForMe)
+                .then_some(())
+                .ok_or("the delete for me has not been processed yet")
+        })
+        .await
+        .unwrap();
+}
+
+/// A delete for me written while the request was pending names the
+/// placeholder id. Processed after the chat settled, it still finds its
+/// message in the space.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_delete_for_me_naming_the_placeholder_id_applies_after_accepting() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let chat = request_contact(&bobbi, &alice).await;
+    let first = bobbi.send_message_raw(chat, "first".into()).await.unwrap();
+    wait_for_messages(&alice, chat, &["first"]).await;
+    let message = bobbi.op_reference(chat, first.hash()).await.unwrap();
+
+    alice.accept_contact(bobbi.agent_id()).await.unwrap();
+    let space = wait_for_accepted_chat(&alice, &bobbi).await;
+    wait_for_replayed(&bobbi, space).await;
+
+    bobbi
+        .publish_device_group_raw(DeviceGroupPayload::DeleteForMe(DeleteForMePayload {
+            chat_id: chat,
+            message,
+        }))
+        .await
+        .unwrap();
+    PollConfig::seconds(20)
+        .wait_for(|| async {
+            let tombstones = bobbi.chat_tombstones(space).await.unwrap();
+            (tombstones.len() >= 2)
+                .then_some(())
+                .ok_or(format!("tombstoned in the space: {tombstones:?}"))
+        })
+        .await
+        .unwrap();
+    wait_for_messages(&bobbi, space, &[]).await;
+}

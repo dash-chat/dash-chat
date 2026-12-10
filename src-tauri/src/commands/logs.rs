@@ -238,7 +238,14 @@ pub async fn get_log(
         .into_iter()
         .map(|op| {
             let reference = references.remove(&op.hash);
-            simplify(Some(&node), topic_id, op.hash, op.header, op.body, reference)
+            simplify(
+                Some(&node),
+                topic_id,
+                op.hash,
+                op.header,
+                op.body,
+                reference,
+            )
         })
         .collect::<anyhow::Result<Vec<SimplifiedOperation>>>()
         .map_err(|err| format!("{err:?}"))?;
@@ -255,6 +262,10 @@ pub async fn get_preaccept_ops(
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<Vec<SimplifiedOperation>, String> {
     let node = app_node_manager.get().await?;
+    let chat_id = node
+        .current_chat_id(chat_id)
+        .await
+        .map_err(|err| format!("{err:?}"))?;
     let ops = node
         .preaccept_chat_ops(chat_id)
         .await
