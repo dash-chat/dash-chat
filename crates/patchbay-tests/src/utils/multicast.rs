@@ -13,6 +13,9 @@ pub async fn block_multicast(device: &Device) -> anyhow::Result<()> {
         format!(
             "filter add dev {dev} parent 1: protocol ip u32 match ip dst 224.0.0.0/4 flowid 1:2"
         ),
+        format!(
+            "filter add dev {dev} parent 1: protocol ipv6 u32 match ip6 dst ff00::/8 flowid 1:2"
+        ),
     ] {
         run_on(device, "tc", &args).await?;
     }
