@@ -74,6 +74,8 @@ export interface PreacceptSource {
 	/** The id the chat goes by now: the placeholder of its request until that
 	 * is accepted, the space created for it from then on. */
 	settledChatId: () => ReactivePromise<ChatId>;
+	/** Whether the peer's contact request to us is still unanswered. */
+	requestUnanswered: () => ReactivePromise<boolean>;
 }
 
 // The messages of a single chat, direct or group alike: the message log with
@@ -103,6 +105,14 @@ export class MessagesStore {
 		this.preaccept === undefined
 			? this.chatId
 			: await this.preaccept.settledChatId(),
+	);
+
+	/** Whether messages can be deleted: not those of a contact request we have
+	 * not answered yet. */
+	canDelete = reactive(
+		async () =>
+			this.preaccept === undefined ||
+			!(await this.preaccept.requestUnanswered()),
 	);
 
 	/** The chat's own logs and, in a direct chat, what was written before its

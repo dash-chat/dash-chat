@@ -39,11 +39,15 @@ export class DirectChatStore {
 			messageAckStore,
 			chatId,
 			messagesClient,
-			reactive(async () => await this.isBlocked()),
+			reactive(
+				async () =>
+					(await this.isBlocked()) || (await this.requestUnanswered()),
+			),
 			reactive(async () => []),
 			{
 				ops: () => this.preacceptOps(),
 				settledChatId: () => this.settledChatId(),
+				requestUnanswered: () => this.requestUnanswered(),
 			},
 		);
 	}
@@ -146,6 +150,17 @@ export class DirectChatStore {
 		const contactRequests = await this.contactsStore.contactRequests();
 		return contactRequests.find(request => request.chatId === this.chatId);
 	});
+
+	private requestUnanswered = reactive(
+		async () => (await this.contactRequest()) !== undefined,
+	);
+
+	/** Whether we requested this contact and they have not accepted yet. */
+	awaitingAcceptance = reactive(
+		async () =>
+			(await this.contact()) === undefined &&
+			(await this.outgoingRequest()) !== undefined,
+	);
 
 	groupedEvents = reactive(async () => {
 		const messages = await this.messages.messages();
