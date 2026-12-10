@@ -10,7 +10,7 @@ mod error;
 mod filesystem;
 mod i18n;
 mod logger;
-mod mailbox;
+pub mod mailbox;
 #[cfg(desktop)]
 mod media_drop;
 mod node;
