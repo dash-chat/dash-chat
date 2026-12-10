@@ -81,6 +81,10 @@ iroh-blobs = "0.104.0"
 iroh-relay = "1.4.1"
 
 [patch.crates-io]
+# noq-udp 1.4.0 + sending each datagram on its own link on Android: with
+# mobile data on and a Wi-Fi without internet, datagrams to peers on the Wi-Fi
+# otherwise leave over cellular (dash-chat/noq branch android-on-link-interface)
+noq-udp = { git = "https://github.com/dash-chat/noq", rev = "5d3591d8a3e2515e6a7df53d0c75645e4e8e9028" }
 # tao 0.37.1 + tauri-apps/tao#1376: forwards the URL that cold-launches the iOS
 # app, which tao drops on the scene lifecycle (dash-chat/tao branch dashchat)
 tao = { git = "https://github.com/dash-chat/tao", rev = "69ae7dba9271dc05e5746e2e7fff8997bd5c77b9" }

@@ -6784,10 +6784,10 @@ dependencies = [
 [[package]]
 name = "noq-udp"
 version = "1.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8d0160422832eea1cc11c34be04ee6d5a046452b0b46cfb14695d55a1f24c954"
+source = "git+https://github.com/dash-chat/noq?rev=5d3591d8a3e2515e6a7df53d0c75645e4e8e9028#5d3591d8a3e2515e6a7df53d0c75645e4e8e9028"
 dependencies = [
  "cfg_aliases",
+ "if-addrs",
  "libc",
  "socket2 0.6.5",
  "tracing",
