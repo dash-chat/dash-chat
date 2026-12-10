@@ -2154,13 +2154,11 @@ impl Node {
         Ok(())
     }
 
-    /// Register the shared, idempotent state for a contact identified by their
-    /// device pubkey:
-    /// - register the contact as a bootstrap peer, and
-    /// - stop restoring their inbox our own request was sent to.
+    /// Register a contact, identified by their device pubkey, as a bootstrap
+    /// peer. Safe to call repeatedly.
     ///
-    /// Safe to call repeatedly, so both the initiating `add_contact` path and the
-    /// inbox request/ack handlers can call it.
+    /// The inbox our own request was sent to stays until the contact is
+    /// recorded: what we write before that still goes into our preaccept log.
     pub(crate) async fn establish_contact(&self, device_id: DeviceId) -> Result<(), Error> {
         // Register the contact as a bootstrap so p2panda discovery can reach it
         // directly over the internet (relay + pkarr), rather than depending on a
@@ -2168,10 +2166,6 @@ impl Node {
         self.register_bootstrap_node(*device_id)
             .await
             .map_err(|e| Error::RegisterBootstrap(e.to_string()))?;
-        self.local_store
-            .remove_requested_inbox_topics_of(device_id)
-            .await
-            .map_err(|e| Error::RemoveActiveInbox(format!("{e}")))?;
         Ok(())
     }
 
@@ -2478,7 +2472,7 @@ impl Node {
             );
         }
 
-        self.complete_acceptance_in(agent_id, direct_chat_topic)
+        self.complete_acceptance_in(device_pubkey, agent_id, direct_chat_topic)
             .await
             .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
         Ok(direct_chat_topic)
@@ -2502,25 +2496,31 @@ impl Node {
                 peer.aliased()
             );
         };
-        self.complete_acceptance_in(agent_id, direct_chat_id).await
+        self.complete_acceptance_in(peer, agent_id, direct_chat_id)
+            .await
     }
 
     async fn complete_acceptance_in(
         &self,
+        peer: DeviceId,
         agent_id: AgentId,
         direct_chat_id: DirectChatId,
     ) -> anyhow::Result<()> {
         let _completing = self.accept_completion.lock().await;
-        if self.accepted_contact_agent_ids().await?.contains(&agent_id) {
-            return Ok(());
+        if !self.accepted_contact_agent_ids().await?.contains(&agent_id) {
+            self.join_space(direct_chat_id).await?;
+            self.publish_add_contact(agent_id, direct_chat_id).await?;
+            // Our admission may have been processed before the contact was recorded.
+            self.spawn_missing_profile_push(direct_chat_id);
+            // Messages they sent before we recorded the acceptance were processed
+            // but dropped by the ack filter; now that they are a contact, cover them.
+            self.mark_ack_topic_dirty(direct_chat_id);
         }
-        self.join_space(direct_chat_id).await?;
-        self.publish_add_contact(agent_id, direct_chat_id).await?;
-        // Our admission may have been processed before the contact was recorded.
-        self.spawn_missing_profile_push(direct_chat_id);
-        // Messages they sent before we recorded the acceptance were processed
-        // but dropped by the ack filter; now that they are a contact, cover them.
-        self.mark_ack_topic_dirty(direct_chat_id);
+        // Only now that we write into the space do we stop serving the inbox
+        // our own request and preaccept log were sent to.
+        self.local_store
+            .remove_requested_inbox_topics_of(peer)
+            .await?;
         Ok(())
     }
 
