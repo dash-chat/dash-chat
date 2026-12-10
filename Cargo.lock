@@ -8055,12 +8055,14 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ctor",
+ "dash-chat",
  "dashchat-node",
  "dashchat-utils",
  "mailbox-client",
  "mailbox-server",
  "p2panda",
  "patchbay",
+ "tempfile",
  "tokio",
 ]
 

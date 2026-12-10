@@ -9,6 +9,7 @@
 //! the default profile leaves this crate out.
 #![cfg(all(test, target_os = "linux"))]
 
+mod hub_host_changes_network;
 mod lan_delivery_after_relay_only_address;
 mod lan_without_internet;
 mod photo_delivery_slow_peer;

@@ -20,7 +20,12 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt install build-essential libssl-dev iproute2 nftables
+          sudo apt install build-essential libssl-dev iproute2 nftables \
+            libwebkit2gtk-4.1-dev \
+            libxdo-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libasound2-dev
 
       - name: Setup Rust
         uses: actions-rust-lang/setup-rust-toolchain@v1
