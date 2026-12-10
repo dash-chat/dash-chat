@@ -792,10 +792,12 @@ impl Node {
             }
         }
 
-        if let Some(peer) = self
-            .preaccept_replay_peer(topic, author, preaccept_peer)
-            .await?
-        {
+        // An operation written in a preaccept log may need replaying.
+        let replay_peer = match preaccept_peer {
+            Some(peer) => Some(peer),
+            None => self.replayed_message_author(topic, author).await?,
+        };
+        if let Some(peer) = replay_peer {
             self.spawn_preaccept_replay(peer);
         }
 
@@ -934,19 +936,16 @@ impl Node {
         });
     }
 
-    /// The peer whose preaccept messages should be looked at again now that
-    /// this operation was processed, if any. There are two cases: the
-    /// operation was written in a preaccept log and may need replaying, or
-    /// the peer wrote it in our direct chat and it may be the last of their
-    /// replayed messages that we were waiting for.
-    async fn preaccept_replay_peer(
+    /// The peer who wrote an operation in our direct chat with them, if
+    /// `topic` is one. It may be the last of their replayed preaccept
+    /// messages that we were waiting for.
+    async fn replayed_message_author(
         &self,
         topic: TopicId,
         author: DeviceId,
-        preaccept_peer: Option<DeviceId>,
     ) -> anyhow::Result<Option<DeviceId>> {
-        if preaccept_peer.is_some() || author == self.device_id() {
-            return Ok(preaccept_peer);
+        if author == self.device_id() {
+            return Ok(None);
         }
         let peer = self
             .projection
