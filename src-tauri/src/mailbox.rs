@@ -258,8 +258,6 @@ async fn exchange_addrs(node: &dashchat_node::Node, id: &str, addr: SocketAddr) 
     )
     .await
     {
-        // The hub we host ourselves: there is no address to exchange.
-        Ok(health) if health.endpoint_addr.id == node.endpoint_id() => return true,
         Ok(health) => match node.insert_peer_addr(health.endpoint_addr).await {
             Ok(()) => true,
             Err(err) => {

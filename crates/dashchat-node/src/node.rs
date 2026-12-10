@@ -765,6 +765,11 @@ impl Node {
             );
             return Ok(());
         }
+        // Our own address is not a peer's: kept as one, it would replace the one
+        // this node signs.
+        if addr.id == self.endpoint_id() {
+            return Ok(());
+        }
 
         let (reply_tx, reply_rx) = oneshot::channel();
         self.actor_tx
