@@ -435,6 +435,25 @@ impl OpProjection {
         Ok(StableChatId::new(stable.unwrap_or(chat)))
     }
 
+    /// The space of every accepted direct chat, with the id the frontend
+    /// knows that chat by.
+    pub async fn stable_ids_of_spaces(&self) -> anyhow::Result<HashMap<TopicId, StableChatId>> {
+        type Id = Topic<crate::topic::kind::Untyped>;
+        let rows: Vec<(Id, Id)> = sqlx::query_as(
+            "SELECT a.space_id, d.stable_id FROM accepted_direct_chats a
+             JOIN direct_chats d ON d.peer_device_id = a.peer_device_id",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(space, stable)| {
+                let stable = ChatId::from_topic_id(TopicId::from(stable));
+                (TopicId::from(space), StableChatId::new(stable))
+            })
+            .collect())
+    }
+
     /// Record the id the frontend knows our direct chat with `peer` by,
     /// unless one is recorded already. It never changes afterwards.
     async fn record_direct_chat(&self, my_device: DeviceId, peer: DeviceId) -> anyhow::Result<()> {
@@ -1971,6 +1990,10 @@ mod tests {
         assert_eq!(db.stable_chat_id(space).await.unwrap(), stable);
         assert_eq!(db.current_chat_id(stable.named()).await.unwrap(), space);
         assert_eq!(db.stable_chat_id(group).await.unwrap().named(), group);
+        assert_eq!(
+            db.stable_ids_of_spaces().await.unwrap(),
+            HashMap::from([(space.into(), stable)])
+        );
     }
 
     #[tokio::test]

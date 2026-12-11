@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use async_rx::StreamExt as _;
 use async_stream::stream;
-use dashchat_node::{topic::TopicId, Log};
+use dashchat_node::{topic::TopicId, Log, Node};
 use futures::{Stream, StreamExt};
 use mailbox_client::{MailboxConnectionHealth, MailboxId};
 use mailboxes_manager::OperationSyncState;
@@ -79,10 +79,32 @@ pub fn mailbox_subscribe_sync_state(
                 }
             };
             for await state in WatchStream::new(watch) {
-                yield state;
+                yield frontend_sync_state(&node, state).await;
             }
         }
     })
+}
+
+/// `state` with every direct chat under the id the frontend knows it by. A
+/// mailbox files the chat's logs under its space.
+async fn frontend_sync_state(
+    node: &Node,
+    state: OperationSyncState<TopicId, Log>,
+) -> OperationSyncState<TopicId, Log> {
+    let stable_ids = match node.projection.stable_ids_of_spaces().await {
+        Ok(stable_ids) => stable_ids,
+        Err(err) => {
+            log::error!("Failed to load the ids the frontend knows direct chats by: {err:?}");
+            return state;
+        }
+    };
+    state
+        .into_iter()
+        .map(|(topic, logs)| match stable_ids.get(&topic) {
+            Some(stable) => (stable.to_frontend(), logs),
+            None => (topic, logs),
+        })
+        .collect()
 }
 
 const SYNC_STATE_RETRY: Duration = Duration::from_millis(500);

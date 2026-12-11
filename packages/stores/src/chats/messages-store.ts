@@ -71,9 +71,6 @@ export type Bodyless = {
 export interface PreacceptSource {
 	/** The operations of both sides' preaccept logs. */
 	ops: () => ReactivePromise<SimplifiedOperation<Payload>[]>;
-	/** The id the chat goes by now: the placeholder of its request until that
-	 * is accepted, the space created for it from then on. */
-	settledChatId: () => ReactivePromise<ChatId>;
 	/** Whether the peer's contact request to us is still unanswered. */
 	requestUnanswered: () => ReactivePromise<boolean>;
 }
@@ -99,14 +96,6 @@ export class MessagesStore {
 		this.preaccept === undefined ? [] : await this.preaccept.ops(),
 	);
 
-	/** The id to read and write the chat under, which for a direct chat opened
-	 * before its request was accepted stops being `chatId` once it is. */
-	private settledChatId = reactive(async () =>
-		this.preaccept === undefined
-			? this.chatId
-			: await this.preaccept.settledChatId(),
-	);
-
 	/** Whether messages can be deleted: not those of a contact request we have
 	 * not answered yet. */
 	canDelete = reactive(
@@ -119,9 +108,7 @@ export class MessagesStore {
 	 * contact request was accepted. A preaccept operation republished into the
 	 * chat keeps its reference, and counts once, as the chat's copy. */
 	ops = reactive(async () => {
-		const logs = await this.logsStore.logsForAllAuthors(
-			await this.settledChatId(),
-		);
+		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
 		return withPreacceptOps(
 			Object.values(logs).flat(),
 			await this.preacceptOps(),
@@ -163,8 +150,7 @@ export class MessagesStore {
 
 	messages = reactive(async () => {
 		const causalOps = await this.causalOps();
-		const chatId = await this.settledChatId();
-		const tombstones = await this.tombstoneStore.tombstones(chatId);
+		const tombstones = await this.tombstoneStore.tombstones(this.chatId);
 		const deviceAgents = await this.contactsStore.agentsForDevices(
 			await this.devices(),
 		);
@@ -191,7 +177,7 @@ export class MessagesStore {
 				continue;
 			}
 			message.deliveryStatus = await this.messageAckStore.deliveryStatus(
-				chatId,
+				this.chatId,
 				message.author,
 				message.logId,
 				message.seqNum,
@@ -286,13 +272,12 @@ export class MessagesStore {
 			await this.contactsStore.devicesStore.myDeviceGroupTopic();
 		const readHashes: Set<Hash> = new Set();
 		const referenced = referencedHashes(await this.causalOps());
-		const chatId = await this.settledChatId();
 
 		for (const [_, ops] of Object.entries(myDeviceGroupTopic)) {
 			for (const op of ops) {
 				if (
 					op.body?.payload?.type === 'ReadMessages' &&
-					op.body.payload.payload.chat_id === chatId
+					op.body.payload.payload.chat_id === this.chatId
 				) {
 					for (const message of op.body.payload.payload.messages) {
 						const hash = referenced[opReferenceKey(message)];
@@ -338,7 +323,7 @@ export class MessagesStore {
 			reply = currentVersion(fresh).hash;
 		}
 		return this.client.sendMessage(
-			await this.settledChatId(),
+			this.chatId,
 			input.message,
 			input.media,
 			reply,
@@ -346,14 +331,11 @@ export class MessagesStore {
 	}
 
 	async markAsRead(messageHashes: Hash[]): Promise<void> {
-		await this.client.markMessagesRead(
-			await this.settledChatId(),
-			messageHashes,
-		);
+		await this.client.markMessagesRead(this.chatId, messageHashes);
 	}
 
 	async sendReaction(target: Hash, emoji: string | null) {
-		await this.client.sendReaction(await this.settledChatId(), target, emoji);
+		await this.client.sendReaction(this.chatId, target, emoji);
 	}
 
 	async toggleReaction(message: Message, emoji: string) {
@@ -369,11 +351,7 @@ export class MessagesStore {
 		// edit that arrived mid-compose is chained from, not forked off.
 		const fresh = (await this.messages())[message.hash] ?? message;
 		const current = currentVersion(fresh);
-		return this.client.editMessage(
-			await this.settledChatId(),
-			current.hash,
-			newText,
-		);
+		return this.client.editMessage(this.chatId, current.hash, newText);
 	}
 
 	async deleteMessageForEveryone(message: Message): Promise<Hash> {
@@ -381,19 +359,13 @@ export class MessagesStore {
 		// predate an edit that arrived since.
 		const fresh = (await this.messages())[message.hash] ?? message;
 		const current = currentVersion(fresh);
-		return this.client.deleteMessageForEveryone(
-			await this.settledChatId(),
-			current.hash,
-		);
+		return this.client.deleteMessageForEveryone(this.chatId, current.hash);
 	}
 
 	async deleteMessageForMe(message: Message): Promise<Hash> {
 		// The whole message is deleted regardless of which version is shown, so
 		// target the original op; the backend tombstones its edit chain.
-		return this.client.deleteMessageForMe(
-			await this.settledChatId(),
-			message.hash,
-		);
+		return this.client.deleteMessageForMe(this.chatId, message.hash);
 	}
 }
 
