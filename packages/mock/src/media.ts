@@ -7,6 +7,12 @@ function hashOf(description: unknown): Hash {
 	return blakejs.blake2bHex(JSON.stringify(description), undefined, 32);
 }
 
+// The backend decrypts media before the app sees it, so nothing reads these.
+const MOCK_ENCRYPTION = {
+	group_secret_id: '00'.repeat(32),
+	nonce: '00'.repeat(24),
+};
+
 export function photo(name: string): MediaMetadata {
 	return {
 		kind: 'Photo',
@@ -16,6 +22,7 @@ export function photo(name: string): MediaMetadata {
 		width: 1200,
 		height: 900,
 		hash: hashOf(['Photo', name]),
+		...MOCK_ENCRYPTION,
 	};
 }
 
@@ -30,6 +37,7 @@ export function file(
 		mime_type: mimeType,
 		size,
 		hash: hashOf(['File', name, mimeType, size]),
+		...MOCK_ENCRYPTION,
 	};
 }
 
@@ -41,5 +49,6 @@ export function voiceNote(durationMs: number): MediaMetadata {
 		duration_ms: durationMs,
 		waveform: new Uint8Array(48).fill(90),
 		hash: hashOf(['VoiceNote', durationMs]),
+		...MOCK_ENCRYPTION,
 	};
 }

@@ -577,6 +577,34 @@ scene('direct-chat-waiting-for-profile', {
 	route: directChatPath(STRANGER),
 });
 
+scene('direct-chat-awaiting-acceptance', {
+	backend: () => {
+		const backend = demoBackend();
+		backend.deviceGroupOperation(
+			{
+				type: 'PendingContactRequest',
+				payload: {
+					device_pubkey: STRANGER.deviceId,
+					profile_name: 'Frank Moore',
+					direct_chat_topic_id: directChatId(STRANGER),
+				},
+			},
+			minutesAgo(1),
+		);
+		return backend;
+	},
+	route: directChatPath(STRANGER),
+});
+
+scene('direct-chat-undecryptable-message', {
+	backend: () => {
+		const backend = demoBackend();
+		backend.undecryptableOperation(ALICE, directChatId(ALICE), minutesAgo(1));
+		return backend;
+	},
+	route: chat,
+});
+
 scene('profile-names', {
 	backend: demoBackend,
 	route: chat,
