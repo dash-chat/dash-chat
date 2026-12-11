@@ -1,4 +1,7 @@
+use std::path::PathBuf;
+
 use crate::node::AppNodeManager;
+use dashchat_utils::local_hub::LocalHubRegistry;
 use mailbox_local_server::LocalMailboxServer;
 use tauri::{AppHandle, Manager, Runtime};
 use tokio::sync::Mutex;
@@ -20,8 +23,26 @@ pub async fn start_local_mailbox<R: Runtime>(handle: &AppHandle<R>) -> anyhow::R
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
     let local_hub_registry = app_node_manager.local_hub_registry();
-    let endpoint = node.iroh_endpoint().await?;
     let path = FileSystem::new(handle)?.local_mailbox_db_path();
+
+    let server = host_local_mailbox(&node, local_hub_registry, path).await?;
+
+    *guard = Some(server);
+
+    log::info!("Started local mailbox");
+
+    Ok(())
+}
+
+/// A local mailbox that shares `node`'s iroh endpoint and blob store, so its
+/// EndpointId equals the node's and relayed blobs are served from the same
+/// store. `local_hub_registry` must be the handle the node's config holds.
+pub async fn host_local_mailbox(
+    node: &dashchat_node::Node,
+    local_hub_registry: LocalHubRegistry,
+    db_path: PathBuf,
+) -> anyhow::Result<LocalMailboxServer> {
+    let endpoint = node.iroh_endpoint().await?;
 
     let (peer_addr_tx, mut peer_addr_rx) = tokio::sync::mpsc::unbounded_channel();
     let node_for_peer_addrs = node.clone();
@@ -33,12 +54,9 @@ pub async fn start_local_mailbox<R: Runtime>(handle: &AppHandle<R>) -> anyhow::R
         }
     });
 
-    // The in-process mailbox shares the node's iroh endpoint and blob store, so
-    // its EndpointId equals the node's and relayed blobs are served from the same
-    // store.
     let blob_sync = node.blob_sync_optional().expect("blob sync is enabled");
-    let server = mailbox_local_server::spawn_local_mailbox_server(
-        path,
+    mailbox_local_server::spawn_local_mailbox_server(
+        db_path,
         mailbox_local_server::BlobSyncConfig {
             protocol: blob_sync.blobs.clone(),
             downloader: blob_sync.downloader(),
@@ -49,13 +67,7 @@ pub async fn start_local_mailbox<R: Runtime>(handle: &AppHandle<R>) -> anyhow::R
         peer_addr_tx,
         local_hub_registry,
     )
-    .await?;
-
-    *guard = Some(server);
-
-    log::info!("Started local mailbox");
-
-    Ok(())
+    .await
 }
 
 pub async fn stop_local_mailbox<R: Runtime>(handle: &AppHandle<R>) -> anyhow::Result<()> {

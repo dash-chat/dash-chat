@@ -13,7 +13,8 @@ use tokio::sync::{Mutex, mpsc::Receiver};
 use mailbox_client::MailboxClient;
 
 use crate::{
-    AgentId, DeviceGroupPayload, NodeConfig, Notification, Payload, Profile, ReportContactPayload,
+    AgentId, ChatId, DeviceGroupPayload, NodeConfig, Notification, Payload, Profile,
+    ReportContactPayload,
     filesystem::Filesystem,
     mailbox::MailboxOperation,
     node::Node,
@@ -140,6 +141,29 @@ impl TestNode {
 
     pub async fn clear_mailboxes(&self) {
         self.node.mailboxes.clear().await;
+    }
+
+    pub async fn wait_for_message(
+        &self,
+        chat: ChatId,
+        text: &str,
+        timeout: Duration,
+    ) -> anyhow::Result<()> {
+        PollConfig {
+            poll_interval: Duration::from_millis(100),
+            poll_timeout: timeout,
+        }
+        .wait_for(|| async {
+            self.get_messages(chat)
+                .await
+                .unwrap()
+                .iter()
+                .any(|m| m.content.message() == text)
+                .then_some(())
+                .ok_or("not received yet")
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("{text:?} not received within {timeout:?}: {e:?}"))
     }
 
     pub fn behavior(&self) -> Behavior {

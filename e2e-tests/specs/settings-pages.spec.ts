@@ -52,6 +52,21 @@ describe('Settings pages', () => {
 		await agent.settingsPage.ready();
 	});
 
+	it('sets one of the default avatar icons', async () => {
+		await agent.settingsPage.profileLink.click();
+		await agent.profilePage.ready();
+		await agent.profilePage.editPhoto.click();
+		await agent.editPhotoPage.ready();
+		await agent.editPhotoPage.pickDefaultAvatar(2);
+		const picked = await agent.editPhotoPage.avatar.imageSrc();
+		expect(picked).toMatch(/^data:image\/png;base64,/);
+		await agent.editPhotoPage.save();
+		await agent.profilePage.ready();
+		expect(await agent.profilePage.avatar.imageSrc()).toBe(picked);
+		await agent.profilePage.back.click();
+		await agent.settingsPage.ready();
+	});
+
 	it('opens the appearance page', async () => {
 		await agent.settingsPage.appearanceLink.click();
 		await agent.appearancePage.ready();

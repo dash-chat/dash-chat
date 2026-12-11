@@ -1,4 +1,4 @@
-use dashchat_utils::SeqNum;
+use dashchat_utils::{HttpClient, SeqNum};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use mailbox_server::{
 use crate::blobs::blob_delivery::BlobDelivery;
 use crate::{
     BlobReader, BlobUploadError, BlobUploadLifecycle, FetchRequest, FetchResponse,
-    FetchTopicResponse, HTTP_CLIENT, IrohPusher, MailboxClient, MailboxId, MailboxItem, MailboxKey,
+    FetchTopicResponse, IrohPusher, MailboxClient, MailboxId, MailboxItem, MailboxKey,
     PublishResponse, UnfetchedBlobTracker, blob_transfer_timeout,
 };
 
@@ -18,6 +18,7 @@ use crate::{
 pub struct ToyMailboxClient<Item: MailboxItem> {
     id: MailboxId,
     base_url: String,
+    http: Arc<HttpClient>,
     sender_pubkey: iroh::EndpointId,
     tracker: std::sync::Arc<dyn UnfetchedBlobTracker>,
     blob_reader: Option<std::sync::Arc<dyn BlobReader>>,
@@ -33,10 +34,12 @@ impl<Item: MailboxItem> ToyMailboxClient<Item> {
         sender_pubkey: iroh::EndpointId,
         tracker: std::sync::Arc<dyn UnfetchedBlobTracker>,
         lifecycle: std::sync::Arc<dyn BlobUploadLifecycle>,
+        http: Arc<HttpClient>,
     ) -> Self {
         Self {
             id,
             base_url: base_url.into(),
+            http,
             sender_pubkey,
             tracker,
             blob_reader: None,
@@ -125,7 +128,8 @@ impl<Item: MailboxItem> MailboxClient<Item> for ToyMailboxClient<Item> {
             sender_pubkey: Some(self.sender_pubkey),
             signature: Vec::new(),
         };
-        let response = HTTP_CLIENT
+        let response = self
+            .http
             .post(format!("{}/blips/store", self.base_url))
             .json(&request)
             .send()
@@ -168,7 +172,8 @@ impl<Item: MailboxItem> MailboxClient<Item> for ToyMailboxClient<Item> {
             expect_upload,
             signature: Vec::new(),
         };
-        let response = HTTP_CLIENT
+        let response = self
+            .http
             .post(format!("{}/blobs/register-hashes", self.base_url))
             .json(&request)
             .send()
@@ -184,7 +189,7 @@ impl<Item: MailboxItem> MailboxClient<Item> for ToyMailboxClient<Item> {
 
     async fn has_blob(&self, hash: iroh_blobs::Hash) -> Result<bool, anyhow::Error> {
         let url = format!("{}/blobs/{hash}/stored", self.base_url);
-        let response = HTTP_CLIENT.get(url).send().await?;
+        let response = self.http.get(url).send().await?;
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
@@ -195,7 +200,8 @@ impl<Item: MailboxItem> MailboxClient<Item> for ToyMailboxClient<Item> {
     }
 
     async fn upload_blob(&self, bytes: bytes::Bytes) -> Result<(), BlobUploadError> {
-        let response = HTTP_CLIENT
+        let response = self
+            .http
             .post(format!("{}/blobs/upload", self.base_url))
             .timeout(blob_transfer_timeout(bytes.len() as u64))
             .body(bytes)
@@ -228,7 +234,8 @@ impl<Item: MailboxItem> MailboxClient<Item> for ToyMailboxClient<Item> {
     }
 
     async fn report(&self, request: reporting::ReportRequest) -> Result<(), anyhow::Error> {
-        let response = HTTP_CLIENT
+        let response = self
+            .http
             .post(format!("{}/report", self.base_url))
             .json(&request)
             .send()
@@ -261,7 +268,8 @@ impl<Item: MailboxItem> MailboxClient<Item> for ToyMailboxClient<Item> {
         }
 
         let get_request = GetBlipsRequest { topics };
-        let response = HTTP_CLIENT
+        let response = self
+            .http
             .post(format!("{}/blips/get", self.base_url))
             .json(&get_request)
             .send()
@@ -338,6 +346,34 @@ impl<Item: MailboxItem> ToyMailboxClient<Item> {
     }
 }
 
+/// A mailbox server's canonical id (its EndpointId) and dialing address, as
+/// reported by its `/health` endpoint.
+pub struct MailboxHealth {
+    pub mailbox_id: MailboxId,
+    pub endpoint_addr: iroh::EndpointAddr,
+}
+
+/// Fetch a mailbox server's `/health` response: its canonical MailboxId (the
+/// base64url-no-pad EndpointId) and its dialing address (relay + direct
+/// addresses) for the p2panda address book.
+pub async fn fetch_mailbox_health(
+    http: &HttpClient,
+    base_url: &str,
+) -> anyhow::Result<MailboxHealth> {
+    let url = format!("{}/health", base_url.trim_end_matches('/'));
+    let resp = http
+        .get(&url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<mailbox_server::HealthResponse>()
+        .await?;
+    Ok(MailboxHealth {
+        mailbox_id: resp.endpoint_id,
+        endpoint_addr: resp.endpoint_addr,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
@@ -352,6 +388,7 @@ mod tests {
             iroh::SecretKey::from_bytes(&[3; 32]).public(),
             std::sync::Arc::new(crate::NoopUnfetchedBlobTracker),
             crate::testing::noop_upload_lifecycle(),
+            std::sync::Arc::new(dashchat_utils::http_client().unwrap()),
         )
     }
 
@@ -662,6 +699,7 @@ mod tests {
             iroh::SecretKey::from_bytes(&[3; 32]).public(),
             std::sync::Arc::new(crate::NoopUnfetchedBlobTracker),
             crate::testing::noop_upload_lifecycle(),
+            std::sync::Arc::new(dashchat_utils::http_client().unwrap()),
         )
         .with_blob_reader(std::sync::Arc::new(StubReader(data.clone())));
 

@@ -16,8 +16,6 @@ use mailbox_server::FetchConfig;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
-pub mod media;
-
 /// Short blob-fetch grace window for tests, so the mailbox's fetch backstop
 /// fires quickly instead of waiting out the production default.
 pub const TEST_UPLOAD_GRACE: Duration = Duration::from_millis(500);
@@ -58,56 +56,6 @@ pub async fn spawn_relay_mailbox(
     });
 
     server
-}
-
-/// A standalone mailbox server with its own iroh endpoint and blob store, as
-/// the cloud mailbox runs. Stops when dropped.
-pub struct StandaloneMailbox {
-    pub url: String,
-    pub id: mailbox_client::MailboxId,
-    pub endpoint_addr: iroh::EndpointAddr,
-    _dir: tempfile::TempDir,
-    _stop: tokio::sync::oneshot::Sender<()>,
-}
-
-pub async fn spawn_standalone_mailbox() -> StandaloneMailbox {
-    spawn_standalone_mailbox_on(std::net::Ipv4Addr::LOCALHOST.into()).await
-}
-
-/// A standalone mailbox reachable at `ip`, for a mailbox other hosts dial.
-pub async fn spawn_standalone_mailbox_on(ip: std::net::IpAddr) -> StandaloneMailbox {
-    let dir = tempfile::tempdir().unwrap();
-    let db_path = dir.path().join("mailbox.redb");
-    let listener = tokio::net::TcpListener::bind((ip, 0)).await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    tokio::spawn(async move {
-        let signal = async move {
-            let _ = stopped.await;
-        };
-        if let Err(err) = mailbox_server::spawn_server(
-            db_path,
-            listener,
-            *dashchat_utils::NETWORK_ID,
-            None,
-            signal,
-        )
-        .await
-        {
-            tracing::error!("standalone test mailbox failed: {err:?}");
-        }
-    });
-    wait_for_mailbox_health(&url).await;
-    let health = dashchat_node::mailbox::fetch_mailbox_health(&url)
-        .await
-        .unwrap();
-    StandaloneMailbox {
-        url,
-        id: health.mailbox_id,
-        endpoint_addr: health.endpoint_addr,
-        _dir: dir,
-        _stop: stop,
-    }
 }
 
 /// A TCP proxy in front of a mailbox's HTTP port, standing in for a sender's
@@ -212,6 +160,7 @@ pub fn app_mailbox_client(
         node.endpoint_id(),
         node.unfetched_blob_tracker(),
         node.mailboxes.upload_tracker(),
+        node.http_client(),
     )
     .with_blob_reader(node.blob_reader())
 }
@@ -227,5 +176,6 @@ pub fn inspection_client(
         iroh::SecretKey::generate().public(),
         Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
         mailbox_client::testing::noop_upload_lifecycle(),
+        std::sync::Arc::new(dashchat_utils::http_client().unwrap()),
     )
 }

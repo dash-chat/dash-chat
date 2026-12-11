@@ -140,13 +140,14 @@ export async function pickNativeFiles(opts: {
 export function openFileInput(attrs: {
 	accept?: string;
 	multiple?: boolean;
-	capture?: boolean;
+	capture?: '' | 'user';
 }): Promise<FileList | null> {
 	return new Promise(resolve => {
 		const input = document.createElement('input');
 		input.type = 'file';
 		if (attrs.accept) input.accept = attrs.accept;
-		if (attrs.capture) input.setAttribute('capture', '');
+		if (attrs.capture !== undefined)
+			input.setAttribute('capture', attrs.capture);
 		input.multiple = attrs.multiple ?? false;
 		input.style.display = 'none';
 

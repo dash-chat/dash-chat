@@ -1,6 +1,7 @@
 mod behavior;
 mod introduce;
 mod mailbox;
+pub mod media;
 mod test_node;
 
 pub use introduce::*;
