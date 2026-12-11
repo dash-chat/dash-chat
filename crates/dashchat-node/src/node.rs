@@ -1721,6 +1721,17 @@ impl Node {
         Ok(resolved.into_iter().next())
     }
 
+    /// Publish any chat operation the way a message is published. For testing
+    /// how the receiving side handles one its author should not have sent.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn publish_chat_raw(
+        &self,
+        topic: impl Into<ChatId>,
+        payload: ChatPayload,
+    ) -> anyhow::Result<Header> {
+        self.publish_chat(topic.into(), payload).await
+    }
+
     /// The operation each reference recorded in a chat names, as
     /// [`Self::resolve_op_reference`] resolves it.
     async fn referenced_ops(&self, chat_id: ChatId) -> anyhow::Result<HashMap<OpReference, Hash>> {

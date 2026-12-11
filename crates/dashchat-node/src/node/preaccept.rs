@@ -113,6 +113,9 @@ impl Node {
         let Ok(Payload::Chat(payload)) = Payload::from_bytes(&plaintext) else {
             return Ok(None);
         };
+        if !payload.allowed_before_accept() {
+            return Ok(None);
+        }
         let peer = self.sealed_peer(topic, author, sealed)?;
         Ok(Some(PreacceptOp {
             chat_id: crate::pending_direct_chat_id(self.device_id(), peer),

@@ -455,6 +455,37 @@ async fn a_request_written_after_the_others_expired_replaces_it() {
     wait_for_messages(&alice, space, &["hello"]).await;
 }
 
+/// Someone whose request is not accepted can only write what a person writes
+/// in a chat. Anything else in their preaccept log is ignored, like an
+/// introduction of agents, which would otherwise mark the chat as a group.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_preaccept_log_only_carries_what_a_person_writes() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let chat = request_contact(&bobbi, &alice).await;
+    let agents = [(bobbi.device_id(), alice.agent_id())].into();
+    bobbi
+        .publish_chat_raw(chat, ChatPayload::IntroduceAgents { agents })
+        .await
+        .unwrap();
+    bobbi.send_message_raw(chat, "hello".into()).await.unwrap();
+
+    wait_for_messages(&alice, chat, &["hello"]).await;
+    assert_eq!(
+        alice.lookup_contact(bobbi.device_id()).await.unwrap(),
+        Some(bobbi.agent_id())
+    );
+    assert!(
+        !alice
+            .projection
+            .get_group_chat_ids()
+            .await
+            .unwrap()
+            .contains(&chat)
+    );
+}
+
 /// What the deletes `author` published into the space target, as the
 /// frontend reads them from the log.
 async fn space_delete_targets(
