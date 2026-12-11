@@ -22,7 +22,7 @@ use crate::membership::{action_adds_member, membership_action};
 use crate::node::streams::{Space, TopicStreams};
 #[cfg(feature = "testing")]
 use crate::testing::TestNode;
-use crate::{HashFnId, OpReference, StableChatId};
+use crate::{ChatRef, HashFnId, OpReference};
 use aliased::Aliasing;
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
@@ -720,9 +720,6 @@ impl Node {
     }
 
     /// An inbox message as the frontend reads it, if this device can open it.
-    /// A contact request someone sent us does not name a chat, so it comes
-    /// with the id our chat with them goes by while the request is pending,
-    /// as `direct_chat_id`.
     pub fn readable_inbox_message(
         &self,
         topic: TopicId,
@@ -730,13 +727,7 @@ impl Node {
         sealed: &Sealed<InboxPlaintext>,
     ) -> Option<serde_json::Value> {
         let plaintext = self.open_sealed_payload(topic, author, sealed).ok()?;
-        let mut readable = serde_json::to_value(&plaintext).ok()?;
-        if matches!(plaintext, InboxPlaintext::ContactRequest { .. }) && author != self.device_id()
-        {
-            let chat = crate::pending_direct_chat_id(self.device_id(), author);
-            readable["payload"]["direct_chat_id"] = serde_json::to_value(chat).ok()?;
-        }
-        Some(readable)
+        serde_json::to_value(&plaintext).ok()
     }
 
     /// The inbox message a notification carries, when it is addressed to
@@ -934,27 +925,26 @@ impl Node {
         self.projection.current_chat_id(chat).await
     }
 
-    /// The id the operations of the chat the frontend names as `chat` live
-    /// under now.
-    pub async fn chat_id_of(&self, chat: StableChatId) -> anyhow::Result<ChatId> {
-        self.current_chat_id(chat.named()).await
+    /// The id the operations of the chat that `chat` names live under now.
+    pub async fn chat_id_of(&self, chat: ChatRef) -> anyhow::Result<ChatId> {
+        self.projection.chat_id_of_ref(self.device_id(), chat).await
     }
 
     /// Whether `chat` is a direct chat whose contact request is not accepted
     /// yet, so that its operations will move to a space.
-    pub async fn direct_chat_is_pending(&self, chat: StableChatId) -> anyhow::Result<bool> {
-        let Some(peer) = self.projection.direct_chat_peer(chat.named()).await? else {
-            return Ok(false);
-        };
-        Ok(self.projection.accepted_direct_chat(peer).await?.is_none())
+    pub async fn direct_chat_is_pending(&self, chat: ChatRef) -> anyhow::Result<bool> {
+        match chat {
+            ChatRef::Direct(peer) => {
+                Ok(self.projection.accepted_direct_chat(peer).await?.is_none())
+            }
+            ChatRef::Group(_) => Ok(false),
+        }
     }
 
-    /// The id the frontend knows the chat at `topic` by, which is `topic`
-    /// itself unless it is a direct chat.
-    pub async fn stable_chat_id(&self, topic: TopicId) -> anyhow::Result<StableChatId> {
-        self.projection
-            .stable_chat_id(ChatId::from_topic_id(topic))
-            .await
+    /// How the chat at `topic` is named for as long as it exists: a direct
+    /// chat by the device it is with, anything else by `topic` itself.
+    pub async fn chat_ref(&self, topic: TopicId) -> anyhow::Result<ChatRef> {
+        self.projection.chat_ref(ChatId::from_topic_id(topic)).await
     }
 
     /// The space of our direct chat with `peer`, which exists once the contact
@@ -1870,12 +1860,13 @@ impl Node {
         // TODO: ACID: this is something to tighten up when revisiting tombstone logic.
         let root = resolve_message_root(&ops, &target).unwrap_or(target);
         let message = self.op_reference(chat_id, root).await?;
+        let chat = self.projection.chat_ref(chat_id).await?;
 
         let header = self
             .publish(
                 self.device_group_topic(),
                 Payload::DeviceGroup(DeviceGroupPayload::DeleteForMe(
-                    crate::payload::DeleteForMePayload { chat_id, message },
+                    crate::payload::DeleteForMePayload { chat, message },
                 )),
                 Some(&format!("delete_message_for_me({:?})", chat_id.aliased())),
             )
@@ -2796,11 +2787,16 @@ impl Node {
                 .map_err(|e| Error::AuthorOperation(e.to_string()))?;
             messages.extend(reference);
         }
+        let chat = self
+            .projection
+            .chat_ref(chat_id)
+            .await
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
 
         self.publish(
             self.device_group_topic(),
             Payload::DeviceGroup(DeviceGroupPayload::ReadMessages(ReadMessagesPayload {
-                chat_id,
+                chat,
                 messages,
             })),
             Some(&format!("mark_messages_read({:?})", chat_id.aliased())),
@@ -2979,9 +2975,6 @@ impl Node {
             }
         }
 
-        self.projection
-            .backfill_direct_chats(self.device_id())
-            .await?;
         for peer in self.projection.accepted_direct_chat_peers().await? {
             self.spawn_complete_accepted_request(peer).await?;
         }

@@ -15,6 +15,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::{NotificationData, NotificationExt, PermissionState};
 
 use crate::node::AppNodeManager;
+use crate::node::FrontendTopic;
 
 /// Run a notification plugin call on the blocking pool. On mobile each call
 /// parks its thread until the native side answers, which can take seconds
@@ -331,13 +332,14 @@ async fn chat_message_notification(
         icon: Some("ic_stat_icon".to_string()),
         large_icon_bytes: sender_avatar,
         large_icon_letter_tile: sender_letter_tile,
-        group: Some(frontend_topic.to_hex()),
+        group: Some(frontend_topic.to_string()),
         route: Some(chat_route),
         ..Default::default()
     };
 
     #[cfg(mobile)]
-    let data = in_conversation_thread(node, frontend_topic, is_direct_chat, sender_id, data).await;
+    let data =
+        in_conversation_thread(node, topic, frontend_topic, is_direct_chat, sender_id, data).await;
 
     Some(data)
 }
@@ -357,11 +359,13 @@ fn conversation_sender_id(
 
 /// `data` as an entry of `topic`'s conversation thread: an Android
 /// MessagingStyle thread, an iOS Communication Notification. A group's thread
-/// carries its name, size and avatar.
+/// carries its name, size and avatar. The thread is told apart by `named`,
+/// which a direct chat keeps when its contact request is accepted.
 #[cfg(mobile)]
 async fn in_conversation_thread(
     node: &Node,
     topic: TopicId,
+    named: FrontendTopic,
     is_direct_chat: bool,
     sender_id: Option<String>,
     data: NotificationData,
@@ -397,7 +401,7 @@ async fn in_conversation_thread(
         return data;
     }
     NotificationData {
-        id: stable_notification_id(topic.as_bytes()).unwrap_or_else(|err| {
+        id: stable_notification_id(named.as_bytes()).unwrap_or_else(|err| {
             log::error!("Failed to derive Android MessagingStyle id from topic: {err:?}");
             data.id
         }),
@@ -406,15 +410,15 @@ async fn in_conversation_thread(
     }
 }
 
-/// The id the frontend knows the chat at `topic` by. A notification's route
-/// and thread are made from it, so they stay the same for a direct chat once
-/// its contact request is accepted.
-async fn frontend_topic(node: &Node, topic: TopicId) -> TopicId {
-    match node.stable_chat_id(topic).await {
-        Ok(stable) => stable.to_frontend(),
+/// How the frontend names the chat at `topic`. A notification's route and
+/// thread are made from it, so they stay the same for a direct chat once its
+/// contact request is accepted.
+async fn frontend_topic(node: &Node, topic: TopicId) -> FrontendTopic {
+    match FrontendTopic::of(node, topic).await {
+        Ok(named) => named,
         Err(err) => {
-            log::error!("Failed to look up the id the frontend knows {topic} by: {err:?}");
-            topic
+            log::error!("Failed to look up how the frontend names {topic}: {err:?}");
+            topic.into()
         }
     }
 }
@@ -633,7 +637,7 @@ async fn auth_control_op_notification(
         ..Default::default()
     };
     #[cfg(mobile)]
-    let data = in_conversation_thread(node, topic, false, sender_id, data).await;
+    let data = in_conversation_thread(node, topic, topic.into(), false, sender_id, data).await;
 
     Some(data)
 }
@@ -935,9 +939,10 @@ mod tests {
             .await
             .expect("carol's message is announced");
 
-        assert_eq!(request.route, Some(format!("/direct-chats/{chat}")));
+        let named = format!("direct:{}", carol.device_id().to_hex());
+        assert_eq!(request.route, Some(format!("/direct-chats/{named}")));
         assert_eq!(message.route, request.route);
-        assert_eq!(message.group, Some(chat.to_hex()));
+        assert_eq!(message.group, Some(named));
     }
 
     /// The `index`th operation `author` wrote into `inbox`, once it has

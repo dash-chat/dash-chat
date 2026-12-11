@@ -23,6 +23,7 @@ export * from './chats/chats-client.js';
 export * from './chats/messages-store.js';
 export * from './chats/messages-client.js';
 export * from './chats/replies.js';
+export * from './chats/chat-ref.js';
 
 export * from './settings/settings-client.js';
 export * from './settings/settings-store.js';

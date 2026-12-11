@@ -25,6 +25,7 @@ import {
 	mediaBundleToAttachment,
 } from '../types';
 import { orderEventsAscending } from '../utils/group-events-in-days';
+import { chatIdOf } from './chat-ref';
 import { type IMessagesClient } from './messages-client';
 import { dropOpsAuthoredWhileNotAMember } from './op-visibility';
 import { type MessageReply } from './replies';
@@ -277,7 +278,7 @@ export class MessagesStore {
 			for (const op of ops) {
 				if (
 					op.body?.payload?.type === 'ReadMessages' &&
-					op.body.payload.payload.chat_id === this.chatId
+					chatIdOf(op.body.payload.payload.chat) === this.chatId
 				) {
 					for (const message of op.body.payload.payload.messages) {
 						const hash = referenced[opReferenceKey(message)];

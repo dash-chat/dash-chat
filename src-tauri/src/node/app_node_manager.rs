@@ -2,15 +2,16 @@ use std::path::PathBuf;
 #[cfg(mobile)]
 use std::sync::Arc;
 
-use dashchat_node::{ChatId, Node, Notification, OpNotification, SystemNotification, TopicId};
+use dashchat_node::{Node, Notification, OpNotification, SystemNotification, TopicId};
 use p2panda_core::{cbor::encode_cbor, Body};
 use sqlite_gate::SqliteGate;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
-use crate::commands::logs::{naming_chats_stably, simplify, SimplifiedOperation};
+use crate::commands::logs::{simplify, SimplifiedOperation};
 use crate::node::node_context::{NodeContext, NodeRole};
 use crate::node::node_slot;
+use crate::node::FrontendTopic;
 use crate::notifications::NotifiedOperationsStore;
 
 /// The app's handle onto the process-wide [`Node`] in [`node_slot`].
@@ -145,17 +146,17 @@ impl AppNodeManager {
     }
 }
 
-/// The id the frontend knows the chat at `topic` by. Without a node, which
-/// only happens while it is torn down or rebuilt, that is `topic` as it is.
-async fn frontend_topic(node: Option<&Node>, topic: TopicId) -> anyhow::Result<TopicId> {
+/// How the frontend names `topic`. Without a node, which only happens while
+/// it is torn down or rebuilt, that is `topic` as it is.
+async fn frontend_topic(node: Option<&Node>, topic: TopicId) -> anyhow::Result<FrontendTopic> {
     match node {
-        Some(node) => Ok(node.stable_chat_id(topic).await?.to_frontend()),
-        None => Ok(topic),
+        Some(node) => FrontendTopic::of(node, topic).await,
+        None => Ok(topic.into()),
     }
 }
 
-/// The operation as the frontend is told of it: in the chat it knows by one
-/// id, whichever id the chat's operations live under by now.
+/// The operation as the frontend is told of it: in the topic as the frontend
+/// names it.
 async fn frontend_operation(
     node: Option<&Node>,
     notification: &OpNotification,
@@ -163,49 +164,13 @@ async fn frontend_operation(
 ) -> anyhow::Result<SimplifiedOperation> {
     let operation = simplify(
         node,
-        frontend_topic(node, notification.topic).await?,
+        notification.topic.into(),
         notification.header.hash(),
         notification.header.clone(),
         Ok(body),
         notification.reference.clone(),
     )?;
-    match node {
-        Some(node) => naming_chats_stably(node, operation).await,
-        None => Ok(operation),
-    }
-}
-
-/// The event as the frontend is told of it, see [`frontend_operation`].
-async fn frontend_event(
-    node: Option<&Node>,
-    event: SystemNotification,
-) -> anyhow::Result<SystemNotification> {
-    Ok(match event {
-        SystemNotification::Membership { topic, header } => SystemNotification::Membership {
-            topic: frontend_topic(node, topic).await?,
-            header,
-        },
-        SystemNotification::Tombstones {
-            topic,
-            hashes,
-            reason,
-        } => SystemNotification::Tombstones {
-            topic: frontend_topic(node, topic).await?,
-            hashes,
-            reason,
-        },
-        SystemNotification::DirectChatAccepted { peer, chat_id } => {
-            SystemNotification::DirectChatAccepted {
-                peer,
-                chat_id: ChatId::from_topic_id(frontend_topic(node, chat_id.into()).await?),
-            }
-        }
-        SystemNotification::MessageAcks { topic, acks } => SystemNotification::MessageAcks {
-            topic: frontend_topic(node, topic).await?,
-            acks,
-        },
-        event => event,
-    })
+    Ok(operation.in_topic(frontend_topic(node, notification.topic.into()).await?))
 }
 
 /// Forward node notifications to the webview (`p2panda://new-operation`) and show
@@ -251,7 +216,11 @@ async fn notification_loop(
             Notification::System(n) => {
                 let app_node = node_slot::current_node().await;
                 let node = app_node.as_ref().map(|app_node| &app_node.node);
-                match frontend_event(node, n.clone()).await {
+                match n
+                    .clone()
+                    .map_topic(|topic| frontend_topic(node, topic))
+                    .await
+                {
                     Ok(event) => {
                         if let Err(err) = app_handle.emit("dashchat://system-event", &event) {
                             log::error!("Failed to emit system event: {err:?}");

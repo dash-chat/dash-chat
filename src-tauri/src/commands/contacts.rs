@@ -1,12 +1,11 @@
 use dashchat_node::{
-    topic::kind::Inbox, AddContactQrCode, AddContactResult, AgentId, ChatId, DeviceId, Node,
-    StableChatId, Topic,
+    topic::kind::Inbox, AddContactQrCode, AddContactResult, AgentId, ChatId, DeviceId, Node, Topic,
 };
 use std::{collections::BTreeSet, str::FromStr};
 use tauri::State;
 
 use crate::error::Error;
-use crate::node::AppNodeManager;
+use crate::node::{AppNodeManager, FrontendTopic};
 
 #[tauri::command]
 pub async fn create_contact_code(
@@ -40,10 +39,9 @@ pub async fn agent_for_device(
         .map_err(|e| dashchat_node::Error::AuthorOperation(e.to_string()))?)
 }
 
-/// The id the frontend knows the direct chat `chat` by.
-async fn stable_chat_id(node: &Node, chat: ChatId) -> Result<StableChatId, Error> {
-    Ok(node
-        .stable_chat_id(chat.into())
+/// How the frontend names the direct chat `chat`.
+async fn frontend_topic(node: &Node, chat: ChatId) -> Result<FrontendTopic, Error> {
+    Ok(FrontendTopic::of(node, chat.into())
         .await
         .map_err(|e| dashchat_node::Error::AuthorOperation(e.to_string()))?)
 }
@@ -52,16 +50,16 @@ async fn stable_chat_id(node: &Node, chat: ChatId) -> Result<StableChatId, Error
 pub async fn add_contact(
     contact_code: String,
     app_node_manager: State<'_, AppNodeManager>,
-) -> Result<AddContactResult<StableChatId>, Error> {
+) -> Result<AddContactResult<FrontendTopic>, Error> {
     let qr = AddContactQrCode::from_str(&contact_code)
         .map_err(|e| dashchat_node::AddContactError::InvalidContactCode(e.to_string()))?;
     let node = app_node_manager.get().await?;
     Ok(match node.add_contact(qr).await? {
         AddContactResult::NewRequest(chat) => {
-            AddContactResult::NewRequest(stable_chat_id(&node, chat).await?)
+            AddContactResult::NewRequest(frontend_topic(&node, chat).await?)
         }
         AddContactResult::AlreadyRequested(chat) => {
-            AddContactResult::AlreadyRequested(stable_chat_id(&node, chat).await?)
+            AddContactResult::AlreadyRequested(frontend_topic(&node, chat).await?)
         }
     })
 }
@@ -70,10 +68,10 @@ pub async fn add_contact(
 pub async fn accept_contact(
     agent_id: AgentId,
     app_node_manager: State<'_, AppNodeManager>,
-) -> Result<StableChatId, Error> {
+) -> Result<FrontendTopic, Error> {
     let node = app_node_manager.get().await?;
     let space = node.accept_contact(agent_id).await?;
-    stable_chat_id(&node, space).await
+    frontend_topic(&node, space).await
 }
 
 #[tauri::command]

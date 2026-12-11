@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use dashchat_node::{
     stores::TombstoneReason, AckedOp, AgentId, ChatId, DeviceId, GroupInfo, Node, OutgoingMedia,
-    RemoveGroupMemberError, StableChatId,
+    RemoveGroupMemberError,
 };
 use p2panda_auth::{Access, AccessLevel};
 use p2panda_core::Hash;
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::commands::logs::{simplify, SimplifiedOperation};
-use crate::node::AppNodeManager;
+use crate::node::{AppNodeManager, FrontendTopic};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -21,8 +21,8 @@ pub struct GroupMember {
 }
 
 /// The id the operations of the chat the frontend named live under now.
-async fn chat_id_of(node: &Node, chat_id: StableChatId) -> Result<ChatId, String> {
-    node.chat_id_of(chat_id)
+async fn chat_id_of(node: &Node, chat_id: FrontendTopic) -> Result<ChatId, String> {
+    node.chat_id_of(chat_id.0)
         .await
         .map_err(|err| format!("Failed to resolve the chat: {err:?}"))
 }
@@ -81,7 +81,7 @@ pub async fn add_group_member(
 
 #[tauri::command]
 pub async fn send_message(
-    chat_id: StableChatId,
+    chat_id: FrontendTopic,
     message: String,
     media: Option<OutgoingMedia>,
     reply: Option<Hash>,
@@ -98,7 +98,7 @@ pub async fn send_message(
 
 #[tauri::command]
 pub async fn edit_message(
-    chat_id: StableChatId,
+    chat_id: FrontendTopic,
     edit_hash: Hash,
     message: String,
     app_node_manager: State<'_, AppNodeManager>,
@@ -114,7 +114,7 @@ pub async fn edit_message(
 
 #[tauri::command]
 pub async fn delete_message(
-    chat_id: StableChatId,
+    chat_id: FrontendTopic,
     target_hash: Hash,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<Hash, String> {
@@ -129,7 +129,7 @@ pub async fn delete_message(
 
 #[tauri::command]
 pub async fn delete_message_for_me(
-    chat_id: StableChatId,
+    chat_id: FrontendTopic,
     target_hash: Hash,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<Hash, String> {
@@ -144,7 +144,7 @@ pub async fn delete_message_for_me(
 
 #[tauri::command]
 pub async fn get_tombstones(
-    chat_id: StableChatId,
+    chat_id: FrontendTopic,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<HashMap<Hash, TombstoneReason>, String> {
     let node = app_node_manager.get().await?;
@@ -156,7 +156,7 @@ pub async fn get_tombstones(
 
 #[tauri::command]
 pub async fn get_message_acks(
-    chat_id: StableChatId,
+    chat_id: FrontendTopic,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<BTreeMap<DeviceId, AckedOp>, String> {
     let node = app_node_manager.get().await?;
@@ -169,7 +169,7 @@ pub async fn get_message_acks(
 
 #[tauri::command]
 pub async fn send_reaction(
-    chat_id: StableChatId,
+    chat_id: FrontendTopic,
     target: Hash,
     emoji: Option<String>,
     app_node_manager: State<'_, AppNodeManager>,
@@ -184,7 +184,7 @@ pub async fn send_reaction(
 
 #[tauri::command]
 pub async fn mark_messages_read(
-    chat_id: StableChatId,
+    chat_id: FrontendTopic,
     message_hashes: Vec<Hash>,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<(), String> {

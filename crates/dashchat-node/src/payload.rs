@@ -219,9 +219,20 @@ pub struct AckedOp {
     pub seq: SeqNum,
 }
 
+/// The chat an operation in our device group is about. A direct chat is
+/// named by the device it is with, which is known before its contact request
+/// is accepted, stays the same afterwards and is the same on each of our
+/// devices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", content = "payload")]
+pub enum ChatRef {
+    Direct(DeviceId),
+    Group(ChatId),
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReadMessagesPayload {
-    pub chat_id: ChatId,
+    pub chat: ChatRef,
     pub messages: Vec<OpReference>,
 }
 
@@ -238,13 +249,13 @@ pub struct ReadMessagesPayload {
 /// [`Node::delete_message_for_me`](crate::Node::delete_message_for_me) resolves
 /// whatever hash the caller names back to the root, falling back to the named
 /// operation only when its body is already gone — in which case it has no
-/// chain left to walk. `chat_id` identifies the chat topic
+/// chain left to walk. `chat` identifies the chat
 /// the message lives in, since the delete itself is stored in a different
 /// topic. Processing never scrubs the shared chat mailbox — the message remains
 /// visible to the other chat participants.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeleteForMePayload {
-    pub chat_id: ChatId,
+    pub chat: ChatRef,
     pub message: OpReference,
 }
 

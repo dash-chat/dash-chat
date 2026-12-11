@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use async_rx::StreamExt as _;
 use async_stream::stream;
-use dashchat_node::{topic::TopicId, Log, Node};
+use dashchat_node::{topic::TopicId, ChatRef, Log, Node};
 use futures::{Stream, StreamExt};
 use mailbox_client::{MailboxConnectionHealth, MailboxId};
 use mailboxes_manager::OperationSyncState;
@@ -11,6 +11,7 @@ use tauri_plugin_subscriptions::subscription;
 use tokio_stream::wrappers::WatchStream;
 
 use crate::node::node_slot::node_stream_values;
+use crate::node::FrontendTopic;
 
 #[subscription]
 pub fn mailbox_subscribe_active_ids() -> impl Stream<Item = BTreeSet<MailboxId>> {
@@ -65,7 +66,7 @@ pub fn mailbox_subscribe_connection_state(
 #[subscription]
 pub fn mailbox_subscribe_sync_state(
     mailbox_id: MailboxId,
-) -> impl Stream<Item = OperationSyncState<TopicId, Log>> {
+) -> impl Stream<Item = OperationSyncState<FrontendTopic, Log>> {
     node_stream_values(move |node| {
         let id = mailbox_id.clone();
         stream! {
@@ -85,24 +86,23 @@ pub fn mailbox_subscribe_sync_state(
     })
 }
 
-/// `state` with every direct chat under the id the frontend knows it by. A
-/// mailbox files the chat's logs under its space.
+/// `state` with every topic as the frontend names it. A mailbox files a
+/// direct chat's logs under its space.
 async fn frontend_sync_state(
     node: &Node,
     state: OperationSyncState<TopicId, Log>,
-) -> OperationSyncState<TopicId, Log> {
-    let stable_ids = match node.projection.stable_ids_of_spaces().await {
-        Ok(stable_ids) => stable_ids,
-        Err(err) => {
-            log::error!("Failed to load the ids the frontend knows direct chats by: {err:?}");
-            return state;
-        }
-    };
+) -> OperationSyncState<FrontendTopic, Log> {
+    let peers = node
+        .projection
+        .direct_chat_spaces()
+        .await
+        .inspect_err(|err| log::error!("Failed to load the spaces of direct chats: {err:?}"))
+        .unwrap_or_default();
     state
         .into_iter()
-        .map(|(topic, logs)| match stable_ids.get(&topic) {
-            Some(stable) => (stable.to_frontend(), logs),
-            None => (topic, logs),
+        .map(|(topic, logs)| match peers.get(&topic) {
+            Some(peer) => (FrontendTopic(ChatRef::Direct(*peer)), logs),
+            None => (topic.into(), logs),
         })
         .collect()
 }

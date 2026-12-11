@@ -10,7 +10,7 @@ use sqlx::SqlitePool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::{
-    AckedOp, ChatId, ChatPayload, DeviceGroupPayload, InboxPlaintext, Payload, StableChatId, Topic,
+    AckedOp, ChatId, ChatPayload, ChatRef, DeviceGroupPayload, InboxPlaintext, Payload, Topic,
 };
 use crate::{
     AgentId, DeleteCandidate, DeviceId, HashFnId, OpReference, Profile, SystemNotification,
@@ -90,10 +90,6 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS accepted_direct_chats (
         peer_device_id BLOB PRIMARY KEY,
         space_id BLOB NOT NULL
-    )",
-    "CREATE TABLE IF NOT EXISTS direct_chats (
-        stable_id BLOB NOT NULL PRIMARY KEY,
-        peer_device_id BLOB NOT NULL UNIQUE
     )",
     "CREATE TABLE IF NOT EXISTS preaccept_logs (
         inbox_topic_id BLOB NOT NULL,
@@ -405,80 +401,54 @@ impl OpProjection {
         Ok(self.accepted_direct_chat(peer).await?.unwrap_or(chat))
     }
 
+    /// How the chat `chat` is named where its name has to outlive the
+    /// acceptance of its contact request.
+    pub async fn chat_ref(&self, chat: ChatId) -> anyhow::Result<ChatRef> {
+        Ok(match self.direct_chat_peer(chat).await? {
+            Some(peer) => ChatRef::Direct(peer),
+            None => ChatRef::Group(chat),
+        })
+    }
+
+    /// The id the operations of the chat that `chat` names live under now.
+    pub async fn chat_id_of_ref(
+        &self,
+        my_device: DeviceId,
+        chat: ChatRef,
+    ) -> anyhow::Result<ChatId> {
+        Ok(match chat {
+            ChatRef::Direct(peer) => self
+                .accepted_direct_chat(peer)
+                .await?
+                .unwrap_or_else(|| crate::pending_direct_chat_id(my_device, peer)),
+            ChatRef::Group(chat) => chat,
+        })
+    }
+
+    /// The space of every accepted direct chat, with the device it is with.
+    pub async fn direct_chat_spaces(&self) -> anyhow::Result<HashMap<TopicId, DeviceId>> {
+        let rows: Vec<(Topic<crate::topic::kind::Untyped>, DeviceId)> =
+            sqlx::query_as("SELECT space_id, peer_device_id FROM accepted_direct_chats")
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(space, peer)| (TopicId::from(space), peer))
+            .collect())
+    }
+
     /// The device our direct chat `chat` is with, if it is a direct chat.
-    /// `chat` is either the space of an accepted chat or the id the chat
-    /// went by from the start, which the frontend keeps knowing it by.
+    /// `chat` is either the space of an accepted chat or the id a chat goes
+    /// by while its contact request is pending.
     pub async fn direct_chat_peer(&self, chat: ChatId) -> anyhow::Result<Option<DeviceId>> {
         let row: Option<(DeviceId,)> = sqlx::query_as(
             "SELECT peer_device_id FROM accepted_direct_chats WHERE space_id = ?1
-             UNION SELECT peer_device_id FROM direct_chats WHERE stable_id = ?1",
+             UNION SELECT peer_device_id FROM contact_requests WHERE chat_id = ?1",
         )
         .bind(chat.to_vec())
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|(peer,)| peer))
-    }
-
-    /// The id the frontend knows the chat `chat` by. For a direct chat that
-    /// is the one recorded when the chat was first heard of, whichever id
-    /// `chat` is. Any other chat is known by `chat` itself.
-    pub async fn stable_chat_id(&self, chat: ChatId) -> anyhow::Result<StableChatId> {
-        let Some(peer) = self.direct_chat_peer(chat).await? else {
-            return Ok(StableChatId::new(chat));
-        };
-        let row: Option<(Topic<crate::topic::kind::Untyped>,)> =
-            sqlx::query_as("SELECT stable_id FROM direct_chats WHERE peer_device_id = ?")
-                .bind(peer)
-                .fetch_optional(&self.pool)
-                .await?;
-        let stable = row.map(|(stable,)| ChatId::from_topic_id(TopicId::from(stable)));
-        Ok(StableChatId::new(stable.unwrap_or(chat)))
-    }
-
-    /// The space of every accepted direct chat, with the id the frontend
-    /// knows that chat by.
-    pub async fn stable_ids_of_spaces(&self) -> anyhow::Result<HashMap<TopicId, StableChatId>> {
-        type Id = Topic<crate::topic::kind::Untyped>;
-        let rows: Vec<(Id, Id)> = sqlx::query_as(
-            "SELECT a.space_id, d.stable_id FROM accepted_direct_chats a
-             JOIN direct_chats d ON d.peer_device_id = a.peer_device_id",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(space, stable)| {
-                let stable = ChatId::from_topic_id(TopicId::from(stable));
-                (TopicId::from(space), StableChatId::new(stable))
-            })
-            .collect())
-    }
-
-    /// Record the id the frontend knows our direct chat with `peer` by,
-    /// unless one is recorded already. It never changes afterwards.
-    async fn record_direct_chat(&self, my_device: DeviceId, peer: DeviceId) -> anyhow::Result<()> {
-        let stable = crate::pending_direct_chat_id(my_device, peer);
-        sqlx::query("INSERT OR IGNORE INTO direct_chats (stable_id, peer_device_id) VALUES (?, ?)")
-            .bind(stable.to_vec())
-            .bind(peer)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
-    }
-
-    /// Record a direct chat for every peer a database written before
-    /// `direct_chats` existed has one with.
-    pub async fn backfill_direct_chats(&self, my_device: DeviceId) -> anyhow::Result<()> {
-        let peers: Vec<(DeviceId,)> = sqlx::query_as(
-            "SELECT peer_device_id FROM contact_requests
-             UNION SELECT peer_device_id FROM accepted_direct_chats",
-        )
-        .fetch_all(&self.pool)
-        .await?;
-        for (peer,) in peers {
-            self.record_direct_chat(my_device, peer).await?;
-        }
-        Ok(())
     }
 
     pub async fn get_group_chat_ids(&self) -> anyhow::Result<Vec<ChatId>> {
@@ -912,12 +882,8 @@ impl OpProjection {
                         device_pubkey,
                     } => {
                         self.ensure_agent(*agent_id).await?;
-                        self.register_contact_direct_chat(
-                            node.device_id(),
-                            *device_pubkey,
-                            *direct_chat_topic_id,
-                        )
-                        .await?;
+                        self.register_contact_direct_chat(*device_pubkey, *direct_chat_topic_id)
+                            .await?;
                         None
                     }
                     DeviceGroupPayload::PendingContactRequest(request) => {
@@ -938,9 +904,7 @@ impl OpProjection {
                         None
                     }
                     DeviceGroupPayload::DeleteForMe(delete) => {
-                        // It may name the id the chat went by before its
-                        // request was accepted.
-                        let chat_id = self.current_chat_id(delete.chat_id).await?;
+                        let chat_id = self.chat_id_of_ref(node.device_id(), delete.chat).await?;
                         let hashes = self
                             .tombstone_message_for_me(chat_id, &delete.message, node)
                             .await?;
@@ -998,7 +962,7 @@ impl OpProjection {
                         .await?
                         && self.can_be_direct_chat_with(peer, direct_chat_id).await?
                     {
-                        events.push(self.accept_direct_chat(me, peer, direct_chat_id).await?);
+                        events.push(self.accept_direct_chat(peer, direct_chat_id).await?);
                     } else {
                         tracing::warn!(
                             op = ?operation.id().aliased(),
@@ -1245,13 +1209,10 @@ impl OpProjection {
     /// cross do not lead here until one of them is answered that way.
     async fn accept_direct_chat(
         &self,
-        my_device: DeviceId,
         peer: DeviceId,
         space: ChatId,
     ) -> anyhow::Result<SystemNotification> {
-        let chat_id = self
-            .record_accepted_direct_chat(my_device, peer, space)
-            .await?;
+        let chat_id = self.record_accepted_direct_chat(peer, space).await?;
         Ok(SystemNotification::DirectChatAccepted { peer, chat_id })
     }
 
@@ -1264,11 +1225,9 @@ impl OpProjection {
     /// other under one id.
     async fn record_accepted_direct_chat(
         &self,
-        my_device: DeviceId,
         peer: DeviceId,
         space: ChatId,
     ) -> anyhow::Result<ChatId> {
-        self.record_direct_chat(my_device, peer).await?;
         sqlx::query(
             "INSERT OR IGNORE INTO accepted_direct_chats (peer_device_id, space_id) VALUES (?, ?)",
         )
@@ -1442,7 +1401,6 @@ impl OpProjection {
         } else {
             return Ok(());
         };
-        self.record_direct_chat(my_device, peer).await?;
         let chat = crate::pending_direct_chat_id(my_device, peer);
         sqlx::query(
             "INSERT OR IGNORE INTO contact_requests (peer_device_id, chat_id, requester_device_id) VALUES (?, ?, ?)",
@@ -1473,13 +1431,11 @@ impl OpProjection {
     /// marker, which is published once the contact request was accepted.
     async fn register_contact_direct_chat(
         &self,
-        my_device: DeviceId,
         peer: DeviceId,
         space: ChatId,
     ) -> anyhow::Result<()> {
         if self.can_be_direct_chat_with(peer, space).await? {
-            self.record_accepted_direct_chat(my_device, peer, space)
-                .await?;
+            self.record_accepted_direct_chat(peer, space).await?;
         }
         Ok(())
     }
@@ -1960,76 +1916,45 @@ mod tests {
         let db = projection().await;
         let (peer, chat) = (device(10), ChatId::from_topic_id([7; 32].into()));
 
-        db.register_contact_direct_chat(device(1), peer, chat)
-            .await
-            .unwrap();
+        db.register_contact_direct_chat(peer, chat).await.unwrap();
 
         assert_eq!(db.direct_chat_peer(chat).await.unwrap(), Some(peer));
     }
 
-    /// A rebuild may replay our contact marker before anything that tells
-    /// whose device the contact's is. The marker names the
-    /// device, so the chat is known by its stable id from the first mention.
+    /// A chat is named by its peer before its request is accepted and after,
+    /// whichever id its operations live under, also when all that is known
+    /// of it is our contact marker.
     #[tokio::test]
-    async fn test_contact_marker_alone_gives_the_chat_its_stable_id() {
+    async fn test_direct_chat_is_named_by_its_peer_through_the_acceptance() {
         let db = projection().await;
-        let (me, peer) = (device(1), device(10));
+        let (me, peer, marked) = (device(1), device(10), device(11));
         let space = ChatId::from_topic_id([7; 32].into());
-
-        db.register_contact_direct_chat(me, peer, space)
-            .await
-            .unwrap();
-
-        let stable = db.stable_chat_id(space).await.unwrap();
-        assert_eq!(stable.named(), crate::pending_direct_chat_id(me, peer));
-        assert_eq!(db.current_chat_id(stable.named()).await.unwrap(), space);
-
-        db.register_contact_request(me, peer, me).await.unwrap();
-        db.accept_direct_chat(me, peer, space).await.unwrap();
-        assert_eq!(db.stable_chat_id(space).await.unwrap(), stable);
-    }
-
-    #[tokio::test]
-    async fn test_stable_chat_id_outlives_the_acceptance() {
-        let db = projection().await;
-        let (me, peer) = (device(1), device(10));
-        let space = ChatId::from_topic_id([7; 32].into());
-        let group = ChatId::from_topic_id([8; 32].into());
+        let marked_space = ChatId::from_topic_id([8; 32].into());
+        let group = ChatId::from_topic_id([9; 32].into());
+        let named = ChatRef::Direct(peer);
 
         db.register_contact_request(me, me, peer).await.unwrap();
         let pending = crate::pending_direct_chat_id(me, peer);
-        let stable = db.stable_chat_id(pending).await.unwrap();
-        assert_eq!(db.current_chat_id(stable.named()).await.unwrap(), pending);
+        assert_eq!(db.chat_ref(pending).await.unwrap(), named);
+        assert_eq!(db.chat_id_of_ref(me, named).await.unwrap(), pending);
 
-        db.accept_direct_chat(me, peer, space).await.unwrap();
+        db.accept_direct_chat(peer, space).await.unwrap();
+        assert_eq!(db.chat_ref(pending).await.unwrap(), named);
+        assert_eq!(db.chat_ref(space).await.unwrap(), named);
+        assert_eq!(db.chat_id_of_ref(me, named).await.unwrap(), space);
 
-        assert_eq!(db.stable_chat_id(pending).await.unwrap(), stable);
-        assert_eq!(db.stable_chat_id(space).await.unwrap(), stable);
-        assert_eq!(db.current_chat_id(stable.named()).await.unwrap(), space);
-        assert_eq!(db.stable_chat_id(group).await.unwrap().named(), group);
-        assert_eq!(
-            db.stable_ids_of_spaces().await.unwrap(),
-            HashMap::from([(space.into(), stable)])
-        );
-    }
-
-    #[tokio::test]
-    async fn test_backfill_records_direct_chats_written_before_the_table() {
-        let db = projection().await;
-        let (me, peer) = (device(1), device(10));
-        let space = ChatId::from_topic_id([7; 32].into());
-        db.accept_direct_chat(me, peer, space).await.unwrap();
-        let stable = db.stable_chat_id(space).await.unwrap();
-        sqlx::query("DELETE FROM direct_chats")
-            .execute(&db.pool)
+        db.register_contact_direct_chat(marked, marked_space)
             .await
             .unwrap();
-        assert_eq!(db.stable_chat_id(space).await.unwrap().named(), space);
+        let named = ChatRef::Direct(marked);
+        assert_eq!(db.chat_ref(marked_space).await.unwrap(), named);
+        assert_eq!(db.chat_id_of_ref(me, named).await.unwrap(), marked_space);
 
-        db.backfill_direct_chats(me).await.unwrap();
-        db.backfill_direct_chats(me).await.unwrap();
-
-        assert_eq!(db.stable_chat_id(space).await.unwrap(), stable);
+        assert_eq!(db.chat_ref(group).await.unwrap(), ChatRef::Group(group));
+        assert_eq!(
+            db.direct_chat_spaces().await.unwrap(),
+            HashMap::from([(space.into(), peer), (marked_space.into(), marked)])
+        );
     }
 
     /// A profile only lands when newer than the device's, and an agent's
