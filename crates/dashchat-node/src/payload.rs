@@ -50,7 +50,11 @@ pub enum InboxPlaintext {
     /// `agent_id` is the sender's agent id; the recipient records it against the
     /// op author (device_pubkey). No space exists for the direct chat yet: the
     /// recipient creates it when accepting. Until then the chat goes by
-    /// [`crate::pending_direct_chat_id`].
+    /// [`crate::pending_direct_chat_id`]. The request stands until
+    /// `expires_at`, in microseconds like an operation's timestamp. If the
+    /// recipient writes a request back by then, the two cross: one of the
+    /// two accepts the other's without being asked, see
+    /// `ContactRequestAccept`.
     ContactRequest {
         profile: Profile,
         /// The sender's spaces key bundle. It has to travel here: p2panda only
@@ -59,6 +63,7 @@ pub enum InboxPlaintext {
         keybundle: p2panda::spaces::Member,
         agent_id: AgentId,
         reply_topic: Topic<kind::Inbox>,
+        expires_at: u64,
     },
     /// Sent by the inbox owner back to the scanner over the scanner's private
     /// reply topic, carrying the owner's profile so the scanner learns it

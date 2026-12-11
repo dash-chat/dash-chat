@@ -946,6 +946,15 @@ impl Node {
         Ok(requested.then(|| crate::pending_direct_chat_id(self.device_id(), peer)))
     }
 
+    /// The space of our direct chat with `peer`, which exists once the contact
+    /// request between us was accepted.
+    pub async fn accepted_direct_chat(
+        &self,
+        peer: DeviceId,
+    ) -> anyhow::Result<Option<DirectChatId>> {
+        self.projection.accepted_direct_chat(peer).await
+    }
+
     #[cfg(feature = "testing")]
     pub async fn direct_chat_with(&self, other: &TestNode) -> DirectChatId {
         self.direct_chat_id(other.device_id())
@@ -992,17 +1001,6 @@ impl Node {
     /// request of the one who answered is never answered.
     pub(crate) fn answers_crossed_requests_with(&self, peer: DeviceId) -> bool {
         self.device_id() < peer
-    }
-
-    /// Whether `peer` sent us a contact request that we have not answered.
-    async fn has_unanswered_request_from(&self, peer: DeviceId) -> anyhow::Result<bool> {
-        let Some(agent_id) = self.lookup_contact(peer).await? else {
-            return Ok(false);
-        };
-        let reply_topic = self
-            .find_contact_request_reply_topic(agent_id, peer)
-            .await?;
-        Ok(reply_topic.is_some())
     }
 
     /// Accept the contact request of `peer` in the background, as the answer
@@ -2287,6 +2285,12 @@ impl Node {
                     keybundle,
                     agent_id: self.agent_id(),
                     reply_topic: reply_inbox.topic.clone(),
+                    expires_at: u64::from(p2panda_core::Timestamp::now())
+                        + self
+                            .config
+                            .contact_code_expiry
+                            .num_microseconds()
+                            .unwrap_or(0) as u64,
                 },
             )
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
@@ -2325,24 +2329,6 @@ impl Node {
         )
         .await
         .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-
-        // When their request reached us before we sent ours, no later
-        // operation arrives here to make us answer it, so it is answered now.
-        let peer = contact.device_pubkey;
-        if self.answers_crossed_requests_with(peer)
-            && self
-                .has_unanswered_request_from(peer)
-                .await
-                .map_err(|e| Error::AuthorOperation(e.to_string()))?
-        {
-            if let Some(agent_id) = self
-                .lookup_contact(peer)
-                .await
-                .map_err(|e| Error::AuthorOperation(e.to_string()))?
-            {
-                self.spawn_crossed_request_accept(agent_id);
-            }
-        }
 
         Ok(AddContactResult::NewRequest(direct_chat_topic_id))
     }
@@ -2391,6 +2377,17 @@ impl Node {
                     agent_id.aliased()
                 ))
             })?;
+        if !self
+            .projection
+            .can_accept_request(self.device_id(), device_pubkey)
+            .await
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?
+        {
+            return Err(AddContactError::CreateDirectChat(format!(
+                "the contact request of agent {:?} was replaced by ours",
+                agent_id.aliased()
+            )));
+        }
         self.establish_contact(device_pubkey).await?;
 
         // An acceptance that is sent again has to name the same space.
@@ -2400,7 +2397,12 @@ impl Node {
             .accepted_direct_chat(device_pubkey)
             .await
             .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
+        let is_contact = self
+            .is_accepted_contact(device_pubkey)
+            .await
+            .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
         let direct_chat_topic = match accepted {
+            Some(space) if is_contact => return Ok(space),
             Some(space) => space,
             None => self
                 .create_direct_chat_space(device_pubkey)
@@ -2441,15 +2443,13 @@ impl Node {
         &self,
         owner: DeviceId,
         agent_id: AgentId,
-        direct_chat_id: DirectChatId,
     ) -> anyhow::Result<()> {
-        if !self
-            .projection
-            .can_be_direct_chat_with(owner, direct_chat_id)
-            .await?
-        {
-            anyhow::bail!("the acceptance names a chat that is already in use");
-        }
+        let Some(direct_chat_id) = self.projection.accepted_direct_chat(owner).await? else {
+            anyhow::bail!(
+                "the acceptance of {:?} names no usable space",
+                owner.aliased()
+            );
+        };
         self.join_space(direct_chat_id).await?;
         self.publish_add_contact(agent_id, direct_chat_id).await?;
         // Our admission may have been processed before the contact was recorded.
@@ -3425,6 +3425,7 @@ mod forged_contact_request_tests {
                             keybundle: mallory.keybundle().await.unwrap(),
                             agent_id: bobbi.agent_id(),
                             reply_topic: Topic::inbox(),
+                            expires_at: u64::MAX,
                         },
                     )
                     .unwrap(),
@@ -3485,6 +3486,7 @@ mod forged_contact_request_tests {
                             keybundle: mallory.keybundle().await.unwrap(),
                             agent_id: mallory.agent_id(),
                             reply_topic: alice_inbox.topic,
+                            expires_at: u64::MAX,
                         },
                     )
                     .unwrap(),

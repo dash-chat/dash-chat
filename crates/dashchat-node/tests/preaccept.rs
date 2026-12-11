@@ -1,4 +1,4 @@
-use dashchat_node::topic::{application_log_id, preaccept_log_path};
+use dashchat_node::topic::{application_log_id, contact_requests_log_id, preaccept_log_path};
 use dashchat_node::{testing::*, *};
 use mailbox_client::backends::mem::MemMailbox;
 use p2panda::operation::{Header, LogId};
@@ -211,4 +211,147 @@ async fn a_preaccept_message_sits_in_its_own_log_of_the_inbox() {
         LogId::from_topic_and_path(inbox.into(), &path)
     );
     assert_eq!(header.seq_num, 0);
+}
+
+/// Waits until both hold a space for their direct chat, and returns it once
+/// it is the same one on both sides.
+async fn wait_for_accepted_chat(alice: &TestNode, bobbi: &TestNode) -> ChatId {
+    let mut spaces = vec![];
+    for (node, peer) in [(alice, bobbi), (bobbi, alice)] {
+        PollConfig::seconds(20)
+            .wait_for(|| async {
+                let accepted = node.accepted_direct_chat(peer.device_id()).await.unwrap();
+                accepted.map(|_| ()).ok_or("the chat has no space yet")
+            })
+            .await
+            .unwrap();
+        spaces.extend(node.accepted_direct_chat(peer.device_id()).await.unwrap());
+    }
+    assert_eq!(spaces[0], spaces[1]);
+    spaces[0]
+}
+
+/// There is no space while the request waits. Once the owner accepts, both
+/// sides hold the space the owner created as the one of their direct chat.
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_moves_both_sides_to_the_owners_space() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let chat = request_contact(&bobbi, &alice).await;
+    wait_for_messages(&alice, chat, &[]).await;
+    bobbi.send_message_raw(chat, "hello".into()).await.unwrap();
+    wait_for_messages(&alice, chat, &["hello"]).await;
+    for (node, peer) in [(&alice, &bobbi), (&bobbi, &alice)] {
+        let accepted = node.accepted_direct_chat(peer.device_id()).await.unwrap();
+        assert_eq!(accepted, None);
+    }
+
+    alice.behavior().accept_next_contact().await.unwrap();
+
+    assert_ne!(wait_for_accepted_chat(&alice, &bobbi).await, chat);
+}
+
+/// Neither taps accept. One of the two answers the other's request with a
+/// `ContactRequestAccept` on its own, and both end up in the one space that
+/// it creates.
+#[tokio::test(flavor = "multi_thread")]
+async fn crossed_requests_settle_both_sides_on_the_same_space() {
+    let mailbox = Mailbox::new();
+    let config = NodeConfig::testing().no_p2p().no_blob_sync();
+    let alice = TestNode::new(config.clone(), "alice").await;
+    let bobbi = TestNode::new(config, "bobbi").await;
+    let alice_chat = request_contact(&alice, &bobbi).await;
+    let bobbi_chat = request_contact(&bobbi, &alice).await;
+
+    alice.add_mailbox_client(mailbox.client()).await;
+    bobbi.add_mailbox_client(mailbox.client()).await;
+
+    let chat = wait_for_accepted_chat(&alice, &bobbi).await;
+    assert!(![alice_chat, bobbi_chat].contains(&chat));
+    assert_contacts_through_one_accept(&alice, &bobbi).await;
+}
+
+/// Both become contacts of each other, through the one
+/// `ContactRequestAccept` that one of them published.
+async fn assert_contacts_through_one_accept(alice: &TestNode, bobbi: &TestNode) {
+    let mut accepts = 0;
+    for (node, peer) in [(alice, bobbi), (bobbi, alice)] {
+        PollConfig::seconds(20)
+            .wait_for(|| async {
+                let contacts = node.get_contacts().await.unwrap();
+                contacts
+                    .contains(&peer.agent_id())
+                    .then_some(())
+                    .ok_or("the other never became a contact")
+            })
+            .await
+            .unwrap();
+        for reply in peer.local_store.get_reply_inbox_topics().await.unwrap() {
+            let log_id = contact_requests_log_id(reply.topic.into());
+            let author = node.device_id();
+            let log = node.op_store.get_log(&author, &log_id, None).await;
+            accepts += log.unwrap().len();
+        }
+    }
+    assert_eq!(accepts, 1, "only one of the two answers the other");
+}
+
+async fn wait_for_request_from(node: &TestNode, requester: &TestNode) {
+    PollConfig::seconds(20)
+        .wait_for(|| async {
+            let known = node.lookup_contact(requester.device_id()).await.unwrap();
+            known.map(|_| ()).ok_or("the request never arrived")
+        })
+        .await
+        .unwrap();
+}
+
+/// Alice has Bobbi's request and scans his code instead of tapping accept:
+/// the two requests cross all the same, and one of the two answers.
+#[tokio::test(flavor = "multi_thread")]
+async fn scanning_someone_who_requested_us_accepts_them() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let bobbi_chat = request_contact(&bobbi, &alice).await;
+    wait_for_request_from(&alice, &bobbi).await;
+
+    let alice_chat = request_contact(&alice, &bobbi).await;
+
+    let chat = wait_for_accepted_chat(&alice, &bobbi).await;
+    assert!(![alice_chat, bobbi_chat].contains(&chat));
+    assert_contacts_through_one_accept(&alice, &bobbi).await;
+}
+
+/// Bobbi's request expired before Alice wrote hers, so the two did not
+/// cross: hers replaces his, and is the only one left to accept.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_written_after_the_others_expired_replaces_it() {
+    let mailbox = Mailbox::new();
+    let mut config = NodeConfig::testing().no_p2p().no_blob_sync();
+    config.contact_code_expiry = chrono::Duration::seconds(1);
+    let alice = TestNode::new(config.clone(), "alice")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    let bobbi = TestNode::new(config, "bobbi")
+        .await
+        .add_mailbox_client(mailbox.client())
+        .await;
+    request_contact(&bobbi, &alice).await;
+    wait_for_request_from(&alice, &bobbi).await;
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    let alice_chat = request_contact(&alice, &bobbi).await;
+    wait_for_request_from(&bobbi, &alice).await;
+
+    for (node, peer) in [(&alice, &bobbi), (&bobbi, &alice)] {
+        let accepted = node.accepted_direct_chat(peer.device_id()).await.unwrap();
+        assert_eq!(accepted, None);
+    }
+    alice.accept_contact(bobbi.agent_id()).await.unwrap_err();
+
+    bobbi.accept_contact(alice.agent_id()).await.unwrap();
+
+    assert_ne!(wait_for_accepted_chat(&alice, &bobbi).await, alice_chat);
 }

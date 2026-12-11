@@ -154,6 +154,7 @@ export function demoBackend(): MockBackend {
 					agent_id: EVE.agentId,
 					reply_topic: ME.inboxTopic,
 					direct_chat_id: chatIdForDevices(ME.deviceId, EVE.deviceId),
+					expires_at: (Date.now() + 7 * 24 * 60 * 60_000) * 1000,
 					profile: {
 						name: EVE.name,
 						surname: EVE.surname,

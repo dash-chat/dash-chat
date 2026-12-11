@@ -288,6 +288,7 @@ export type TombstoneReason = 'DeletedForEveryone' | 'DeletedForMe';
 export type SystemEvent =
 	| { type: 'GroupChatAdded'; payload: { chat_id: ChatId } }
 	| { type: 'GroupMembersChanged'; payload: { chat_id: ChatId } }
+	| { type: 'DirectChatAccepted'; payload: { peer: DeviceId; chat_id: ChatId } }
 	| { type: 'AgentsIntroduced'; payload: { agents: Record<DeviceId, AgentId> } }
 	| {
 			type: 'ProfileChanged';
@@ -356,6 +357,7 @@ export type InboxPayload = {
 		/** The id the chat goes by while the request is pending. The backend
 		 * adds it to a request someone sent us; the request does not carry it. */
 		direct_chat_id: ChatId;
+		expires_at: number;
 	};
 };
 
