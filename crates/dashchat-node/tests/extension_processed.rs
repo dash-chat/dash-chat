@@ -524,8 +524,8 @@ async fn an_ack_the_extension_recorded_first_is_still_announced() {
         .watch_mapped(
             std::time::Duration::from_secs(30),
             |n: &Notification| match n {
-                Notification::System(SystemNotification::MessageAcks { topic, acks })
-                    if *topic == chat.into() =>
+                Notification::System(SystemNotification::MessageAcks { chat: named, acks })
+                    if *named == ChatRef::Direct(bobbi.device_id()) =>
                 {
                     acks.get(&alice.device_id()).cloned()
                 }

@@ -779,8 +779,9 @@ impl OpProjection {
                         delivered.insert(*acked_author, acked.clone());
                     }
                 }
+                let chat = self.chat_ref(ChatId::from_topic_id(topic)).await?;
                 (!delivered.is_empty()).then_some(SystemNotification::MessageAcks {
-                    topic,
+                    chat,
                     acks: delivered,
                 })
             }
@@ -814,7 +815,7 @@ impl OpProjection {
                             .await?;
                     }
                     Some(SystemNotification::Tombstones {
-                        topic: topic.into(),
+                        chat: self.chat_ref(ChatId::from_topic_id(topic.into())).await?,
                         hashes: copies,
                         reason: TombstoneReason::DeletedForEveryone,
                     })
@@ -834,7 +835,7 @@ impl OpProjection {
                     let self_hash = operation.processed().header().hash();
                     self.add_tombstone(topic.into(), self_hash, reason).await?;
                     Some(SystemNotification::Tombstones {
-                        topic: topic.into(),
+                        chat: self.chat_ref(ChatId::from_topic_id(topic.into())).await?,
                         hashes: BTreeSet::from_iter([edit_hash]),
                         reason,
                     })
@@ -909,7 +910,7 @@ impl OpProjection {
                             .tombstone_message_for_me(chat_id, &delete.message, node)
                             .await?;
                         Some(SystemNotification::Tombstones {
-                            topic: chat_id.into(),
+                            chat: delete.chat,
                             hashes,
                             reason: TombstoneReason::DeletedForMe,
                         })
@@ -1638,8 +1639,9 @@ impl OpProjection {
         op_hash: Hash,
     ) -> anyhow::Result<Option<SystemNotification>> {
         let reason = self.tombstone_reason(topic, op_hash).await?;
+        let chat = self.chat_ref(ChatId::from_topic_id(topic)).await?;
         Ok(reason.map(|reason| SystemNotification::Tombstones {
-            topic: topic.into(),
+            chat,
             hashes: BTreeSet::from_iter([op_hash]),
             reason,
         }))

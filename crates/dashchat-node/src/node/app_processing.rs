@@ -57,7 +57,7 @@ pub struct OpNotification {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
-pub enum SystemNotification<T = TopicId> {
+pub enum SystemNotification {
     /// A group chat was added: its creator introduced the initial members.
     GroupChatAdded { chat_id: ChatId },
     /// Members of a group chat were added, removed, promoted or demoted.
@@ -65,7 +65,7 @@ pub enum SystemNotification<T = TopicId> {
     /// A group-auth op on `topic`'s space. It lives on the group log, not the
     /// chat log the frontend reads, so it is never announced as an operation.
     Membership {
-        topic: T,
+        topic: TopicId,
         #[serde(with = "crate::header_serde")]
         header: Header,
     },
@@ -79,7 +79,7 @@ pub enum SystemNotification<T = TopicId> {
     },
     /// A new tombstone has been created.
     Tombstones {
-        topic: T,
+        chat: ChatRef,
         hashes: BTreeSet<Hash>,
         reason: TombstoneReason,
     },
@@ -91,50 +91,9 @@ pub enum SystemNotification<T = TopicId> {
     /// different agent than the author, so consumers can fold it into their
     /// delivered state (max seq per author) without re-querying.
     MessageAcks {
-        topic: T,
+        chat: ChatRef,
         acks: BTreeMap<DeviceId, AckedOp>,
     },
-}
-
-impl<T> SystemNotification<T> {
-    /// The notification with each topic it carries replaced by what
-    /// `name` makes of it.
-    pub async fn map_topic<U, E, F: Future<Output = Result<U, E>>>(
-        self,
-        name: impl FnOnce(T) -> F,
-    ) -> Result<SystemNotification<U>, E> {
-        use SystemNotification::*;
-        Ok(match self {
-            GroupChatAdded { chat_id } => GroupChatAdded { chat_id },
-            GroupMembersChanged { chat_id } => GroupMembersChanged { chat_id },
-            Membership { topic, header } => Membership {
-                topic: name(topic).await?,
-                header,
-            },
-            AgentsIntroduced { agents } => AgentsIntroduced { agents },
-            ProfileChanged {
-                device_id,
-                agent_id,
-            } => ProfileChanged {
-                device_id,
-                agent_id,
-            },
-            Tombstones {
-                topic,
-                hashes,
-                reason,
-            } => Tombstones {
-                topic: name(topic).await?,
-                hashes,
-                reason,
-            },
-            DirectChatAccepted { peer, chat_id } => DirectChatAccepted { peer, chat_id },
-            MessageAcks { topic, acks } => MessageAcks {
-                topic: name(topic).await?,
-                acks,
-            },
-        })
-    }
 }
 
 impl Node {

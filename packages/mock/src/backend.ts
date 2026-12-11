@@ -179,7 +179,7 @@ export class MockBackend {
 			for (const topic of this.logs.keys()) {
 				this.emit({
 					type: 'MessageAcks',
-					payload: { topic, acks: changes.messageAcks },
+					payload: { chat: chatRefOf(topic), acks: changes.messageAcks },
 				});
 			}
 		}
@@ -780,7 +780,7 @@ export class MockBackend {
 			this.emit({
 				type: 'Tombstones',
 				payload: {
-					topic: header.topic_id,
+					chat: chatRefOf(header.topic_id),
 					hashes: body.payload.payload.targets.map(hashOfMockOpReference),
 					reason: 'DeletedForEveryone',
 				},
@@ -795,7 +795,7 @@ export class MockBackend {
 			this.emit({
 				type: 'Tombstones',
 				payload: {
-					topic: chatId,
+					chat,
 					hashes: this.editsOf(chatId, hashOfMockOpReference(message)),
 					reason: 'DeletedForMe',
 				},

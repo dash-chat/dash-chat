@@ -304,7 +304,7 @@ export type SystemEvent =
 	| {
 			type: 'Tombstones';
 			payload: {
-				topic: TopicId;
+				chat: ChatRef;
 				hashes: Hash[];
 				reason: TombstoneReason;
 			};
@@ -312,7 +312,7 @@ export type SystemEvent =
 	| {
 			type: 'MessageAcks';
 			payload: {
-				topic: TopicId;
+				chat: ChatRef;
 				/** Only the entries that changed, pre-filtered to ackers of a
 				 * different agent than the author; fold with max seq per author. */
 				acks: Record<DeviceId, AckedOp>;

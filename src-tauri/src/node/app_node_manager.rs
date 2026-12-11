@@ -214,19 +214,8 @@ async fn notification_loop(
                 crate::notifications::show_sync_notification(&app_handle, &n).await;
             }
             Notification::System(n) => {
-                let app_node = node_slot::current_node().await;
-                let node = app_node.as_ref().map(|app_node| &app_node.node);
-                match n
-                    .clone()
-                    .map_topic(|topic| frontend_topic(node, topic))
-                    .await
-                {
-                    Ok(event) => {
-                        if let Err(err) = app_handle.emit("dashchat://system-event", &event) {
-                            log::error!("Failed to emit system event: {err:?}");
-                        }
-                    }
-                    Err(err) => log::error!("Failed to name the chat of a system event: {err:?}"),
+                if let Err(err) = app_handle.emit("dashchat://system-event", &n) {
+                    log::error!("Failed to emit system event: {err:?}");
                 }
                 if let SystemNotification::Membership { topic, header } = n {
                     let op = OpNotification {

@@ -409,10 +409,10 @@ async fn delete_for_me_notification_covers_the_whole_edit_chain() {
         .await
         .watch_mapped(Duration::from_secs(30), |n: &Notification| match n {
             Notification::System(SystemNotification::Tombstones {
-                topic,
+                chat: named,
                 hashes,
                 reason: TombstoneReason::DeletedForMe,
-            }) if *topic == (*chat).into() => Some(hashes.clone()),
+            }) if *named == ChatRef::Direct(bobbi.device_id()) => Some(hashes.clone()),
             _ => None,
         })
         .await
