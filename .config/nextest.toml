@@ -1,5 +1,8 @@
 [profile.default]
 
+# These run under the patchbay profile.
+default-filter = 'not package(patchbay-tests)'
+
 # Retry policy for failed tests. A non-zero value causes tests that pass on a
 # subsequent attempt to be marked as flaky. Can be overridden through the
 # `--retries` option.
@@ -230,4 +233,18 @@ slow-timeout = { period = "60s", terminate-after = 2, on-timeout = "fail" }
 # about 47s on Windows and past the default minute on a loaded run.
 [[profile.default.overrides]]
 filter = 'binary(photo_delivery) & test(photo_reaches_mailbox_through_a_member_after_its_sender_is_gone)'
+slow-timeout = { period = "60s", terminate-after = 3, on-timeout = "fail" }
+
+
+# The patchbay tests build virtual networks in Linux network namespaces, which
+# needs unprivileged user namespaces and `tc` and `nft` on the PATH, so they
+# run only when asked for: `cargo nextest run -p patchbay-tests --profile patchbay`.
+[profile.patchbay]
+default-filter = 'package(patchbay-tests)'
+# A scenario must hold on every kind of Wi-Fi, so one that only passes on a
+# second try has failed.
+retries = 0
+fail-fast = false
+# Their deadlines are measured against the wall clock.
+test-threads = 1
 slow-timeout = { period = "60s", terminate-after = 3, on-timeout = "fail" }

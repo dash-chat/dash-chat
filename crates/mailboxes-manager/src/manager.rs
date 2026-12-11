@@ -223,8 +223,7 @@ where
         self.mailbox_registry
             .with_all(|mailboxes| {
                 mailboxes.keys().any(|id| {
-                    mailbox_server::decode_mailbox_id(id)
-                        .map_or(false, |decoded| decoded == endpoint)
+                    mailbox_server::decode_mailbox_id(id).is_ok_and(|decoded| decoded == endpoint)
                 })
             })
             .await
@@ -978,6 +977,7 @@ mod tests {
             iroh::SecretKey::generate().public(),
             Arc::new(NoopUnfetchedBlobTracker),
             mailboxes.upload_tracker(),
+            std::sync::Arc::new(dashchat_utils::http_client().unwrap()),
         )
         .with_blob_reader(reader.clone());
 

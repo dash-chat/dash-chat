@@ -74,6 +74,7 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
             alice.endpoint_id(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             alice.mailboxes.upload_tracker(),
+            alice.http_client(),
         ))
         .await;
     let bobbi = TestNode::new(config.clone(), "bobbi").await;
@@ -84,6 +85,7 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
             bobbi.endpoint_id(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
 
@@ -161,6 +163,7 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
             bobbi.endpoint_id(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
 
@@ -241,11 +244,13 @@ async fn mailbox_gains_blob_without_needing_to_fetch_it() {
     let (peer_addr_tx, _peer_addr_rx) = tokio::sync::mpsc::unbounded_channel();
     let server = mailbox_local_server::spawn_local_mailbox_server(
         db_path,
-        relay.blobs(),
-        relay.blob_downloader(),
+        mailbox_local_server::BlobSyncConfig {
+            protocol: relay.blobs(),
+            downloader: relay.blob_downloader(),
+            fetch_config: None, // default fetch config: the fetch backstop may run but the upload arrives first
+            upload_grace: Some(common::TEST_UPLOAD_GRACE),
+        },
         relay.iroh_endpoint().await.unwrap(),
-        None, // default fetch config: the fetch backstop may run but the upload arrives first
-        Some(common::TEST_UPLOAD_GRACE),
         peer_addr_tx,
         relay.config.local_hub_registry.clone(),
     )
@@ -264,6 +269,7 @@ async fn mailbox_gains_blob_without_needing_to_fetch_it() {
             alice.endpoint_id(),
             alice.unfetched_blob_tracker(),
             alice.mailboxes.upload_tracker(),
+            alice.http_client(),
         ))
         .await;
     let bobbi = TestNode::new(config.clone(), "bobbi").await;
@@ -274,6 +280,7 @@ async fn mailbox_gains_blob_without_needing_to_fetch_it() {
             bobbi.endpoint_id(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
 
@@ -329,6 +336,7 @@ async fn mailbox_gains_blob_without_needing_to_fetch_it() {
             alice.endpoint_id(),
             alice.unfetched_blob_tracker(),
             alice.mailboxes.upload_tracker(),
+            alice.http_client(),
         ))
         .await;
     poll.wait_for(|| async {
@@ -471,11 +479,13 @@ async fn push_blob_delivers_to_mailbox_over_iroh() {
     let (peer_addr_tx, _peer_addr_rx) = tokio::sync::mpsc::unbounded_channel();
     let server = mailbox_local_server::spawn_local_mailbox_server(
         db_path,
-        relay.blobs(),
-        relay.blob_downloader(),
+        mailbox_local_server::BlobSyncConfig {
+            protocol: relay.blobs(),
+            downloader: relay.blob_downloader(),
+            fetch_config: None,
+            upload_grace: Some(common::TEST_UPLOAD_GRACE),
+        },
         relay.iroh_endpoint().await.unwrap(),
-        None,
-        Some(common::TEST_UPLOAD_GRACE),
         peer_addr_tx,
         relay.config.local_hub_registry.clone(),
     )
@@ -499,11 +509,12 @@ async fn push_blob_delivers_to_mailbox_over_iroh() {
         .hash;
 
     let client = ToyMailboxClient::<MailboxOperation>::new(
-        mailbox_id,
+        mailbox_id.clone(),
         &url,
         alice.endpoint_id(),
         std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
         alice.mailboxes.upload_tracker(),
+        alice.http_client(),
     )
     .with_blob_pusher(alice.blob_pusher().await);
 

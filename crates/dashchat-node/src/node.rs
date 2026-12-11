@@ -251,6 +251,12 @@ impl Default for NodeConfig {
     }
 }
 
+pub struct NodeStorageInputs {
+    pub filesystem: Filesystem,
+    pub db_pool: sqlite_gate::GatedPool,
+    pub local_store: LocalStore,
+}
+
 pub type DashResolver = StrongRemove<VerifyingKey, Hash, Operation, ()>;
 
 #[derive(Clone)]
@@ -281,6 +287,7 @@ pub struct Node {
     /// Held only so the gate keeps watching these pools for as long as the node lives.
     _local_pool: sqlite_gate::GatedPool,
     _op_store_pool: sqlite_gate::GatedPool,
+    http_client: Arc<dashchat_utils::HttpClient>,
     node_keys: NodeKeys,
 
     filesystem: Filesystem,
@@ -330,17 +337,21 @@ impl Node {
         topic_subscribed_tx: Option<mpsc::Sender<TopicId>>,
     ) -> Result<Self> {
         let filesystem = Filesystem::new(data_path);
-        let local_pool =
+        let db_pool =
             crate::stores::create_sqlite_pool(filesystem.local_store_path(), &config.sqlite_gate)
                 .await?;
-        let local_store = LocalStore::new(local_pool.pool().clone()).await?;
-        let projection = OpProjection::new(local_pool.pool().clone()).await?;
+        let local_store = LocalStore::new(db_pool.pool().clone()).await?;
+        let projection = OpProjection::new(db_pool.pool().clone()).await?;
         let node_keys = local_store.node_keys().await?;
 
-        Self::init(
+        let storage = NodeStorageInputs {
             filesystem,
-            local_pool,
+            db_pool,
             local_store,
+        };
+
+        Self::init(
+            storage,
             projection,
             node_keys,
             config,
@@ -352,9 +363,7 @@ impl Node {
 
     #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, fields(me = ?node_keys.device_id().aliased())))]
     pub async fn init(
-        filesystem: Filesystem,
-        local_pool: sqlite_gate::GatedPool,
-        local_store: LocalStore,
+        storage: NodeStorageInputs,
         projection: OpProjection,
         node_keys: NodeKeys,
         config: NodeConfig,
@@ -377,7 +386,10 @@ impl Node {
 
         // === p2panda node === //
 
-        let url = format!("sqlite://{}", filesystem.op_store_path().to_string_lossy());
+        let url = format!(
+            "sqlite://{}",
+            storage.filesystem.op_store_path().to_string_lossy()
+        );
         // Nothing needs the iroh endpoint once p2p and blob sync are both off, so
         // p2panda is spawned with no networking layer at all. `no_p2p` alone is not
         // enough: mailbox media exchange dials the mailbox over iroh.
@@ -430,7 +442,7 @@ impl Node {
         let (streams, drain) = TopicStreams::new(p2panda_node, config.stream_cursor_prefix.clone());
         let streams = Arc::new(streams);
 
-        let device_group_topic = match local_store.device_group_topic().await? {
+        let device_group_topic = match storage.local_store.device_group_topic().await? {
             Some(topic) => topic,
             None => {
                 // A read-only node (the push extension) leaves creating it to the app.
@@ -439,7 +451,7 @@ impl Node {
                     "a read-only node cannot start before the device group exists"
                 );
                 let (topic, _) = streams.create_space().await?;
-                local_store.set_device_group_topic(topic).await?
+                storage.local_store.set_device_group_topic(topic).await?
             }
         };
 
@@ -453,7 +465,7 @@ impl Node {
         // === mailboxes === //
 
         let mailboxes = Mailboxes::spawn_with_db(
-            filesystem.mailbox_sync_tracker_path(),
+            storage.filesystem.mailbox_sync_tracker_path(),
             &config.sqlite_gate,
             op_store.clone(),
             config.mailboxes_config.clone(),
@@ -494,7 +506,7 @@ impl Node {
             Some(
                 BlobSync::new(
                     endpoint,
-                    filesystem.blobs_store_path(),
+                    storage.filesystem.blobs_store_path(),
                     blob_fetch,
                     source_lookup,
                     mailboxes.blob_tracker().clone(),
@@ -516,11 +528,12 @@ impl Node {
             op_store,
             mailboxes,
             config,
-            filesystem,
-            local_store,
+            filesystem: storage.filesystem,
+            local_store: storage.local_store,
             projection,
-            _local_pool: local_pool,
+            _local_pool: storage.db_pool,
             _op_store_pool: op_store_pool,
+            http_client: Arc::new(dashchat_utils::http_client()?),
             node_keys,
             notification_tx,
             topic_subscribed_tx,
@@ -769,6 +782,10 @@ impl Node {
         self.mailboxes.blob_tracker().clone()
     }
 
+    pub fn http_client(&self) -> Arc<dashchat_utils::HttpClient> {
+        self.http_client.clone()
+    }
+
     /// A blob-bytes source backed by this node's blob store, for the toy mailbox
     /// client to upload blob bytes inline. Reads error when blob sync is disabled
     /// (e.g. the push extension), which makes the client fall back to announcing
@@ -860,6 +877,11 @@ impl Node {
                 peer = %addr.id,
                 "skipping peer address: this node has no networking layer"
             );
+            return Ok(());
+        }
+        // Our own address is not a peer's: kept as one, it would replace the one
+        // this node signs.
+        if addr.id == self.endpoint_id() {
             return Ok(());
         }
 

@@ -42,7 +42,7 @@ describe('Camera capture', () => {
 
 		const request = await agent.editPhotoPage.takePhoto(PHOTO);
 		expect(request.accept).toBe('image/*');
-		expect(request.capture).toBe(true);
+		expect(request.capture).toBe('user');
 
 		const captured = await agent.editPhotoPage.avatar.imageSrc();
 

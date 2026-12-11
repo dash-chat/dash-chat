@@ -14,6 +14,13 @@ export class EditPhotoPage extends TestHelper {
 	cameraButton = this.el(tid('edit-photo-camera'));
 	galleryButton = this.el(tid('edit-photo-gallery'));
 
+	/** Pick the default avatar at `index`, once the picker has drawn it. */
+	async pickDefaultAvatar(index: number) {
+		const button = this.el(tid(`default-avatar-${index}`));
+		await button.waitForEnabled();
+		await button.click();
+	}
+
 	async ready() {
 		await this.close.waitForExist();
 	}

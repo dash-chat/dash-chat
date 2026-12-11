@@ -3,7 +3,6 @@ use mailbox_server::{
     BLIPS_TABLE, WATERMARKS_TABLE,
 };
 use redb::{ReadableDatabase, ReadableTable};
-use tokio_util::sync::CancellationToken;
 
 /// Tests that cleanup of old messages does not affect watermarks or cause
 /// the server to re-request blips it already received.
@@ -106,7 +105,6 @@ async fn test_cleanup_preserves_watermark_and_missing_response() {
         push_tasks,
         blob_sync,
         mailbox_server::ServerConfig::default(),
-        CancellationToken::new(),
     );
     let config = axum_test::TestServerConfig {
         transport: Some(axum_test::Transport::HttpRandomPort),

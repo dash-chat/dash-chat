@@ -666,8 +666,8 @@ function failNextVoiceLoad(delayMs = 0) {
 /** What a file input the app opened was configured to ask the OS for. */
 export interface FilePickerRequest {
 	accept: string;
-	/** `false` when the input asks for a stored file rather than a fresh capture. */
-	capture: boolean;
+	/** `null` when the input asks for a stored file rather than a fresh capture. */
+	capture: string | null;
 	multiple: boolean;
 }
 
@@ -688,7 +688,7 @@ function interceptFilePickers(files: TestFileSpec[] = []): void {
 		}
 		filePickerRequests.push({
 			accept: this.accept,
-			capture: this.hasAttribute('capture'),
+			capture: this.getAttribute('capture'),
 			multiple: this.multiple,
 		});
 		if (files.length === 0) {
