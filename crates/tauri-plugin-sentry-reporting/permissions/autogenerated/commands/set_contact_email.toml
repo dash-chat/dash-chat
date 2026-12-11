@@ -1,0 +1,13 @@
+# Automatically generated - DO NOT EDIT!
+
+"$schema" = "../../schemas/schema.json"
+
+[[permission]]
+identifier = "allow-set-contact-email"
+description = "Enables the set_contact_email command without any pre-configured scope."
+commands.allow = ["set_contact_email"]
+
+[[permission]]
+identifier = "deny-set-contact-email"
+description = "Denies the set_contact_email command without any pre-configured scope."
+commands.deny = ["set_contact_email"]

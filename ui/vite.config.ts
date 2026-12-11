@@ -30,7 +30,7 @@ export default defineConfig(async () => ({
 		'import.meta.env.VITE_SENTRY_ENABLED': JSON.stringify(sentryEnabled),
 	},
 	optimizeDeps: {
-		exclude: ['dash-chat-stores'],
+		exclude: ['dash-chat-stores', 'dash-chat-mock'],
 		// Pre-include dash-chat-stores' transitive deps so Vite doesn't discover
 		// them at runtime and re-optimize, which causes duplicate module instances
 		include: ['blakejs', 'emittery'],

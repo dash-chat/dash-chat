@@ -8,6 +8,8 @@
 		"updater:default",
 		"move-to-applications:default",
 		"mcp-bridge:default",
+		"wifi:allow-network",
+		"wifi:allow-subscribe-to-network",
 		"dialog:allow-save",
 		"fs:allow-write-file"
 	]

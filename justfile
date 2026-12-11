@@ -24,6 +24,9 @@ mod ios 'scripts/ios.just'
 # build server docker images and create the droplets that run them
 mod infra 'scripts/infra.just'
 
+# compile the messages, take the screenshots translators see and sync them to weblate
+mod i18n 'scripts/i18n.just'
+
 # Show available recipes.
 _default:
     @just --list --list-submodules
@@ -75,21 +78,27 @@ bundle:
 
 # cut a new release (e.g. just release 0.11.0)
 release version:
-    ./scripts/release.sh {{version}}
+    ./scripts/release.sh {{ version }}
 
 # update the version in all version files without committing (e.g. just update-version 0.11.0)
 update-version version:
-    ./scripts/update-version.sh {{version}}
+    ./scripts/update-version.sh {{ version }}
 
 # format both UI and rust files
 format:
     cargo fmt
     pnpm -r --if-present format
+    pnpm exec prettier --write 'scripts/i18n-screenshots/*.ts'
 
 # typecheck every TS package and the rust workspace
-check:
+check: clippy
     cargo check --workspace
     pnpm -r --if-present check
+    pnpm exec tsc --noEmit -p scripts/i18n-screenshots
+    pnpm exec prettier --check 'scripts/i18n-screenshots/*.ts'
+
+clippy:
+    cargo clippy --workspace
 
 # regenerate paraglide message exports from source translation files
 paraglide:

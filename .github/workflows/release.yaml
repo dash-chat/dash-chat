@@ -444,7 +444,12 @@ jobs:
       - name: Install and Build 🔧
         env:
           SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
-        run: pnpm install --reporter=append-only && pnpm tauri android build --aab --apk
+        run: |
+          pnpm install --reporter=append-only
+          pnpm tauri android build --aab --apk
+          # --split-per-abi would split the AAB too, and Play wants the universal
+          # one, so the per-ABI APKs are a second packaging of the same build.
+          pnpm tauri android build --apk --split-per-abi --config '{"build":{"beforeBuildCommand":""}}'
 
       - name: Upload AAB to release
         uses: svenstaro/upload-release-action@v2
@@ -455,11 +460,12 @@ jobs:
           draft: true
           overwrite: true
 
-      - name: Upload APK to release
+      - name: Upload the universal and per-ABI APKs to release
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
+          file: src-tauri/gen/android/app/build/outputs/apk/*/release/app-*-release.apk
+          file_glob: true
           release_id: ${{ needs.create-release-draft.outputs.releaseId }}
           draft: true
           overwrite: true

@@ -66,12 +66,21 @@ maplit = "1.0"
 pretty_assertions = "1.4.1"
 cap = { version = "0.1.2", features = ["stats"] }
 tempfile = "3"
+async-stream = "0.3"
 p2panda-store = { workspace = true, features = ["test_utils"] }
 postcard = "1"
 
 [features]
 default = ["instrument", "lan-router"]
 instrument = []
-testing = ["tempfile", "nanoid", "p2panda-store/test_utils", "mailbox-client/testing"]
+testing = [
+  "tempfile",
+  "nanoid",
+  "p2panda-store/test_utils",
+  "mailbox-client/testing",
+]
 p2p = []
 lan-router = ["dep:dash-router"]
+
+[lints]
+workspace = true

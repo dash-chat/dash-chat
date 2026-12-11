@@ -1,18 +1,23 @@
 use axum::{
+    body::Body,
     extract::{DefaultBodyLimit, State},
     http::StatusCode,
     routing::{get, post},
     Json, Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use hyper_util::rt::{TokioIo, TokioTimer};
+use hyper_util::server::graceful::GracefulShutdown;
+use hyper_util::service::TowerToHyperService;
 use p2panda_net::NetworkId;
 use push_notifications_client::client::PushNotificationsClient;
 use redb::{Database, TableHandle};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use std::{future::Future, path::PathBuf};
+use std::{future::Future, path::PathBuf, time::Duration};
 use tokio::task::JoinSet;
-use tower_http::{cors::CorsLayer, trace::TraceLayer};
+use tower::ServiceExt as _;
+use tower_http::{cors::CorsLayer, timeout::RequestBodyTimeoutLayer, trace::TraceLayer};
 
 mod blip;
 mod blips_table;
@@ -37,6 +42,26 @@ pub mod test_utils;
 // envelope overhead), and one store request can batch several operations.
 const MAX_PAYLOAD_SIZE: usize = 64 * 1024 * 1024; // 64 MB
 
+/// How long a request body may go without a single byte arriving before the
+/// connection is failed. Per-read inactivity, so slow uploads on bad links
+/// still complete; without it a client vanishing mid-request on a dead link
+/// (no FIN/RST) pins the connection — and with it the graceful shutdown —
+/// forever (<https://github.com/dash-chat/dash-chat/issues/830>).
+pub const DEFAULT_REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a connection may take to deliver a complete request head before
+/// the server closes it. Also bounds how long an idle keep-alive connection
+/// stays open: the clock arms on every head read, including the one waiting
+/// for the next request. Matches hyper's own default, which is inert until a
+/// timer is installed.
+pub const DEFAULT_HEADER_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a stop signal lets in-flight connections finish their current
+/// request before their tasks are aborted. A courtesy for quick requests:
+/// anything slow (a big upload on a bad link) is cut and retried by the
+/// client, because a stop should feel instant.
+pub const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
 pub use blip::Blip;
 pub use blips_table::{BlipsKey, BlipsKeyError, BlipsKeyPrefix, BLIPS_TABLE};
 pub use blob_sync::{BlobFetchPool, BlobSync};
@@ -46,7 +71,7 @@ pub use get_blips::{
     get_blips_for_topics, GetBlipsForTopicResponse, GetBlipsRequest, GetBlipsResponse,
 };
 pub use register_hashes::{
-    record_blob_sources, register_hashes, upload_blob, RegisterHashesRequest,
+    record_blob_sources, register_hashes, upload_blob, BlobStoredResponse, RegisterHashesRequest,
     RegisterHashesResponse, UploadBlobResponse,
 };
 pub use register_peer::RegisterPeerRequest;
@@ -108,7 +133,7 @@ pub fn parse_network_id(hex: &str) -> Result<NetworkId, hex::FromHexError> {
 
 /// Config options for the mailbox server. `None` passed to [`spawn_server`]
 /// means `ServerConfig::default()`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct ServerConfig {
     /// Reject HTTP blob uploads with 410 Gone (e2e knob for proving blob
     /// delivery goes over iroh push).
@@ -117,6 +142,19 @@ pub struct ServerConfig {
     /// from their sources (e2e knob for proving blob delivery goes over
     /// client push, not mailbox pull).
     pub disable_blob_fetch: bool,
+    /// How long a request body may stall mid-read before the connection is
+    /// failed; see [`DEFAULT_REQUEST_BODY_TIMEOUT`].
+    pub request_body_timeout: Duration,
+    /// How long a connection may take to deliver a complete request head
+    /// before the server closes it; see [`DEFAULT_HEADER_READ_TIMEOUT`].
+    pub header_read_timeout: Duration,
+    /// Grace period for in-flight requests to finish once a stop signal
+    /// arrives; anything still running when it expires is aborted, so a
+    /// hanged connection can't hold the shutdown hostage.
+    pub shutdown_drain_timeout: Duration,
+    pub push_notifications_url: Option<String>,
+    pub relay_url: Option<iroh::RelayUrl>,
+    pub blob_sync: Option<BlobSync>,
 }
 
 impl Default for ServerConfig {
@@ -124,6 +162,12 @@ impl Default for ServerConfig {
         Self {
             disable_blob_http_upload: false,
             disable_blob_fetch: false,
+            request_body_timeout: DEFAULT_REQUEST_BODY_TIMEOUT,
+            header_read_timeout: DEFAULT_HEADER_READ_TIMEOUT,
+            shutdown_drain_timeout: DEFAULT_SHUTDOWN_DRAIN_TIMEOUT,
+            push_notifications_url: None,
+            relay_url: None,
+            blob_sync: None,
         }
     }
 }
@@ -137,9 +181,6 @@ impl Default for ServerConfig {
 pub async fn spawn_server(
     db_path: PathBuf,
     listener: tokio::net::TcpListener,
-    push_notifications_url: Option<String>,
-    blob_sync: Option<BlobSync>,
-    relay_url: Option<iroh::RelayUrl>,
     network_id: NetworkId,
     config: Option<ServerConfig>,
     signal: impl Future<Output = ()> + Send + 'static,
@@ -152,13 +193,13 @@ pub async fn spawn_server(
     let cleanup_task = spawn_cleanup_task(Arc::clone(&db_arc));
     tracing::info!("Started background cleanup task (runs every 5 minutes)");
 
-    let blob_sync = match blob_sync {
+    let blob_sync = match config.blob_sync.clone() {
         Some(blob_sync) => blob_sync,
         None => {
             let secret_key = load_or_create_secret_key(&db_arc)
                 .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
             let blobs_root = db_path_blobs_dir(&db_path);
-            BlobSync::new(secret_key, blobs_root, relay_url, network_id).await?
+            BlobSync::new(secret_key, blobs_root, config.relay_url.clone(), network_id).await?
         }
     };
     tracing::info!("Mailbox iroh endpoint id: {}", blob_sync.endpoint_id());
@@ -169,10 +210,10 @@ pub async fn spawn_server(
     };
     let blob_gc_handle = blob_sync.spawn_blob_gc_task();
 
-    let push_client = match push_notifications_url {
+    let push_client = match config.push_notifications_url.as_ref() {
         Some(url) => {
             tracing::info!("Push notifications integration enabled: {url}");
-            Some(Arc::new(PushNotificationsClient::new(url)?))
+            Some(Arc::new(PushNotificationsClient::new(url.clone())?))
         }
         None => None,
     };
@@ -183,15 +224,14 @@ pub async fn spawn_server(
         push_client,
         Arc::clone(&push_tasks),
         blob_sync,
-        config,
+        config.clone(),
     );
 
     let addr = listener.local_addr()?;
 
     tracing::info!("Mailbox server listening on {}", addr);
 
-    let server = axum::serve(listener, app);
-    server.with_graceful_shutdown(signal).await?;
+    serve(listener, app, signal, config).await;
 
     // TODO: cleanup task needs to be cleaned up even if the server is aborted.
     //      the database stays open as long as this task holds a reference to the db arc.
@@ -210,6 +250,102 @@ pub async fn spawn_server(
     tracing::info!("Mailbox server gracefully shut down");
 
     Ok(())
+}
+
+/// Serve `app` on `listener` until `signal` resolves, then shut down:
+/// in-flight connections get `shutdown_drain_timeout` to finish their current
+/// request gracefully, after which their tasks are aborted — dropping the
+/// in-flight handler and its store and db handles, so a hub restart can
+/// reopen the db at once. Connection tasks are owned in a [`JoinSet`] because
+/// `axum::serve` spawns them detached, where a connection stuck outside any
+/// handler (a stalled request body, a response write to a dead peer, a client
+/// that stopped mid-headers) outlives the shutdown and pins the db.
+async fn serve(
+    listener: tokio::net::TcpListener,
+    app: Router,
+    signal: impl Future<Output = ()>,
+    config: ServerConfig,
+) {
+    tokio::pin!(signal);
+
+    let graceful = GracefulShutdown::new();
+    let mut connections = JoinSet::new();
+
+    loop {
+        tokio::select! {
+            biased;
+            // Stop first: a busy accept loop must not delay the shutdown.
+            _ = signal.as_mut() => break,
+            // Reap finished connections so the set cannot grow unbounded;
+            // guarded because join_next on an empty set resolves at once.
+            Some(finished) = connections.join_next(), if !connections.is_empty() => {
+                if let Ok(Err(err)) = finished {
+                    tracing::debug!("Connection ended with error: {err}");
+                }
+            }
+            accepted = listener.accept() => {
+                // Same policy as axum::serve: an accept error must not take
+                // the server down (and must not skip spawn_server's teardown).
+                let (stream, _) = match accepted {
+                    Ok(conn) => conn,
+                    Err(err) => {
+                        handle_accept_error(&err).await;
+                        continue;
+                    }
+                };
+                let io = TokioIo::new(stream);
+                let tower_service = app
+                    .clone()
+                    .map_request(|req: hyper::Request<hyper::body::Incoming>| req.map(Body::new));
+                let hyper_service = TowerToHyperService::new(tower_service);
+                let watcher = graceful.watcher();
+                connections.spawn(async move {
+                    let mut builder = hyper::server::conn::http1::Builder::new();
+                    // The timer must come with the timeout: hyper panics on a
+                    // configured timeout with no timer.
+                    builder
+                        .timer(TokioTimer::new())
+                        .header_read_timeout(config.header_read_timeout);
+                    let conn = builder.serve_connection(io, hyper_service);
+                    watcher.watch(conn).await
+                });
+            }
+        }
+    }
+
+    // Free the port before the drain so an immediate restart can rebind it.
+    drop(listener);
+
+    let drained = graceful.shutdown();
+    tokio::pin!(drained);
+    if tokio::time::timeout(config.shutdown_drain_timeout, drained.as_mut())
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            "Graceful shutdown did not drain in {:?}; aborting stuck connections",
+            config.shutdown_drain_timeout
+        );
+        connections.abort_all();
+        while connections.join_next().await.is_some() {}
+    }
+}
+
+/// Accept errors must not take the server down: connection-level errors (a
+/// client that reset mid-handshake) are skipped silently; anything else (e.g.
+/// fd exhaustion) is logged and retried after a backoff. Same policy as
+/// axum::serve, itself inherited from hyper 0.14.
+async fn handle_accept_error(err: &std::io::Error) {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+    ) {
+        return;
+    }
+    tracing::error!("accept error: {err}");
+    tokio::time::sleep(Duration::from_secs(1)).await;
 }
 
 async fn health_check(State(state): State<AppState>) -> Json<HealthResponse> {
@@ -285,7 +421,11 @@ pub fn create_app(
         )
         .route("/blips/get", post(get_blips_for_topics))
         .route("/peers/register", post(register_peer::register_peer))
-        .route("/report", post(report::report));
+        .route("/report", post(report::report))
+        .route(
+            "/blobs/{hash}/stored",
+            get(register_hashes::query_blob_stored),
+        );
 
     // The disabled knob rejects explicitly: a bare 404 would read as a routing
     // bug in client logs, where 410 says the server refuses on purpose.
@@ -297,8 +437,9 @@ pub fn create_app(
 
     router
         .layer(CorsLayer::permissive())
-        .layer(TraceLayer::new_for_http())
         .layer(DefaultBodyLimit::max(MAX_PAYLOAD_SIZE))
+        .layer(RequestBodyTimeoutLayer::new(config.request_body_timeout))
+        .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
 
@@ -314,6 +455,22 @@ mod tests {
     use redb::{ReadableDatabase, TableDefinition};
 
     use super::*;
+
+    /// Connection-level accept errors are skipped without delay; anything else
+    /// gets the 1s backoff, and neither returns early.
+    #[tokio::test(start_paused = true)]
+    async fn accept_errors_are_skipped_or_backed_off() {
+        use std::io::ErrorKind::*;
+        for kind in [ConnectionRefused, ConnectionAborted, ConnectionReset] {
+            let before = tokio::time::Instant::now();
+            handle_accept_error(&std::io::Error::new(kind, "test")).await;
+            assert_eq!(before.elapsed(), Duration::ZERO);
+        }
+
+        let before = tokio::time::Instant::now();
+        handle_accept_error(&std::io::Error::new(AddrInUse, "test")).await;
+        assert_eq!(before.elapsed(), Duration::from_secs(1));
+    }
 
     #[test]
     fn init_db_drops_legacy_tables() {

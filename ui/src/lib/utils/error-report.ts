@@ -94,6 +94,15 @@ export async function discardPendingCrashReport(): Promise<void> {
 	);
 }
 
+/** Kept by the reporting plugin for the reports the user sends. A build with
+ * nowhere to send them has no plugin, and so nothing to keep it for. */
+export async function setContactEmail(email: string | null): Promise<void> {
+	if (!import.meta.env.VITE_SENTRY_ENABLED) return;
+	return invokeAfterSetup('plugin:sentry-reporting|set_contact_email', {
+		email,
+	});
+}
+
 export function describeError(error: unknown): ReportedError | undefined {
 	if (error === undefined || error === null) return undefined;
 	if (error instanceof Error) {

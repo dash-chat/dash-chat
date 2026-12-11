@@ -218,6 +218,17 @@ where
             .await)
     }
 
+    /// Whether `endpoint` identifies one of the currently registered mailboxes.
+    pub async fn is_mailbox(&self, endpoint: iroh::EndpointId) -> bool {
+        self.mailbox_registry
+            .with_all(|mailboxes| {
+                mailboxes.keys().any(|id| {
+                    mailbox_server::decode_mailbox_id(id).is_ok_and(|decoded| decoded == endpoint)
+                })
+            })
+            .await
+    }
+
     /// Whether an upload of `hash` to the given registered mailbox would start
     /// now: not in flight and not backing off. Test-only accessor for the
     /// upload tracker's wiring; production paths go through `claim_upload`.
@@ -966,6 +977,7 @@ mod tests {
             iroh::SecretKey::generate().public(),
             Arc::new(NoopUnfetchedBlobTracker),
             mailboxes.upload_tracker(),
+            std::sync::Arc::new(dashchat_utils::http_client().unwrap()),
         )
         .with_blob_reader(reader.clone());
 

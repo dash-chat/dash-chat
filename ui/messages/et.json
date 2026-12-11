@@ -414,5 +414,15 @@
     "connectionStatusPendingDescription": "Me kontrollime ühendust sõnumiserveriga.",
     "connectionStatusPendingAriaLabel": "Ühenduse olek: ühendamisel. Üksikasjade vaatamiseks klõpsa.",
     "attachScreenshots": "Lisa ekraanitõmmiseid (kui tahad)",
-    "addImage": "Lisa pilt"
+    "addImage": "Lisa pilt",
+    "checkingForMessages": "Kontrollin, kas leidub sõnumeid…",
+    "connectionModeConnected": "Ühendatud",
+    "connectionModeTryingToConnect": "Proovin ühendada…",
+    "updateTapToMove": "Kinnita klõpsamisega Dash Chati tõstmise kasuta Rakendused (Applications) - see tagab, et ka uuendamine toimib.",
+    "updateMoving": "Tõstan Dash Chati kausta Rakendused (Applications)…",
+    "updateMoveError": "Kausta Rakendused (Applications) tõstmine ei õnnestunud.",
+    "moveToApplicationsTitle": "Kas tõstad kausta Rakendused (Applications)?",
+    "moveToApplicationsMessage": "Dash Chat oskan ennast uuendada vaid siis, kui ta paikneb kaustas Rakendused (Applications).",
+    "moveToApplicationsMove": "Tõsta kausta Rakendused (Applications)",
+    "moveToApplicationsNotNow": "Mitte praegu"
 }

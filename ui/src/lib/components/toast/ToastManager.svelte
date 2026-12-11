@@ -78,8 +78,8 @@
 	style="pointer-events: none; --keyboard-visible-height: {$keyboardHeight}px"
 	position="center"
 	class={toastVariant === 'error' || toastVariant === 'unexpected'
-		? 'k-color-brand-red'
-		: ''}
+		? 'z-60 k-color-brand-red'
+		: 'z-60'}
 	opened={toastOpen}
 >
 	<span data-testid="toast">{toastMessage}</span>

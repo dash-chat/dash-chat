@@ -100,6 +100,8 @@ pnpm install
 This is a pnpm workspace with multiple packages:
 - **ui/**: Svelte 5 + TypeScript frontend (SvelteKit application)
 - **packages/stores/**: Shared TypeScript stores for state management
+- **packages/mock/**: The fake backend the browser preview and the translation scenes run on: it answers the Tauri commands, streams and events the app's real clients use, as the device of whoever it is constructed for
+- **packages/i18n-screenshots/**: Takes the screenshots translators see, with the keys of the strings each shows, and syncs them to Weblate
 - **e2e-tests/**: WebdriverIO E2E test suite
 - **crates/dashchat-node/**: Core p2p backend logic (Rust)
 - **crates/mailbox-server/**: HTTP server for offline message storage
@@ -151,7 +153,7 @@ The Rust workspace is one Cargo workspace covering the Tauri app crate (`src-tau
 - UI built with Konsta UI components (mobile-first design)
 - Internationalization using @inlang/paraglide-js
 - Image compression before upload
-- **iOS theme action buttons**: On actual iOS devices, primary action buttons (Save, Done, Create, Add, Next) appear as a `<Link>` in the Navbar's `right` snippet. On all other platforms (including macOS desktop), they appear as a bottom action pill: use the `FixedActionButton` component (`ui/src/lib/components/FixedActionButton.svelte`), which also glides with the virtual keyboard. Use `import { isIos } from '$lib/utils/environment'` and `{#if isIos}` in the navbar right snippet and `{#if !isIos}` around the `FixedActionButton`. Apply disabled styling via `rightClass="ios-right-disabled"` on the Navbar (defined in `app.css`).
+- **iOS theme action buttons**: On actual iOS devices, primary action buttons (Save, Done, Create, Add, Next) appear as a `<Link>` in the Navbar's `right` snippet. On all other platforms (including macOS desktop), they appear as a bottom action pill: use the `FixedActionButton` component (`ui/src/lib/components/FixedActionButton.svelte`), which also glides with the virtual keyboard. Use `import { isIos } from '$lib/utils/environment'` and `{#if isIos}` in the navbar right snippet and `{#if !isIos}` around the `FixedActionButton`. Apply disabled styling via `rightClass="ios-right-disabled"` on the Navbar (defined in `app.css`). The onboarding steps, Create Profile included, are the exception: they show one wide bottom button (`FixedActionButton` with `wide`) on every platform.
 
 ### Desktop Layout
 
@@ -167,11 +169,16 @@ Pages like `/`, `/settings`, and `/new-message` always render their mobile conte
 
 ### UI Navigation Map
 
-The app uses SvelteKit file-based routing. On first launch the user sees the Create Profile screen; after creating a profile the home page (`/`) is the root. The theme (Material or iOS) determines whether some actions use buttons/FABs (Material) or navbar links (iOS).
+The app uses SvelteKit file-based routing. On first launch the user walks through onboarding, which ends at the Create Profile screen; after creating a profile the home page (`/`) is the root. The theme (Material or iOS) determines whether some actions use buttons/FABs (Material) or navbar links (iOS).
 
 ```
-Create Profile (first launch only)
-  └─ / (Home — chat list)
+Onboarding (first launch only; steps of one component, not routes)
+  Welcome
+  └─ [continue] ──► Work In Progress
+       └─ [continue] ──► Stay connected (optional contact email)
+            ├─ [terms link] ──► Terms & Privacy Policy ──[back]──► Stay connected
+            └─ [continue] ──► Create Profile
+                 └─ [create] ──► / (Home — chat list)
 
 / (Home)
   ├─ [settings tab] ────── /settings          (bottom tab bar: Chats / Settings)
@@ -394,7 +401,7 @@ PHONES=ios just e2e run send-messages
 ```
 
 **Key details:**
-- Desktop runs need `toxiproxy-server` on the PATH; the nix dev shell provides it. Without nix: the `toxiproxy-server` binary from the Shopify toxiproxy releases (2.12.0). Every run fronts the cloud mailbox with the proxy so specs can degrade its link, and the harness fails at startup, by name, when it is missing. Behind the proxy, `stunnel` (also in the nix dev shell) serves the local mailbox over TLS with a certificate from the committed test CA in `crates/mailbox-client/e2e-test-ca/`, which e2e builds trust, so a degraded link slows the TLS handshake the app's connect timeout covers.
+- Desktop runs need `toxiproxy-server` on the PATH; the nix dev shell provides it. Without nix: the `toxiproxy-server` binary from the Shopify toxiproxy releases (2.12.0). Every run fronts the cloud mailbox with the proxy so specs can degrade its link, and the harness fails at startup, by name, when it is missing. Behind the proxy, `stunnel` (also in the nix dev shell) serves the local mailbox over TLS with a certificate from the committed test CA in `crates/dashchat-utils/e2e-test-ca/`, which e2e builds trust, so a degraded link slows the TLS handshake the app's connect timeout covers.
 - Desktop agents also run on Windows. Beyond Tauri's prerequisites that needs Git for Windows (the harness builds through `sh`), `toxiproxy-server` and stunnel's `tstunnel` on the PATH, CMake, an MSVC Rust toolchain and a native Perl (`RUSTUP_TOOLCHAIN` and `OPENSSL_SRC_PERL`, see `e2e-tests/.env.example`). Start `just e2e` from PowerShell or cmd, which is also the shell its recipes use there: anything started through `sh` has Ctrl-C disabled, and local hubs only say goodbye on Ctrl-C. Windows Firewall may ask to allow the binaries the first time they run. Phones, host Wi-Fi moves, and the compat suite are not ported to Windows.
 - Tests use page objects from `e2e-tests/helpers/pages/`. `[agent1, agent2] = await setupAgents(this, [{ platform: 'any' }, { platform: 'any' }])` returns one `Agent` per requirement with all page-object instances pre-attached (`agent1.homePage`, `agent1.directChatPage`, …).
 - For DOM-side work that can't be modeled as a click (bulk overflow scans, programmatic event dispatch, test-only file-input injection), tests call `window.__test` functions (registered by `ui/tests/setup-utils.ts`) via `browser.execute()`.
@@ -410,7 +417,7 @@ PHONES=ios just e2e run send-messages
 - **Specs run in narrow (mobile) layout by default.** `setupAgent` forces `agent.setWideScreen(false)` so back buttons (`direct-chat-back`, `offline-back`, …) and FABs render — most of those are gated by `{#if !isWideScreen.value}`. When a spec needs the desktop two-panel layout (e.g. `review-checks` switching combos), call `agent.setWideScreen(true)` in `before()`. Wide-screen mode mounts `ChatListPanel` / `SettingsPanel` / `NewMessagePanel` in the sidebar; some navigation steps that need a back-out in narrow can skip it in wide-screen because the sidebar is always there. The handful of cross-mode helpers (`helpers/review/visit-all-pages.ts`) guard with `if (await page.back.isDisplayed())` to handle both.
 - **Use `page.ready()` instead of bare waits after navigation.** Each page object has a `ready()` method that waits for the first stable element on that page. Call it right after the click that triggered the navigation.
 - **Only pass custom `waitUntil` / `waitForExist` arguments when strictly necessary.** The default `waitforTimeout` (30s) is correct for incidental waits — animations, navigations, store hydration. Override `timeout` / `interval` / `timeoutMsg` only when (a) the operation genuinely needs longer than 30s (network sync, p2p propagation, connection-state flips that depend on real timeouts) or (b) a custom error message is the only way to diagnose a flake. Don't copy timeouts from neighbouring code without justifying them.
-- **Specs declare per-agent requirements in `setupAgents`.** Each suite builds its agents with `[agent1, agent2] = await setupAgents(this, [{ platform: 'any' }, { platform: 'any' }])` inside `before(async function () { ... })` (a plain `function`, so `this` is the mocha context). A spec covering a platform-specific feature passes `{ platform: 'desktop' }`, `{ platform: 'android' }` (fulfilled by a physical device or an emulator), or `{ platform: 'ios' }` for the agent that needs it. The harness gives each requirement a phone from the unordered `PHONES` multiset when one fulfills it (narrowest requirements first, so `'any'` takes the leftover phones) and launches a desktop agent for every other one; it skips the suite only when a requirement that needs a phone (`'android'`, `'ios'`, `'phone'`, `'mobile'`) finds none.
+- **Specs declare per-agent requirements in `setupAgents`.** Each suite builds its agents with `[agent1, agent2] = await setupAgents(this, [{ platform: 'any' }, { platform: 'any' }])` inside `before(async function () { ... })` (a plain `function`, so `this` is the mocha context). A spec covering a platform-specific feature passes `{ platform: 'desktop' }`, `{ platform: 'android' }` (fulfilled by a physical device or an emulator), or `{ platform: 'ios' }` for the agent that needs it. Adding `mobileData: true` asks for an android phone with a SIM registered for mobile data, which the spec turns on and off with `agent.setMobileData`. The harness gives each requirement a phone from the unordered `PHONES` multiset when one fulfills it (narrowest requirements first, so `'any'` takes the leftover phones) and launches a desktop agent for every other one; it skips the suite only when a requirement that needs a phone (`'android'`, `'ios'`, `'phone'`, `'mobile'`) finds none.
 - **One page object per route, one spec per feature.** When you add a new route under `ui/src/routes/`, add a matching page object under `e2e-tests/helpers/pages/` (mirror the route structure: `routes/settings/profile/edit-name/+page.svelte` → `helpers/pages/settings/profile/edit-name-page.ts`) and wire it into `setup-agents.ts`. New UI features must also ship with a spec in `e2e-tests/specs/` covering the happy path.
 
 **REQUIREMENT:** E2E specs must drive the UI via page objects (`agent.homePage.newMessageButton.click()`), not by inlining `document.querySelector` or duplicating selectors. DOM-side helpers that can't be expressed as clicks belong in `ui/tests/setup-utils.ts` under `window.__test`.
@@ -449,7 +456,11 @@ The `tauri-plugin-virtual-keyboard` plugin (source: `https://github.com/dash-cha
  
 ## Localization
 
-Translations managed through Weblate: https://hosted.weblate.org/projects/dash-chat
+Translations managed through Weblate: https://nuance.weblate.cloud/projects/dash-chat
+
+**Translation screenshots:** each string gets a screenshot on Weblate, taken by *scenes*: Playwright tests in a `scenes.ts` next to each route, written as `scene(name, { backend, route, prepare, device })` (`ui/src/lib/scenes/`): `backend` builds the `MockBackend` the app runs on (`demoBackend` and the other worlds in `ui/src/lib/demo/demo-world.ts`), the app opens at `route`, `prepare(page)` does what a user would, and the screenshot is taken. `just i18n screenshots` takes them all (`SCENES=a,b` for some, `--ui` to watch), saving to `.dbs/translation-screenshots/`; `just i18n sync-screenshots` also uploads them to Weblate (needs `WEBLATE_TOKEN`).
+
+**REQUIREMENT:** every string in `en.json` must be shown by a scene: the run fails on one that is not, unless it is listed in `ui/src/lib/scenes/strings-without-screenshot.json`. A listed string that a scene does show fails the run too, so the list only shrinks. When you add a string, add or extend a scene that shows it.
 
 **IMPORTANT:** Never modify non-English translation files. They are managed exclusively through Weblate and any manual changes will be overwritten. Only the English source strings (`en.json`) should be edited in code.
 
