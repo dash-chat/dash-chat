@@ -486,8 +486,7 @@ export type ChatSummaryLastEvent =
 	| { kind: 'contact_added'; timestamp: number }
 	| GroupControlEvent;
 
-export interface ChatSummary {
-	type: 'GroupChat' | 'DirectChat';
+export type ChatSummary = {
 	chatId: TopicId;
 	/** Whether the direct-chat peer is blocked. Absent for group chats. */
 	blocked?: boolean;
@@ -496,4 +495,8 @@ export interface ChatSummary {
 	avatar: string | undefined;
 	lastEvent: ChatSummaryLastEvent;
 	waitingForProfile?: true;
-}
+} & (
+	| { type: 'GroupChat' }
+	// `chatId` changes when the contact request is accepted; the peer does not.
+	| { type: 'DirectChat'; peerDeviceId: DeviceId }
+);

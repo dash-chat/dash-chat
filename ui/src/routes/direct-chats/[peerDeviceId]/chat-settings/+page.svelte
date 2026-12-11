@@ -39,12 +39,12 @@
 	import { page } from '$app/state';
 	import PeerAvatar from '$lib/components/profiles/PeerAvatar.svelte';
 	import Divider from '$lib/components/Divider.svelte';
-	let chatId = page.params.chatId!;
+	let peerDeviceId = page.params.peerDeviceId!;
 
 	const theme = $derived(useTheme());
 	const chatsStore: ChatsStore = getContext('chats-store');
 	const contactsStore: ContactsStore = getContext('contacts-store');
-	const store = chatsStore.directChats(chatId);
+	const store = chatsStore.directChats(peerDeviceId);
 
 	const peerAgentId = useReactiveValue(store.peerAgentId);
 	const peerProfile = useReactivePromise(store.peerProfile);
@@ -72,7 +72,7 @@
 		<Navbar transparent={true}>
 			{#snippet left()}
 				<NavbarBackLink
-					onClick={() => goto(`/direct-chats/${chatId}`)}
+					onClick={() => goto(`/direct-chats/${peerDeviceId}`)}
 					data-testid="chat-settings-back"
 				/>
 			{/snippet}
@@ -137,7 +137,7 @@
 						<Button
 							class="icon-only"
 							tonal
-							onClick={() => goto(`/direct-chats/${chatId}?search=true`)}
+							onClick={() => goto(`/direct-chats/${peerDeviceId}?search=true`)}
 							data-testid="chat-settings-search-btn"
 						>
 							<wa-icon src={wrapPathInSvg(mdiMagnify)}></wa-icon>

@@ -222,8 +222,8 @@ pub async fn build_notification_data(
                     return None;
                 }
             }
-            let chat_topic = match node.direct_chat_id(sender_device_id).await {
-                Ok(Some(chat_topic)) => chat_topic,
+            match node.direct_chat_id(sender_device_id).await {
+                Ok(Some(_)) => {}
                 Ok(None) => return None,
                 Err(err) => {
                     log::error!("Failed to look up the direct chat of a contact request: {err:?}");
@@ -236,7 +236,7 @@ pub async fn build_notification_data(
                 body: Some(profile.name.clone()),
                 icon: Some("ic_stat_icon".to_string()),
                 group: Some(topic.to_hex()),
-                route: Some(format!("/direct-chats/{}", chat_topic.to_hex())),
+                route: Some(format!("/direct-chats/{}", sender_device_id.to_hex())),
                 ..Default::default()
             })
         }
@@ -299,7 +299,7 @@ async fn chat_message_notification(
         notification_avatar::notification_avatar(sender_profile);
 
     let chat_route = if is_direct_chat {
-        format!("/direct-chats/{}", topic)
+        format!("/direct-chats/{}", sender_device_id.to_hex())
     } else {
         format!("/group-chat/{}", topic)
     };

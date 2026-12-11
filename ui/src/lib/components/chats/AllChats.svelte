@@ -10,6 +10,7 @@
 	import { isWideScreen } from '$lib/stores/screen.svelte';
 	import ErrorPlaceholder from '../ErrorPlaceholder.svelte';
 	import ChatSummary from './ChatSummary.svelte';
+	import { chatHref } from './chat-href';
 	import { useReactivePromise } from '$lib/stores/use-signal';
 
 	let { class: className = '' }: { class?: string } = $props();
@@ -17,15 +18,10 @@
 	const chatsStore: ChatsStore = getContext('chats-store');
 	const chatSummaries = useReactivePromise(chatsStore.allChatsSummaries);
 
-	const chatHref = (summary: { type: string; chatId: string }) =>
-		summary.type === 'GroupChat'
-			? `/group-chat/${summary.chatId}`
-			: `/direct-chats/${summary.chatId}`;
-
 	let activePath = $derived(page.url.pathname);
 
-	const isActive = (summary: { type: string; chatId: string }) =>
-		isWideScreen.value && activePath.startsWith(chatHref(summary));
+	const isActive = (href: string) =>
+		isWideScreen.value && activePath.startsWith(href);
 
 	const theme = $derived(useTheme());
 </script>
@@ -39,8 +35,8 @@
 				dividersIos={isWideScreen.value}
 				data-testid="all-chats-list"
 			>
-				{#each summaries as summary (summary.chatId)}
-					<ChatSummary {summary} active={isActive(summary)} />
+				{#each summaries as summary (chatHref(summary))}
+					<ChatSummary {summary} active={isActive(chatHref(summary))} />
 				{/each}
 			</List>
 		{:else}

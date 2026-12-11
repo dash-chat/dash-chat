@@ -79,22 +79,17 @@
 	import AwaitingAcceptanceBar from '$lib/components/direct-chats/bottom-bar/AwaitingAcceptanceBar.svelte';
 	import RequestMessagesDisclosure from '$lib/components/direct-chats/RequestMessagesDisclosure.svelte';
 	import { renderAboveKeyboard } from '$lib/utils/virtual-keyboard/render-above-keyboard';
-	let chatId = page.params.chatId!;
+	let peerDeviceId = page.params.peerDeviceId!;
 
 	const contactsStore: ContactsStore = getContext('contacts-store');
 
 	const chatsStore: ChatsStore = getContext('chats-store');
-	const store = chatsStore.directChats(chatId);
+	const store = chatsStore.directChats(peerDeviceId);
 	setContext('messages-store', store.messages);
 
 	const blocked = useReactivePromise(store.isBlocked);
 
-	const settledChatId = useReactiveValue(store.settledChatId);
-	$effect(() => {
-		if ($settledChatId !== undefined && $settledChatId !== chatId) {
-			goto(`/direct-chats/${$settledChatId}`, { replaceState: true });
-		}
-	});
+	const chatId = useReactiveValue(store.chatId);
 
 	const peerAgentId = useReactiveValue(store.peerAgentId);
 
@@ -118,13 +113,8 @@
 
 	async function acceptContactRequest(contactRequest: ContactRequest) {
 		try {
-			const acceptedChatId = await contactsStore.client.acceptContact(
-				contactRequest.agentId,
-			);
+			await contactsStore.client.acceptContact(contactRequest.agentId);
 			showToast(m.contactAccepted());
-			if (acceptedChatId !== chatId) {
-				goto(`/direct-chats/${acceptedChatId}`, { replaceState: true });
-			}
 		} catch (e) {
 			console.error(e);
 			const error = e as AddContactError;
@@ -207,7 +197,10 @@
 
 	onMount(() => {
 		if (page.url.searchParams.has('search')) {
-			goto(`/direct-chats/${chatId}`, { replaceState: true, keepFocus: true });
+			goto(`/direct-chats/${peerDeviceId}`, {
+				replaceState: true,
+				keepFocus: true,
+			});
 		}
 	});
 
@@ -356,7 +349,7 @@
 								{#snippet title()}
 									<Link
 										class="flex w-full min-w-0 items-center justify-start ps-0"
-										href={`/direct-chats/${chatId}/chat-settings`}
+										href={`/direct-chats/${peerDeviceId}/chat-settings`}
 										data-testid="direct-chat-settings-link"
 									>
 										{#if profile}
@@ -367,7 +360,11 @@
 													nameTestId="direct-chat-peer-name"
 												>
 													{#snippet subtitle()}
-														<PeerActiveOverP2p {chatId} />
+														{#if $chatId !== undefined}
+															{#key $chatId}
+																<PeerActiveOverP2p chatId={$chatId} />
+															{/key}
+														{/if}
 													{/snippet}
 												</AvatarWithName>
 											{/await}

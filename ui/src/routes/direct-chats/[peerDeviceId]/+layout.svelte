@@ -5,7 +5,7 @@
 	let { children } = $props();
 </script>
 
-{#key page.params.chatId}
+{#key page.params.peerDeviceId}
 	<KeepAliveScope>
 		{@render children()}
 	</KeepAliveScope>

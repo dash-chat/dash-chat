@@ -15,7 +15,6 @@ export interface ContactRequest {
 	profile: Profile;
 	agentId: AgentId;
 	devicePubkey: DeviceId;
-	chatId: ChatId;
 	timestamp: number;
 	topicId: TopicId;
 }
@@ -26,7 +25,6 @@ export interface ContactRequest {
  */
 export interface OutgoingContactRequest {
 	devicePubkey: DeviceId;
-	chatId: ChatId;
 	timestamp: number;
 	profileName: string;
 }
@@ -40,6 +38,8 @@ export interface Contact {
 export interface ContactWithProfile {
 	contact: Contact;
 	profile: Profile;
+	/** The device our direct chat with the contact is with. */
+	devicePubkey: DeviceId;
 }
 
 /** One filed report against a contact, as recorded in the device group log. */
@@ -139,6 +139,15 @@ export class ContactsStore {
 
 		return contacts;
 	});
+
+	directChatPeer = reactive(
+		async (chatId: ChatId) => await this.client.directChatPeer(chatId),
+	);
+
+	pendingDirectChatId = reactive(
+		async (peerDeviceId: DeviceId) =>
+			await this.client.pendingDirectChatId(peerDeviceId),
+	);
 
 	contactsAgentIds = reactive(async () => {
 		return Object.keys(await this.contacts());
@@ -244,8 +253,7 @@ export class ContactsStore {
 		for (const [_, ops] of Object.entries(myDeviceGroupTopic)) {
 			for (const op of ops) {
 				if (op.body?.payload?.type !== 'PendingContactRequest') continue;
-				const { device_pubkey, profile_name, direct_chat_topic_id } =
-					op.body.payload.payload;
+				const { device_pubkey, profile_name } = op.body.payload.payload;
 				const existing = latestByDevice[device_pubkey];
 				if (
 					existing === undefined ||
@@ -253,7 +261,6 @@ export class ContactsStore {
 				) {
 					latestByDevice[device_pubkey] = {
 						devicePubkey: device_pubkey,
-						chatId: direct_chat_topic_id,
 						timestamp: op.header.timestamp,
 						profileName: profile_name ?? '',
 					};
@@ -312,8 +319,7 @@ export class ContactsStore {
 				for (const operation of operations) {
 					if (operation.body?.type !== 'Inbox') continue;
 					if (operation.body.payload.type !== 'ContactRequest') continue;
-					const { profile, agent_id, direct_chat_id } =
-						operation.body.payload.payload;
+					const { profile, agent_id } = operation.body.payload.payload;
 					if (!agent_id) continue;
 					const agentId = agent_id;
 
@@ -344,7 +350,6 @@ export class ContactsStore {
 						profile,
 						agentId,
 						devicePubkey: operation.header.verifying_key,
-						chatId: direct_chat_id,
 						topicId,
 						timestamp: operation.header.timestamp,
 					};
@@ -437,11 +442,19 @@ export class ContactsStore {
 			const profiles = await Promise.all(
 				unblocked.map(contact => this.profiles(contact.agentId)),
 			);
+			const devices = await Promise.all(
+				unblocked.map(contact => this.directChatPeer(contact.chatId)),
+			);
 
 			return unblocked
-				.map((contact, i) => ({ contact, profile: profiles[i] }))
+				.map((contact, i) => ({
+					contact,
+					profile: profiles[i],
+					devicePubkey: devices[i],
+				}))
 				.filter(
-					(entry): entry is ContactWithProfile => entry.profile !== undefined,
+					(entry): entry is ContactWithProfile =>
+						entry.profile !== undefined && entry.devicePubkey !== undefined,
 				);
 		},
 	);

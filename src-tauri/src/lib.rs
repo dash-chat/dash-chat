@@ -163,6 +163,8 @@ pub fn run() {
             commands::contacts::agent_for_device,
             commands::contacts::create_contact_code,
             commands::contacts::add_contact,
+            commands::contacts::direct_chat_peer,
+            commands::contacts::pending_direct_chat_id,
             commands::contacts::accept_contact,
             commands::contacts::active_inbox_topics,
             commands::contacts::block_contact,

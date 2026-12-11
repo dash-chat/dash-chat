@@ -184,7 +184,7 @@ Onboarding (first launch only; steps of one component, not routes)
   ├─ [settings tab] ────── /settings          (bottom tab bar: Chats / Settings)
   ├─ [contacts icon] ───── /contacts
   ├─ [new message] ─────── /new-message        (FAB on Material, navbar link on iOS)
-  └─ [chat item] ──────── /direct-chats/{chatId}  or  /group-chat/{chatId}
+  └─ [chat item] ──────── /direct-chats/{peerDeviceId}  or  /group-chat/{chatId}
 
 /settings
   ├─ [profile item] ────── /settings/profile
@@ -206,7 +206,7 @@ Onboarding (first launch only; steps of one component, not routes)
 
 /new-message
   ├─ [add contact] ────── /new-message/add-contact
-  └─ [contact item] ───── /direct-chats/{chatId}
+  └─ [contact item] ───── /direct-chats/{peerDeviceId}
 
 /new-message/add-contact
   ├─ code tab ──── shows QR + code input
@@ -216,13 +216,13 @@ Onboarding (first launch only; steps of one component, not routes)
   ├─ step 1: member selection ─── [next] ──► step 2: group info ─── [create]
   └─ step 2 back ──► step 1
 
-/direct-chats/{chatId}
-  ├─ [navbar title] ────── /direct-chats/{chatId}/chat-settings
+/direct-chats/{peerDeviceId}
+  ├─ [navbar title] ────── /direct-chats/{peerDeviceId}/chat-settings
   └─ [back] ────────────── /
 
-/direct-chats/{chatId}/chat-settings
-  ├─ [search button] ───── /direct-chats/{chatId}?search=true
-  └─ [back] ────────────── /direct-chats/{chatId}
+/direct-chats/{peerDeviceId}/chat-settings
+  ├─ [search button] ───── /direct-chats/{peerDeviceId}?search=true
+  └─ [back] ────────────── /direct-chats/{peerDeviceId}
 
 /group-chat/{chatId}
   ├─ [navbar title] ────── /group-chat/{chatId}/info

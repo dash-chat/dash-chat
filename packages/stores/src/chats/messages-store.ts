@@ -75,7 +75,7 @@ export class MessagesStore {
 		protected contactsStore: ContactsStore,
 		protected tombstoneStore: TombstoneStore,
 		protected messageAckStore: MessageAckStore,
-		public chatId: ChatId,
+		public chatId: () => ReactivePromise<ChatId>,
 		public client: IMessagesClient,
 		public readOnly: () => ReactivePromise<boolean>,
 		/** The chat's group-control ops, which decide when we were a member. */
@@ -83,7 +83,7 @@ export class MessagesStore {
 	) {}
 
 	opsByTimestamp = reactive(async () => {
-		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
+		const logs = await this.logsStore.logsForAllAuthors(await this.chatId());
 		return Object.values(logs)
 			.flat()
 			.sort(
@@ -104,7 +104,7 @@ export class MessagesStore {
 	/** The chat's visible ops, each after the ops it references. Reactions sit at
 	 * the end, so this is an order to apply them in, not to display them in. */
 	causalOps = reactive(async () => {
-		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
+		const logs = await this.logsStore.logsForAllAuthors(await this.chatId());
 		const deviceAgents = await this.contactsStore.agentsForDevices(
 			new Set(Object.keys(logs)),
 		);
@@ -117,9 +117,11 @@ export class MessagesStore {
 	});
 
 	messages = reactive(async () => {
-		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
+		const logs = await this.logsStore.logsForAllAuthors(await this.chatId());
 		const causalOps = await this.causalOps();
-		const tombstones = await this.tombstoneStore.tombstones(this.chatId);
+		const tombstones = await this.tombstoneStore.tombstones(
+			await this.chatId(),
+		);
 		const deviceAgents = await this.contactsStore.agentsForDevices(
 			new Set(Object.keys(logs)),
 		);
@@ -134,7 +136,7 @@ export class MessagesStore {
 		for (const message of Object.values(messages)) {
 			if (message.author !== myDeviceId) continue;
 			message.deliveryStatus = await this.messageAckStore.deliveryStatus(
-				this.chatId,
+				await this.chatId(),
 				message.author,
 				message.logId,
 				message.seqNum,
@@ -187,7 +189,7 @@ export class MessagesStore {
 	/** Profile name of each device that has authored in this chat, for the
 	 * devices whose author's profile is known. */
 	deviceNames = reactive(async (): Promise<Record<DeviceId, string>> => {
-		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
+		const logs = await this.logsStore.logsForAllAuthors(await this.chatId());
 		const deviceAgents = await this.contactsStore.agentsForDevices(
 			new Set(Object.keys(logs)),
 		);
@@ -203,7 +205,7 @@ export class MessagesStore {
 	});
 
 	members = reactive(async (): Promise<Array<AgentId>> => {
-		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
+		const logs = await this.logsStore.logsForAllAuthors(await this.chatId());
 		const deviceAgents = await this.contactsStore.agentsForDevices(
 			new Set(Object.keys(logs)),
 		);
@@ -230,13 +232,14 @@ export class MessagesStore {
 		const myDeviceGroupTopic =
 			await this.contactsStore.devicesStore.myDeviceGroupTopic();
 		const readHashes: Set<Hash> = new Set();
+		const chatId = await this.chatId();
 		const referenced = referencedHashes(await this.causalOps());
 
 		for (const [_, ops] of Object.entries(myDeviceGroupTopic)) {
 			for (const op of ops) {
 				if (
 					op.body?.payload?.type === 'ReadMessages' &&
-					op.body.payload.payload.chat_id === this.chatId
+					op.body.payload.payload.chat_id === chatId
 				) {
 					for (const message of op.body.payload.payload.messages) {
 						const hash = referenced[opReferenceKey(message)];
@@ -282,7 +285,7 @@ export class MessagesStore {
 			reply = currentVersion(fresh).hash;
 		}
 		return this.client.sendMessage(
-			this.chatId,
+			await this.chatId(),
 			input.message,
 			input.media,
 			reply,
@@ -290,11 +293,11 @@ export class MessagesStore {
 	}
 
 	async markAsRead(messageHashes: Hash[]): Promise<void> {
-		await this.client.markMessagesRead(this.chatId, messageHashes);
+		await this.client.markMessagesRead(await this.chatId(), messageHashes);
 	}
 
 	async sendReaction(target: Hash, emoji: string | null) {
-		await this.client.sendReaction(this.chatId, target, emoji);
+		await this.client.sendReaction(await this.chatId(), target, emoji);
 	}
 
 	async toggleReaction(message: Message, emoji: string) {
@@ -310,7 +313,7 @@ export class MessagesStore {
 		// edit that arrived mid-compose is chained from, not forked off.
 		const fresh = (await this.messages())[message.hash] ?? message;
 		const current = currentVersion(fresh);
-		return this.client.editMessage(this.chatId, current.hash, newText);
+		return this.client.editMessage(await this.chatId(), current.hash, newText);
 	}
 
 	async deleteMessageForEveryone(message: Message): Promise<Hash> {
@@ -318,13 +321,16 @@ export class MessagesStore {
 		// predate an edit that arrived since.
 		const fresh = (await this.messages())[message.hash] ?? message;
 		const current = currentVersion(fresh);
-		return this.client.deleteMessageForEveryone(this.chatId, current.hash);
+		return this.client.deleteMessageForEveryone(
+			await this.chatId(),
+			current.hash,
+		);
 	}
 
 	async deleteMessageForMe(message: Message): Promise<Hash> {
 		// The whole message is deleted regardless of which version is shown, so
 		// target the original op; the backend tombstones its edit chain.
-		return this.client.deleteMessageForMe(this.chatId, message.hash);
+		return this.client.deleteMessageForMe(await this.chatId(), message.hash);
 	}
 }
 

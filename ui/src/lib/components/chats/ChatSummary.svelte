@@ -20,15 +20,11 @@
 	import { groupEventText } from '$lib/utils/group-event-text';
 	import { messagePlaceholderText } from '../messages/message-helpers';
 	import AvatarWithP2pBadge from './AvatarWithP2pBadge.svelte';
+	import { chatHref } from './chat-href';
 	import { wrapPathInSvg } from '$lib/utils/icon';
 	import { mdiCancel } from '@mdi/js';
 
 	let { summary, active }: { summary: ChatSummary; active: boolean } = $props();
-
-	const chatHref = (s: ChatSummary) =>
-		s.type === 'GroupChat'
-			? `/group-chat/${s.chatId}`
-			: `/direct-chats/${s.chatId}`;
 
 	const title = $derived(summary.name || m.waitingForProfile());
 

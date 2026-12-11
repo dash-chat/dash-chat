@@ -151,12 +151,12 @@
 					{@const filteredContacts = contacts.filter(({ profile }) =>
 						profile.name.toLowerCase().includes(searchQuery.toLowerCase()),
 					)}
-					{#each filteredContacts as { contact, profile }}
+					{#each filteredContacts as { contact, profile, devicePubkey }}
 						<TitleTruncatedListItem
 							link
 							class="hover-scope"
 							linkProps={{
-								href: `/direct-chats/${contact.chatId}`,
+								href: `/direct-chats/${devicePubkey}`,
 								...(isMobile &&
 									longPressHandlers({
 										onLongPress: (_, row) =>

@@ -62,7 +62,7 @@ export class GroupChatStore {
 			contactsStore,
 			tombstoneStore,
 			messageAckStore,
-			chatId,
+			reactive(async () => chatId),
 			messagesClient,
 			reactive(async () => !(await this.me()).member),
 			() => this.controlOps(),

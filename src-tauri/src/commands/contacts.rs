@@ -1,6 +1,4 @@
-use dashchat_node::{
-    topic::kind::Inbox, AddContactQrCode, AddContactResult, AgentId, ChatId, DeviceId, Topic,
-};
+use dashchat_node::{topic::kind::Inbox, AddContactQrCode, AgentId, ChatId, DeviceId, Topic};
 use std::{collections::BTreeSet, str::FromStr};
 use tauri::State;
 
@@ -39,15 +37,44 @@ pub async fn agent_for_device(
         .map_err(|e| dashchat_node::Error::AuthorOperation(e.to_string()))?)
 }
 
+/// Adds the contact `contact_code` belongs to, returning their device, which
+/// is what the frontend opens our direct chat with them by.
 #[tauri::command]
 pub async fn add_contact(
     contact_code: String,
     app_node_manager: State<'_, AppNodeManager>,
-) -> Result<AddContactResult, Error> {
+) -> Result<DeviceId, Error> {
     let qr = AddContactQrCode::from_str(&contact_code)
         .map_err(|e| dashchat_node::AddContactError::InvalidContactCode(e.to_string()))?;
+    let peer = qr.device_pubkey;
     let node = app_node_manager.get().await?;
-    Ok(node.add_contact(qr).await?)
+    node.add_contact(qr).await?;
+    Ok(peer)
+}
+
+#[tauri::command]
+pub async fn direct_chat_peer(
+    chat_id: ChatId,
+    app_node_manager: State<'_, AppNodeManager>,
+) -> Result<Option<DeviceId>, Error> {
+    let node = app_node_manager.get().await?;
+    Ok(node
+        .projection
+        .direct_chat_peer(chat_id)
+        .await
+        .map_err(|e| dashchat_node::Error::AuthorOperation(e.to_string()))?)
+}
+
+#[tauri::command]
+pub async fn pending_direct_chat_id(
+    peer_device_id: DeviceId,
+    app_node_manager: State<'_, AppNodeManager>,
+) -> Result<ChatId, Error> {
+    let node = app_node_manager.get().await?;
+    Ok(dashchat_node::pending_direct_chat_id(
+        node.device_id(),
+        peer_device_id,
+    ))
 }
 
 #[tauri::command]

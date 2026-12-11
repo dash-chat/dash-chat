@@ -6,10 +6,6 @@ import { ChatId, Payload } from '../types';
 import { invokeAfterSetup } from '../utils/invoke-after-setup';
 import { onSystemEvent } from '../utils/system-events';
 
-export type AddContactResult =
-	| { kind: 'NewRequest'; chatId: ChatId }
-	| { kind: 'AlreadyRequested'; chatId: ChatId };
-
 export interface Profile {
 	name: string;
 	surname: string | undefined;
@@ -59,9 +55,17 @@ export interface IContactsClient {
 
 	// getContacts(): Promise<Array<VerifyingKey>>;
 
-	// Add a contact from the given encoded contact code string; returns whether
-	// this was a new request and the id of the direct chat for it
-	addContact(code: string): Promise<AddContactResult>;
+	/** Adds the contact the encoded contact code belongs to, returning their
+	 * device, which is what our direct chat with them goes by. */
+	addContact(code: string): Promise<DeviceId>;
+
+	/** The device our direct chat `chatId` is with, once its contact request
+	 * was accepted. */
+	directChatPeer(chatId: ChatId): Promise<DeviceId | undefined>;
+
+	/** The id our direct chat with `peerDeviceId` is read and written under
+	 * until the contact request between us is accepted. */
+	pendingDirectChatId(peerDeviceId: DeviceId): Promise<ChatId>;
 
 	// Accept an incoming contact request
 	/** Accepts the contact request of `agentId`, returning the id their
@@ -152,8 +156,20 @@ export class ContactsClient implements IContactsClient {
 		return invokeAfterSetup('active_inbox_topics');
 	}
 
-	async addContact(contactCode: string): Promise<AddContactResult> {
+	async addContact(contactCode: string): Promise<DeviceId> {
 		return invokeAfterSetup('add_contact', { contactCode });
+	}
+
+	async directChatPeer(chatId: ChatId): Promise<DeviceId | undefined> {
+		return (
+			(await invokeAfterSetup<DeviceId | null>('direct_chat_peer', {
+				chatId,
+			})) ?? undefined
+		);
+	}
+
+	pendingDirectChatId(peerDeviceId: DeviceId): Promise<ChatId> {
+		return invokeAfterSetup('pending_direct_chat_id', { peerDeviceId });
 	}
 
 	async acceptContact(agentId: AgentId): Promise<ChatId> {

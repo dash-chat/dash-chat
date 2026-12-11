@@ -48,8 +48,8 @@ async function addContactAndOpenChat(
 ): Promise<void> {
 	addContactPending.value = true;
 	try {
-		const result = await contactsStore.client.addContact(code);
-		await goto(`/direct-chats/${result.chatId}`);
+		const peerDeviceId = await contactsStore.client.addContact(code);
+		await goto(`/direct-chats/${peerDeviceId}`);
 	} finally {
 		addContactPending.value = false;
 	}

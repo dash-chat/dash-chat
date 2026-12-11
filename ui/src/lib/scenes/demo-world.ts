@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import type { Person } from 'dash-chat-mock';
 
-import { GROUP_CHAT_ID, directChatId } from '../demo/demo-world';
+import { GROUP_CHAT_ID } from '../demo/demo-world';
 
 export {
 	ALICE,
@@ -21,7 +21,7 @@ export {
 export { TINY_PNG_BYTES } from '../../../tests/fixtures';
 
 export function directChatPath(contact: Person): string {
-	return `/direct-chats/${directChatId(contact)}`;
+	return `/direct-chats/${contact.deviceId}`;
 }
 
 export const GROUP_CHAT_PATH = `/group-chat/${GROUP_CHAT_ID}`;

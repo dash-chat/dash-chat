@@ -9,7 +9,7 @@ import {
 import { GroupChatStore } from '../group-chats/group-chat-store';
 import { MessageAckStore } from '../message-acks/message-ack-store';
 import { LogsStore } from '../p2panda/logs-store';
-import { VerifyingKey } from '../p2panda/types';
+import { DeviceId, VerifyingKey } from '../p2panda/types';
 import { TombstoneStore } from '../tombstones/tombstone-store';
 import { ChatId, ChatSummary, Payload } from '../types';
 import { memo } from '../utils/memo';
@@ -71,13 +71,13 @@ export class ChatsStore {
 	);
 
 	directChats = memo(
-		(chatId: ChatId) =>
+		(peerDeviceId: DeviceId) =>
 			new DirectChatStore(
 				this.logsStore,
 				this.contactsStore,
 				this.tombstoneStore,
 				this.messageAckStore,
-				chatId,
+				peerDeviceId,
 				this.messagesClient(),
 			),
 	);
@@ -100,36 +100,32 @@ export class ChatsStore {
 		);
 	});
 
-	/** Every direct chat, whatever its lifecycle state: established contacts,
-	 * incoming contact requests, and outgoing requests awaiting their ack. */
-	private allDirectChatIds = reactive(async (): Promise<ChatId[]> => {
+	/** The peer of every direct chat, whatever its lifecycle state: established
+	 * contacts, incoming contact requests, and outgoing requests awaiting
+	 * their ack. */
+	private allDirectChatPeers = reactive(async (): Promise<DeviceId[]> => {
 		const [contacts, requests, outgoing] = await Promise.all([
 			this.contactsStore.contacts(),
 			this.contactsStore.contactRequests(),
 			this.contactsStore.outgoingContactRequests(),
 		]);
-		const chatIds = new Set<ChatId>();
-		for (const contact of Object.values(contacts)) chatIds.add(contact.chatId);
-		for (const request of requests) chatIds.add(request.chatId);
-		for (const request of outgoing) {
-			// Once they are a contact, their chat is already listed above under
-			// the id of its space, which differs from the placeholder id of this
-			// request. Listing the request too would show the chat twice.
-			const agentId = await this.contactsStore.agentForDevice(
-				request.devicePubkey,
-			);
-			if (agentId === undefined || contacts[agentId] === undefined) {
-				chatIds.add(request.chatId);
-			}
+		const contactDevices = await Promise.all(
+			Object.values(contacts).map(contact =>
+				this.contactsStore.directChatPeer(contact.chatId),
+			),
+		);
+		const peers = new Set<DeviceId>();
+		for (const device of contactDevices) {
+			if (device !== undefined) peers.add(device);
 		}
-		return Array.from(chatIds);
+		for (const request of requests) peers.add(request.devicePubkey);
+		for (const request of outgoing) peers.add(request.devicePubkey);
+		return Array.from(peers);
 	});
 
 	private allDirectChatSummaries = reactive(async () => {
-		const chatIds = await this.allDirectChatIds();
-		return Promise.all(
-			chatIds.map(chatId => this.directChats(chatId).summary()),
-		);
+		const peers = await this.allDirectChatPeers();
+		return Promise.all(peers.map(peer => this.directChats(peer).summary()));
 	});
 
 	private allGroupChatSummaries = reactive(async () => {

@@ -10,7 +10,6 @@ import {
 } from '../contacts/contacts-store';
 import { MessageAckStore } from '../message-acks/message-ack-store';
 import { LogsStore } from '../p2panda/logs-store';
-import { SimplifiedOperation } from '../p2panda/simplified-types';
 import { AgentId, DeviceId, Hash } from '../p2panda/types';
 import { TombstoneStore } from '../tombstones/tombstone-store';
 import { BlockEvent, ChatId, ChatSummary, Payload } from '../types';
@@ -24,7 +23,7 @@ export type DirectChatEvent =
 	| { kind: 'report'; report: ContactReport }
 	| { kind: 'block'; event: BlockEvent };
 
-// Store tied to a specific direct chat
+// Store tied to the direct chat with a specific device
 export class DirectChatStore {
 	messages: MessagesStore;
 
@@ -33,7 +32,7 @@ export class DirectChatStore {
 		protected contactsStore: ContactsStore,
 		protected tombstoneStore: TombstoneStore,
 		messageAckStore: MessageAckStore,
-		public chatId: ChatId,
+		public peerDeviceId: DeviceId,
 		messagesClient: IMessagesClient,
 	) {
 		this.messages = new MessagesStore(
@@ -41,7 +40,7 @@ export class DirectChatStore {
 			contactsStore,
 			tombstoneStore,
 			messageAckStore,
-			chatId,
+			() => this.chatId(),
 			messagesClient,
 			reactive(async () => await this.isBlocked()),
 			reactive(async () => []),
@@ -50,32 +49,24 @@ export class DirectChatStore {
 
 	/** The established contact on the other side, if any. */
 	private contact = reactive(async () => {
-		const contacts = await this.contactsStore.contacts();
-		return Object.values(contacts).find(
-			contact => contact.chatId === this.chatId,
-		);
+		const agentId = await this.contactsStore.agentForDevice(this.peerDeviceId);
+		if (agentId === undefined) return undefined;
+		return (await this.contactsStore.contacts())[agentId];
 	});
 
-	/** The chat that should be shown in place of this one. Normally that is
-	 * this chat itself. It is a different one once the peer accepted the
-	 * request we sent them: the chat then moves from the placeholder id of the
-	 * request to the space the peer created for it. */
-	settledChatId = reactive(async (): Promise<ChatId> => {
-		if ((await this.contact()) !== undefined) return this.chatId;
-		const request = await this.outgoingRequest();
-		if (request === undefined) return this.chatId;
-		const agentId = await this.contactsStore.agentForDevice(
-			request.devicePubkey,
-		);
-		if (agentId === undefined) return this.chatId;
-		const contacts = await this.contactsStore.contacts();
-		return contacts[agentId]?.chatId ?? this.chatId;
+	/** The id the chat's operations are read and written under: the space
+	 * created for it once its contact request was accepted, and until then a
+	 * placeholder that both sides derive. */
+	chatId = reactive(async (): Promise<ChatId> => {
+		const contact = await this.contact();
+		if (contact !== undefined) return contact.chatId;
+		return await this.contactsStore.pendingDirectChatId(this.peerDeviceId);
 	});
 
 	/** The outgoing contact request this chat originated from, if any. */
 	private outgoingRequest = reactive(async () => {
 		const requests = await this.contactsStore.outgoingContactRequests();
-		return requests.find(request => request.chatId === this.chatId);
+		return requests.find(request => request.devicePubkey === this.peerDeviceId);
 	});
 
 	peerAgentId = reactive(async (): Promise<AgentId | undefined> => {
@@ -108,7 +99,9 @@ export class DirectChatStore {
 
 	contactRequest = reactive(async () => {
 		const contactRequests = await this.contactsStore.contactRequests();
-		return contactRequests.find(request => request.chatId === this.chatId);
+		return contactRequests.find(
+			request => request.devicePubkey === this.peerDeviceId,
+		);
 	});
 
 	// TODO: pre-accept: until the peer accepts, this chat has no space to
@@ -187,17 +180,6 @@ export class DirectChatStore {
 		return groupEventsInDays(eventsWithProvenance, agentsSets);
 	});
 
-	onNewMessage(
-		handler: (operation: SimplifiedOperation<Payload>, message: string) => void,
-	) {
-		return this.logsStore.logsClient.onNewOperation((topicId, op) => {
-			if (topicId !== this.chatId) return;
-			if (!(op.body?.type === 'Chat' && op.body.payload.type === 'Message'))
-				return;
-			handler(op, op.body.payload.payload.message);
-		});
-	}
-
 	summary = reactive(async (): Promise<ChatSummary> => {
 		const profile = await this.peerProfile();
 		const contact = await this.contact();
@@ -232,7 +214,8 @@ export class DirectChatStore {
 
 		return {
 			type: 'DirectChat',
-			chatId: this.chatId,
+			peerDeviceId: this.peerDeviceId,
+			chatId: await this.chatId(),
 			blocked,
 			name: await this.peerName(),
 			avatar: profile?.avatar,

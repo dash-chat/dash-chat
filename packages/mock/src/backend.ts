@@ -570,7 +570,15 @@ export class MockBackend {
 					String.fromCharCode(...crypto.getRandomValues(new Uint8Array(45))),
 				);
 			case 'add_contact':
-				return { kind: 'NewRequest', chatId: chatIdForDevices(me, me) };
+				return me;
+			case 'direct_chat_peer':
+				return (
+					this.people.find(
+						person => chatIdForDevices(me, person.deviceId) === args.chatId,
+					)?.deviceId ?? null
+				);
+			case 'pending_direct_chat_id':
+				return chatIdForDevices(me, args.peerDeviceId as DeviceId);
 			case 'accept_contact': {
 				const agentId = args.agentId as AgentId;
 				const peer = this.deviceOf(agentId);
