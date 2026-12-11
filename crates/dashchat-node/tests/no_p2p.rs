@@ -112,6 +112,7 @@ async fn no_p2p_exchanges_media_through_mailbox_only() {
             alice.endpoint_id(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             alice.mailboxes.upload_tracker(),
+            alice.http_client(),
         ))
         .await;
     alice.insert_peer_addr(mailbox_addr.clone()).await.unwrap();
@@ -127,6 +128,7 @@ async fn no_p2p_exchanges_media_through_mailbox_only() {
             bobbi.endpoint_id(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
     bobbi.insert_peer_addr(mailbox_addr.clone()).await.unwrap();
@@ -198,6 +200,7 @@ async fn no_p2p_exchanges_media_through_mailbox_only() {
             bobbi.endpoint_id(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
     bobbi.insert_peer_addr(mailbox_addr).await.unwrap();
@@ -266,6 +269,7 @@ async fn stale_mailbox_addr_is_refreshed_on_reregister() {
             alice.endpoint_id(),
             alice.unfetched_blob_tracker(),
             alice.mailboxes.upload_tracker(),
+            alice.http_client(),
         ))
         .await;
     alice.insert_peer_addr(mailbox_addr.clone()).await.unwrap();
@@ -279,6 +283,7 @@ async fn stale_mailbox_addr_is_refreshed_on_reregister() {
             bobbi.endpoint_id(),
             bobbi.unfetched_blob_tracker(),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
     // Poison: register the mailbox endpoint with NO usable transport. Op sync
@@ -352,6 +357,7 @@ async fn stale_mailbox_addr_is_refreshed_on_reregister() {
             bobbi.endpoint_id(),
             bobbi.unfetched_blob_tracker(),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
     bobbi.insert_peer_addr(mailbox_addr).await.unwrap();

@@ -1,10 +1,7 @@
-<script lang="ts">
-	import { Navbar, NavbarBackLink, Page } from 'konsta/svelte';
-	import { m } from '$lib/paraglide/messages.js';
+<script lang="ts" module>
 	import { getLocale } from '$lib/paraglide/runtime';
 
-	let { onBack }: { onBack: () => void } = $props();
-
+	// Started with onboarding, so the text is there by the time the page opens.
 	const agreements = import.meta.glob<string>('$messages/eula/*.md', {
 		query: '?raw',
 		import: 'default',
@@ -22,6 +19,11 @@
 	);
 </script>
 
+<script lang="ts">
+	import { Navbar, NavbarBackLink, Page } from 'konsta/svelte';
+	import { m } from '$lib/paraglide/messages.js';
+</script>
+
 <Page>
 	<Navbar
 		title={m.termsAndPrivacyPolicy()}
@@ -29,7 +31,7 @@
 		transparent={true}
 	>
 		{#snippet left()}
-			<NavbarBackLink onClick={onBack} data-testid="eula-back" />
+			<NavbarBackLink onClick={() => history.back()} data-testid="eula-back" />
 		{/snippet}
 	</Navbar>
 

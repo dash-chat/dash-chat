@@ -1,5 +1,5 @@
-use dashchat_node::mailbox::fetch_mailbox_health;
 use dashchat_node::Node;
+use mailbox_client::backends::toy::fetch_mailbox_health;
 use tauri::AppHandle;
 use tauri::Manager;
 
@@ -12,7 +12,7 @@ use crate::filesystem::FileSystem;
 /// callers retry until the real id is known. `Mailboxes::register` is idempotent.
 pub(crate) async fn track_cloud_mailbox(node: &Node) -> anyhow::Result<String> {
     let mailbox_url = crate::mailbox::default_mailbox_url();
-    let health = fetch_mailbox_health(&mailbox_url).await?;
+    let health = fetch_mailbox_health(&node.http_client(), &mailbox_url).await?;
     // Add the mailbox's dialing address to the p2panda address book so the iroh
     // blob downloader can reach it by EndpointId; without this the mailbox is
     // known only by id and is not dialable.
@@ -24,6 +24,7 @@ pub(crate) async fn track_cloud_mailbox(node: &Node) -> anyhow::Result<String> {
             node.endpoint_id(),
             node.unfetched_blob_tracker(),
             node.mailboxes.upload_tracker(),
+            node.http_client(),
         )
         .with_blob_reader(node.blob_reader())
         .with_blob_pusher(node.blob_pusher().await);
@@ -106,14 +107,14 @@ pub async fn async_setup(app_handle: AppHandle) -> anyhow::Result<()> {
     let fs = FileSystem::new(&app_handle)?;
     let local_data_path = fs.app_data_dir().clone();
 
+    let lan_multicast_probe = lan_multicast_probe::LanMulticastProbe::spawn();
+
     #[cfg(not(mobile))]
     {
         app_handle.on_menu_event(crate::menu::handle_menu_event);
         crate::menu::install_menu(&app_handle)?;
         app_handle.manage(crate::mailbox::server::LocalMailboxMutex::default());
-        let lan_multicast_probe = lan_multicast_probe::LanMulticastProbe::spawn();
         crate::tray::setup_tray(&app_handle, lan_multicast_probe.blocked())?;
-        app_handle.manage(lan_multicast_probe);
 
         #[cfg(target_os = "macos")]
         crate::macos::install_termination_guard();
@@ -125,6 +126,7 @@ pub async fn async_setup(app_handle: AppHandle) -> anyhow::Result<()> {
             }
         }
     }
+    app_handle.manage(lan_multicast_probe);
 
     // Keep the node behind a swappable container so it can be torn down and
     // rebuilt when p2p is switched on or off.

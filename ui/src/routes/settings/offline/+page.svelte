@@ -6,7 +6,7 @@
 	import { useReactivePromise, useReactiveValue } from '$lib/stores/use-signal';
 	import { type SettingsStore } from 'dash-chat-stores';
 	import { showToast } from '$lib/utils/toasts';
-	import { openExternalUrl } from '$lib/utils/links';
+	import { openMacosLocalNetworkSettings } from '$lib/utils/local-network-settings';
 	import {
 		BlockFooter,
 		BlockTitle,
@@ -22,10 +22,6 @@
 	import { isAndroid, isMac, isMobile } from '$lib/utils/environment';
 	import WarningIcon from '$lib/components/WarningIcon.svelte';
 	import BorderedBox from '$lib/components/BorderedBox.svelte';
-
-	// macOS 15 opens Privacy & Security here, one click short of Local Network.
-	const LOCAL_NETWORK_SETTINGS_URL =
-		'x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork';
 
 	const theme = $derived(useTheme());
 	const settingsStore: SettingsStore = getContext('settings-store');
@@ -63,7 +59,7 @@
 
 	async function openLocalNetworkSettings() {
 		try {
-			await openExternalUrl(LOCAL_NETWORK_SETTINGS_URL);
+			await openMacosLocalNetworkSettings();
 		} catch (e) {
 			showToast(m.errorUnexpected(), 'unexpected', e);
 		}

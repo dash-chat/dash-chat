@@ -42,7 +42,9 @@ import { EditNamePage } from '../helpers/pages/settings/profile/edit-name-page';
 import { EditPhotoPage } from '../helpers/pages/settings/profile/edit-photo-page';
 import { ProfilePage } from '../helpers/pages/settings/profile/profile-page';
 import { SettingsPage } from '../helpers/pages/settings/settings-page';
+import { StayConnectedPage } from '../helpers/pages/stay-connected-page';
 import { WelcomePage } from '../helpers/pages/welcome-page';
+import { WorkInProgressPage } from '../helpers/pages/work-in-progress-page';
 import { checkOverflow } from '../helpers/review/checks';
 import { ASYNC_SCRIPT_TIMEOUT } from '../helpers/timeouts';
 import { sourceLogFile } from './agent-logger';
@@ -51,13 +53,17 @@ import {
 	APP_PACKAGE,
 	androidAsksNotificationPermission,
 	androidHasInternet,
+	androidHasMobileData,
 	assertAndroidReachesBakedHost,
 	denyAndroidNotificationPermission,
+	grantAndroidCameraPermission,
 	isAndroidAppRunning,
 	pocketAndroidDevice,
 	pressAndroidBack,
 	pressAndroidHome,
 	resetAndroidNotificationPermission,
+	revokeAndroidCameraPermission,
+	setAndroidMobileData,
 	stopAndroidApp,
 	waitForAppLinksVerified,
 } from './platforms/android';
@@ -134,10 +140,12 @@ export type Agent = WebdriverIO.Browser & {
 	peerProfileSheet: PeerProfileSheet;
 	profilePage: ProfilePage;
 	settingsPage: SettingsPage;
+	stayConnectedPage: StayConnectedPage;
 	toast: Toast;
 	testBanner: TestBanner;
 	updaterBanner: UpdaterBanner;
 	welcomePage: WelcomePage;
+	workInProgressPage: WorkInProgressPage;
 
 	/** SvelteKit `goto` — uses `window.__test.goto` for client-side nav. */
 	goto(path: string): Promise<void>;
@@ -258,6 +266,9 @@ export type Agent = WebdriverIO.Browser & {
 	 *  where what follows resets the app anyway. Physical phones only; throws
 	 *  for desktop and for an emulator, which is NAT'd off the host. */
 	hasInternet(): Promise<boolean>;
+	/** Turn mobile data on or off, without waiting for the cellular network to
+	 *  come up or go down. Physical android phones only. */
+	setMobileData(on: boolean): Promise<void>;
 	/** Wipe the app back to first launch and leave it not running, to be
 	 *  called between [`stopApp`] and [`startApp`]. On android a `clearApp`
 	 *  with its runtime permissions granted again, as a new session's fast
@@ -278,6 +289,11 @@ export type Agent = WebdriverIO.Browser & {
 	 *  refused without a dialog. Call it between [`stopApp`] and
 	 *  [`startApp`]. Android only. */
 	denyNotificationPermission(): Promise<void>;
+	/** Take the camera away, as the app's system settings do. Call it between
+	 *  [`stopApp`] and [`startApp`]. Android only. */
+	revokeCameraPermission(): void;
+	/** Grant the camera, as the app's system settings do. Android only. */
+	grantCameraPermission(): void;
 	/** What this agent's device has logged so far in the run, as the harness
 	 *  captured it. */
 	readLog(): string;
@@ -313,10 +329,12 @@ function attachPages(agent: Agent, b: WebdriverIO.Browser): void {
 	agent.peerProfileSheet = new PeerProfileSheet(b);
 	agent.profilePage = new ProfilePage(b);
 	agent.settingsPage = new SettingsPage(b);
+	agent.stayConnectedPage = new StayConnectedPage(b);
 	agent.toast = new Toast(b);
 	agent.testBanner = new TestBanner(b);
 	agent.updaterBanner = new UpdaterBanner(b);
 	agent.welcomePage = new WelcomePage(b);
+	agent.workInProgressPage = new WorkInProgressPage(b);
 }
 
 export function makeAgent(b: WebdriverIO.Browser, slot: number): Agent {
@@ -374,7 +392,7 @@ export function makeAgent(b: WebdriverIO.Browser, slot: number): Agent {
 	};
 	agent.supportsWideScreen = async () =>
 		b.execute(() => {
-			const mobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+			const mobile = window.__test.isMobile;
 			return (
 				!mobile ||
 				window.matchMedia('(min-width: 768px) and (min-height: 500px)').matches
@@ -527,6 +545,14 @@ export function makeAgent(b: WebdriverIO.Browser, slot: number): Agent {
 		agent.platform === 'ios'
 			? await iosHasInternet(b)
 			: androidHasInternet(wifiUdid(agent, b));
+	agent.setMobileData = async (on: boolean) => {
+		if (agent.platform !== 'android') {
+			throw new Error(
+				`mobile data control needs an android phone, got ${agent.platform}`,
+			);
+		}
+		setAndroidMobileData(deviceUdid(b), on);
+	};
 	agent.clearAppData = async () => {
 		if (agent.platform === 'ios') {
 			await clearIosAppData(b);
@@ -583,6 +609,22 @@ export function makeAgent(b: WebdriverIO.Browser, slot: number): Agent {
 			);
 		}
 		await denyAndroidNotificationPermission(b, deviceUdid(b));
+	};
+	agent.revokeCameraPermission = () => {
+		if (agent.platform !== 'android' && agent.platform !== 'android-emulator') {
+			throw new Error(
+				`revokeCameraPermission needs android, got ${agent.platform}`,
+			);
+		}
+		revokeAndroidCameraPermission(deviceUdid(b));
+	};
+	agent.grantCameraPermission = () => {
+		if (agent.platform !== 'android' && agent.platform !== 'android-emulator') {
+			throw new Error(
+				`grantCameraPermission needs android, got ${agent.platform}`,
+			);
+		}
+		grantAndroidCameraPermission(deviceUdid(b));
 	};
 
 	return agent;
@@ -1075,6 +1117,9 @@ export type PlatformRequirement =
 /** What a spec requires of one agent. */
 export interface AgentRequirement {
 	platform: PlatformRequirement;
+	/** An android phone with a SIM registered for mobile data, which the spec
+	 *  can turn on and off with [`Agent.setMobileData`]. */
+	mobileData?: boolean;
 }
 
 function fulfills(
@@ -1094,13 +1139,14 @@ function fulfills(
 	return false;
 }
 
-/** How narrow a requirement is: exact platform > 'phone' > 'mobile' > 'any'.
- *  Match the narrowest first so a broad requirement never steals the only slot
- *  a narrow one could have used. */
-function specificity(requirement: PlatformRequirement): number {
-	if (requirement === 'any') return 0;
-	if (requirement === 'mobile') return 1;
-	if (requirement === 'phone') return 2;
+/** How narrow a requirement is: mobile data > exact platform > 'phone' >
+ *  'mobile' > 'any'. Match the narrowest first so a broad requirement never
+ *  steals the only slot a narrow one could have used. */
+function specificity(requirement: AgentRequirement): number {
+	if (requirement.mobileData) return 4;
+	if (requirement.platform === 'any') return 0;
+	if (requirement.platform === 'mobile') return 1;
+	if (requirement.platform === 'phone') return 2;
 	return 3;
 }
 
@@ -1109,8 +1155,9 @@ function specificity(requirement: PlatformRequirement): number {
  *  take the leftover phones, ascending slot order for determinism — or null
  *  overall when a requirement only a phone fulfills finds none. */
 function assignPhones(
-	requirements: readonly PlatformRequirement[],
+	requirements: readonly AgentRequirement[],
 	phones: PhonePlatformName[],
+	hasMobileData: (slot: number) => boolean,
 ): (number | null)[] | null {
 	const free = phones.map((platform, i) => ({ slot: i + 1, platform }));
 	const slots: (number | null)[] = [];
@@ -1118,11 +1165,16 @@ function assignPhones(
 		(a, b) => specificity(requirements[b]) - specificity(requirements[a]),
 	);
 	for (const i of order) {
-		const j = free.findIndex(f => fulfills(requirements[i], f.platform));
+		const { platform, mobileData } = requirements[i];
+		const j = free.findIndex(
+			f =>
+				fulfills(platform, f.platform) &&
+				(!mobileData || (f.platform === 'android' && hasMobileData(f.slot))),
+		);
 		if (j !== -1) {
 			slots[i] = free[j].slot;
 			free.splice(j, 1);
-		} else if (fulfills(requirements[i], 'desktop')) {
+		} else if (!mobileData && fulfills(platform, 'desktop')) {
 			slots[i] = null;
 		} else {
 			return null;
@@ -1203,9 +1255,8 @@ export async function setupAgents<const T extends readonly AgentRequirement[]>(
 	requirements: T,
 ): Promise<{ [K in keyof T]: Agent }> {
 	const phones = phonePlatforms();
-	const slots = assignPhones(
-		requirements.map(r => r.platform),
-		phones,
+	const slots = assignPhones(requirements, phones, slot =>
+		androidHasMobileData(deviceUdid(browser.getInstance(`agent${slot}`))),
 	);
 	if (slots === null) ctx.skip();
 	const agents = await Promise.all(

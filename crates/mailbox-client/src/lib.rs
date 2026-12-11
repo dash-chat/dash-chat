@@ -19,28 +19,7 @@ pub mod testing;
 
 use std::collections::{BTreeMap, HashMap};
 
-use once_cell::sync::Lazy;
-
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-
-pub static HTTP_CLIENT: Lazy<netwatch_http_client::Client> = Lazy::new(|| {
-    netwatch_http_client::Client::new(configure_http_client).expect("Failed to build HTTP client")
-});
-
-fn configure_http_client() -> reqwest::ClientBuilder {
-    let builder = reqwest::Client::builder()
-        .connect_timeout(dashchat_utils::HTTP_CONNECT_TIMEOUT)
-        .timeout(dashchat_utils::HTTP_REQUEST_TIMEOUT);
-    // The e2e mailbox serves TLS so that a degraded link slows the handshake,
-    // which the connect timeout covers, as a real network does. DER because
-    // native-tls only parses PEM on macOS and panics on iOS.
-    #[cfg(feature = "e2e-test-ca")]
-    let builder = builder.add_root_certificate(
-        reqwest::Certificate::from_der(include_bytes!("../e2e-test-ca/ca.der"))
-            .expect("e2e test CA is valid DER"),
-    );
-    builder
-}
 
 /// Client-side deadline floor for a single blob transfer attempt, larger than
 /// the default HTTP timeout because a blob can be big.
@@ -105,6 +84,14 @@ pub trait MailboxClient<Item: MailboxItem>: Send + Sync + 'static {
         _expect_upload: bool,
     ) -> Result<Vec<iroh_blobs::Hash>, anyhow::Error> {
         Ok(Vec::new())
+    }
+
+    /// Probe whether this mailbox already holds a single blob.
+    /// The default returns `false`; HTTP-backed clients override it with a
+    /// dedicated query endpoint so this does not accidentally register the
+    /// caller as a source.
+    async fn has_blob(&self, _hash: iroh_blobs::Hash) -> Result<bool, anyhow::Error> {
+        Ok(false)
     }
 
     /// Push one blob's raw bytes to the mailbox. The default errors:

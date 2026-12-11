@@ -207,6 +207,18 @@ pub async fn build_notification_data(
                     return None;
                 }
             }
+            // A contact whose request expired before our acceptance reached
+            // them sends another: the chat shows no request for it.
+            match node.is_accepted_contact(sender_device_id).await {
+                Ok(true) => return None,
+                Ok(false) => {}
+                Err(err) => {
+                    log::error!(
+                        "Failed to check whether {sender_device_id:?} is a contact: {err:?}"
+                    );
+                    return None;
+                }
+            }
             let chat_topic =
                 Topic::direct_chat([node.fake_agent_id(), FakeAgentId::from(sender_device_id)]);
             Some(NotificationData {
@@ -613,7 +625,7 @@ fn stable_notification_id(id_bytes: &[u8]) -> anyhow::Result<i32> {
 
 #[cfg(test)]
 mod tests {
-    use dashchat_node::testing::{TestMailbox, TestNode};
+    use dashchat_node::testing::{PollConfig, TestMailbox, TestNode};
     use dashchat_node::{AddContactResult, AsBody, ChatId, NodeConfig, Profile};
     use p2panda::operation::LogId;
 
@@ -804,6 +816,82 @@ mod tests {
         let (header, payload) = message_op(&carol, chat, "hello?").await;
         let data = build_notification_data(&alice, chat.into(), &header, Some(&payload)).await;
         assert!(data.is_none(), "announced: {data:?}");
+    }
+
+    /// The `index`th operation `author` wrote into `inbox`, once it has
+    /// reached `node`, the way the sync loop hands it to the builder.
+    async fn inbox_op(
+        node: &TestNode,
+        author: DeviceId,
+        inbox: TopicId,
+        index: usize,
+    ) -> (Header, Payload) {
+        let log_id = LogId::from_topic(inbox);
+        PollConfig::seconds(30)
+            .wait_for(|| async {
+                let log = node.op_store.get_log(&author, &log_id, None).await.unwrap();
+                (log.len() > index)
+                    .then_some(())
+                    .ok_or("the operation has not arrived")
+            })
+            .await
+            .unwrap();
+        let op = node
+            .op_store
+            .get_log(&author, &log_id, None)
+            .await
+            .unwrap()
+            .swap_remove(index);
+        let payload = Payload::try_from_body(&op.body.unwrap().unwrap()).unwrap();
+        (op.header, payload)
+    }
+
+    /// Bob scans our code, his request expires unanswered and he scans it
+    /// again. We accept him before his second request is handed to the
+    /// builder: he is our contact by then, so it is not a new one to announce.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn announces_a_contact_request_only_once() {
+        let config = NodeConfig::testing().no_p2p();
+        let mailbox = TestMailbox::from_env();
+        let alice = TestNode::new(config.clone(), "alice")
+            .await
+            .add_mailbox(&mailbox)
+            .await;
+        let mut bob_config = config;
+        bob_config.contact_code_expiry = chrono::Duration::zero();
+        let bob = TestNode::new(bob_config, "bob")
+            .await
+            .add_mailbox(&mailbox)
+            .await;
+
+        let alice_code = alice.create_add_contact_qr_code().await.unwrap();
+        let inbox = *alice
+            .local_store
+            .get_advertised_inbox_topics()
+            .await
+            .unwrap()
+            .first()
+            .unwrap()
+            .topic;
+
+        for _ in 0..2 {
+            let AddContactResult::NewRequest(_) =
+                bob.add_contact(alice_code.clone()).await.unwrap()
+            else {
+                panic!("bob's request had not expired");
+            };
+        }
+
+        let (header, payload) = inbox_op(&alice, bob.device_id(), inbox, 0).await;
+        build_notification_data(&alice, inbox, &header, Some(&payload))
+            .await
+            .expect("bob's request is announced");
+
+        alice.accept_contact(bob.agent_id()).await.unwrap();
+
+        let (header, payload) = inbox_op(&alice, bob.device_id(), inbox, 1).await;
+        let data = build_notification_data(&alice, inbox, &header, Some(&payload)).await;
+        assert!(data.is_none(), "announced a second time: {data:?}");
     }
 
     #[test]

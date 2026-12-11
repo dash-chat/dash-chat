@@ -5,15 +5,12 @@ edition = "2024"
 
 [dependencies]
 dashchat-utils = { workspace = true }
-netwatch-http-client = { workspace = true }
 anyhow = "1"
 async-trait = "0.1.85"
 chrono = { version = "0.4.42", features = ["serde"] }
 derive_more = { version = "1.0.0", features = ["full"] }
 thiserror = { workspace = true }
-once_cell = "1.20.0"
 nanoid = "0"
-reqwest = { version = "0.12", features = ["json"] }
 serde = { workspace = true }
 tokio = { version = "1.43.0", features = ["full"] }
 tracing = "0.1.41"
@@ -36,5 +33,7 @@ tokio = { version = "1.43.0", features = ["test-util"] }
 
 
 [features]
-e2e-test-ca = []
 testing = []
+
+[lints]
+workspace = true

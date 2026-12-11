@@ -22,11 +22,7 @@ async fn check_response(resp: reqwest::Response) -> anyhow::Result<()> {
 
 impl PushNotificationsClient {
     pub fn new(base_url: String) -> Result<Self, reqwest::Error> {
-        let http = netwatch_http_client::Client::new(|| {
-            reqwest::Client::builder()
-                .connect_timeout(dashchat_utils::HTTP_CONNECT_TIMEOUT)
-                .timeout(dashchat_utils::HTTP_REQUEST_TIMEOUT)
-        })?;
+        let http = dashchat_utils::http_client()?;
         Ok(Self { base_url, http })
     }
 

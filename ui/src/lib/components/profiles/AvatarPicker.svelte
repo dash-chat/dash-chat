@@ -1,6 +1,7 @@
 <script lang="ts">
-	import { flushSync } from 'svelte';
+	import { flushSync, onMount } from 'svelte';
 	import TextAvatarPicker from './TextAvatarPicker.svelte';
+	import { DEFAULT_AVATAR_ICONS, defaultAvatar } from './default-avatars';
 	import '@awesome.me/webawesome/dist/components/icon/icon.js';
 	import { wrapPathInSvg } from '$lib/utils/icon';
 	import { mdiClose, mdiCamera, mdiImage } from '@mdi/js';
@@ -9,6 +10,7 @@
 	import { fileToAvatar } from '$lib/utils/image';
 	import { capturePhoto, pickMedia } from '$lib/utils/media';
 	import { isMobile, isIos } from '$lib/utils/environment';
+	import { showToast } from '$lib/utils/toasts';
 	import Avatar from './Avatar.svelte';
 
 	let {
@@ -30,24 +32,6 @@
 	} = $props();
 
 	let view = $state<'picker' | 'text'>('picker');
-	const defaultAvatars = [
-		'🐸',
-		'🐱',
-		'🐶',
-		'🦊',
-		'🐻',
-		'🐼',
-		'🦁',
-		'🐷',
-		'🐧',
-		'🦉',
-		'🐢',
-		'🦄',
-		'👻',
-		'🐰',
-		'🐮',
-		'🐵',
-	];
 
 	async function setAvatar(file: File | null | undefined) {
 		if (!file) return;
@@ -59,24 +43,19 @@
 		avatar = undefined;
 	}
 
-	function selectDefaultAvatar(emoji: string) {
-		const canvas = document.createElement('canvas');
-		canvas.width = 256;
-		canvas.height = 256;
-		const ctx = canvas.getContext('2d')!;
+	// Drawn up front, like Signal's preset avatars, so a pick is synchronous.
+	let defaultAvatars = $state<Record<string, string>>({});
+	onMount(() => {
+		for (const icon of DEFAULT_AVATAR_ICONS) {
+			defaultAvatar(icon).then(
+				drawn => (defaultAvatars[icon] = drawn),
+				e => showToast(m.errorUnexpected(), 'unexpected', e),
+			);
+		}
+	});
 
-		ctx.fillStyle = '#e5e7eb';
-		ctx.beginPath();
-		ctx.arc(128, 128, 128, 0, Math.PI * 2);
-		ctx.fill();
-
-		ctx.font =
-			'140px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif';
-		ctx.textAlign = 'center';
-		ctx.textBaseline = 'middle';
-		ctx.fillText(emoji, 128, 128);
-
-		avatar = canvas.toDataURL('image/png');
+	function selectDefaultAvatar(icon: string) {
+		avatar = defaultAvatars[icon];
 		onSelect?.();
 	}
 
@@ -156,7 +135,7 @@
 					<div class="column" style="align-items: center; gap: 8px;">
 						<Button
 							tonal
-							onClick={async () => setAvatar(await capturePhoto())}
+							onClick={async () => setAvatar(await capturePhoto('user'))}
 							class="icon-only"
 							data-testid="edit-photo-camera"
 						>
@@ -188,6 +167,7 @@
 				<div class="column" style="align-items: center; gap: 8px;">
 					<Button
 						tonal
+						data-testid="edit-photo-text"
 						onClick={openTextEditor}
 						class="icon-only"
 						style="font-size: 20px; font-weight: 600"
@@ -205,12 +185,14 @@
 
 			<!-- Default avatars grid -->
 			<div class="grid grid-cols-4 gap-3 pt-6 px-4 justify-items-center">
-				{#each defaultAvatars as emoji}
+				{#each DEFAULT_AVATAR_ICONS as icon, i}
 					<button
+						data-testid="default-avatar-{i}"
 						class="w-[72px] h-[72px] rounded-full bg-gray-200 border-none cursor-pointer flex items-center justify-center transition-all duration-200 hover:scale-105 hover:bg-gray-300 active:scale-95"
-						onclick={() => selectDefaultAvatar(emoji)}
+						disabled={defaultAvatars[icon] === undefined}
+						onclick={() => selectDefaultAvatar(icon)}
 					>
-						<span style="font-size: 32px">{emoji}</span>
+						<img src={icon} alt="" class="size-10" />
 					</button>
 				{/each}
 			</div>

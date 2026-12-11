@@ -24,6 +24,8 @@ use crate::testing::TestNode;
 use aliased::Aliasing;
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
+#[cfg(feature = "testing")]
+use dashchat_utils::blob_sync::BlobDownloader;
 use dashchat_utils::blob_sync::{BLOB_ENCRYPTION_OVERHEAD, MAX_BLOB_BYTES};
 use p2panda::network::MdnsDiscoveryMode;
 use p2panda::operation::{Header, LogId, Operation};
@@ -254,6 +256,12 @@ impl Default for NodeConfig {
     }
 }
 
+pub struct NodeStorageInputs {
+    pub filesystem: Filesystem,
+    pub db_pool: sqlite_gate::GatedPool,
+    pub local_store: LocalStore,
+}
+
 pub type DashResolver = StrongRemove<VerifyingKey, Hash, Operation, ()>;
 
 #[derive(Clone)]
@@ -284,6 +292,7 @@ pub struct Node {
     /// Held only so the gate keeps watching these pools for as long as the node lives.
     _local_pool: sqlite_gate::GatedPool,
     _op_store_pool: sqlite_gate::GatedPool,
+    http_client: Arc<dashchat_utils::HttpClient>,
     node_keys: NodeKeys,
 
     filesystem: Filesystem,
@@ -327,17 +336,21 @@ impl Node {
         topic_subscribed_tx: Option<mpsc::Sender<TopicId>>,
     ) -> Result<Self> {
         let filesystem = Filesystem::new(data_path);
-        let local_pool =
+        let db_pool =
             crate::stores::create_sqlite_pool(filesystem.local_store_path(), &config.sqlite_gate)
                 .await?;
-        let local_store = LocalStore::new(local_pool.pool().clone()).await?;
-        let projection = OpProjection::new(local_pool.pool().clone()).await?;
+        let local_store = LocalStore::new(db_pool.pool().clone()).await?;
+        let projection = OpProjection::new(db_pool.pool().clone()).await?;
         let node_keys = local_store.node_keys().await?;
 
-        Self::init(
+        let storage = NodeStorageInputs {
             filesystem,
-            local_pool,
+            db_pool,
             local_store,
+        };
+
+        Self::init(
+            storage,
             projection,
             node_keys,
             config,
@@ -349,9 +362,7 @@ impl Node {
 
     #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, fields(me = ?node_keys.device_id().aliased())))]
     pub async fn init(
-        filesystem: Filesystem,
-        local_pool: sqlite_gate::GatedPool,
-        local_store: LocalStore,
+        storage: NodeStorageInputs,
         projection: OpProjection,
         node_keys: NodeKeys,
         config: NodeConfig,
@@ -374,7 +385,10 @@ impl Node {
 
         // === p2panda node === //
 
-        let url = format!("sqlite://{}", filesystem.op_store_path().to_string_lossy());
+        let url = format!(
+            "sqlite://{}",
+            storage.filesystem.op_store_path().to_string_lossy()
+        );
         // Nothing needs the iroh endpoint once p2p and blob sync are both off, so
         // p2panda is spawned with no networking layer at all. `no_p2p` alone is not
         // enough: mailbox media exchange dials the mailbox over iroh.
@@ -449,7 +463,7 @@ impl Node {
         // === mailboxes === //
 
         let mailboxes = Mailboxes::spawn_with_db(
-            filesystem.mailbox_sync_tracker_path(),
+            storage.filesystem.mailbox_sync_tracker_path(),
             &config.sqlite_gate,
             op_store.clone(),
             config.mailboxes_config.clone(),
@@ -460,11 +474,11 @@ impl Node {
 
         let lan_router = crate::lan_router::LanRouter::spawn(crate::lan_router::LanRouterParams {
             config: config.lan_router.clone(),
-            data_path: filesystem.data_path().clone(),
+            data_path: storage.filesystem.data_path().clone(),
             device_id: *node_keys.device_id(),
             op_store: op_store.clone(),
             streams: streams.clone(),
-            is_space: Arc::new(local_store.clone()),
+            is_space: Arc::new(storage.local_store.clone()),
             tombstones: Arc::new(projection.clone()),
         })
         .await
@@ -504,7 +518,7 @@ impl Node {
             Some(
                 BlobSync::new(
                     endpoint,
-                    filesystem.blobs_store_path(),
+                    storage.filesystem.blobs_store_path(),
                     blob_fetch,
                     source_lookup,
                     mailboxes.blob_tracker().clone(),
@@ -526,11 +540,12 @@ impl Node {
             op_store,
             mailboxes,
             config,
-            filesystem,
-            local_store,
+            filesystem: storage.filesystem,
+            local_store: storage.local_store,
             projection,
-            _local_pool: local_pool,
+            _local_pool: storage.db_pool,
             _op_store_pool: op_store_pool,
+            http_client: Arc::new(dashchat_utils::http_client()?),
             node_keys,
             notification_tx,
             topic_subscribed_tx,
@@ -722,6 +737,10 @@ impl Node {
         self.mailboxes.blob_tracker().clone()
     }
 
+    pub fn http_client(&self) -> Arc<dashchat_utils::HttpClient> {
+        self.http_client.clone()
+    }
+
     /// A blob-bytes source backed by this node's blob store, for the toy mailbox
     /// client to upload blob bytes inline. Reads error when blob sync is disabled
     /// (e.g. the push extension), which makes the client fall back to announcing
@@ -815,6 +834,11 @@ impl Node {
             );
             return Ok(());
         }
+        // Our own address is not a peer's: kept as one, it would replace the one
+        // this node signs.
+        if addr.id == self.endpoint_id() {
+            return Ok(());
+        }
 
         self.streams.register_peer_addr(addr).await?;
         Ok(())
@@ -843,8 +867,8 @@ impl Node {
 
     #[cfg(feature = "testing")]
     /// The node's blob downloader, for an in-process mailbox to fetch blobs
-    /// into the shared store over the node's endpoint.
-    pub fn blob_downloader(&self) -> iroh_blobs::api::downloader::Downloader {
+    /// into the shared blob store over the node's endpoint.
+    pub fn blob_downloader(&self) -> Arc<dyn BlobDownloader> {
         self.blob_sync
             .as_ref()
             .expect("blob sync is enabled for p2p (testing) nodes")

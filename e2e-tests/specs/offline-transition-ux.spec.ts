@@ -80,7 +80,7 @@ describe('Offline UX', () => {
 			const indicator = agent1.homePage.connectionStatusIndicator;
 			expect(await indicator.status()).toBe('cloud');
 
-			await indicator.expectModes({ isolated: false, internet: 'connected' });
+			await indicator.expectModes({ internet: 'connected' });
 			await agent1.homePage.openChat('Bob');
 		});
 	});
@@ -112,7 +112,7 @@ describe('Offline UX', () => {
 				'the chip did not read pending after the first failed poll',
 			);
 
-			await indicator.expectModes({ isolated: false, internet: 'searching' });
+			await indicator.expectModes({ internet: 'searching' });
 			await agent1.homePage.openChat('Bob');
 		});
 
@@ -152,11 +152,14 @@ describe('Offline UX', () => {
 			);
 
 			await indicator.expectModes({
-				isolated: true,
 				internet: 'failed',
 				localHub: 'searching',
 				phoneToPhone: 'searching',
 			});
+			// The internet row only explains itself on a Wi-Fi network, which
+			// a wired host is not on.
+			const wifiNetwork = await indicator.wifiNetwork();
+			if (wifiNetwork.address !== '') await indicator.expectInternetHelp();
 			await agent1.homePage.openChat('Bob');
 		});
 
@@ -183,7 +186,6 @@ describe('Offline UX', () => {
 				);
 
 				await indicator.expectModes({
-					isolated: false,
 					internet: 'failed',
 					localHub: 'connected',
 				});
