@@ -169,6 +169,7 @@ async fn register_local_hub(node: &dashchat_node::Node, hub: &DiscoveredHub, add
                 node.endpoint_id(),
                 node.unfetched_blob_tracker(),
                 node.mailboxes.upload_tracker(),
+                node.http_client(),
             )
             .with_blob_reader(node.blob_reader())
             .with_blob_pusher(node.blob_pusher().await),
@@ -251,7 +252,12 @@ fn hubs_missing_our_addr(
 /// again rather than recorded as done.
 async fn exchange_addrs(node: &dashchat_node::Node, id: &str, addr: SocketAddr) -> bool {
     let url = hub_url(addr);
-    let learnt = match dashchat_node::mailbox::fetch_mailbox_health(&url).await {
+    let learnt = match mailbox_client::backends::toy::fetch_mailbox_health(
+        &node.http_client(),
+        &url,
+    )
+    .await
+    {
         Ok(health) => match node.insert_peer_addr(health.endpoint_addr).await {
             Ok(()) => true,
             Err(err) => {

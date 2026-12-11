@@ -116,7 +116,7 @@ export class WeblateClient {
 		screenshotId: number,
 		unitId: number,
 	): Promise<void> {
-		await this.request(`screenshots/${screenshotId}/units/${unitId}`, {
+		await this.request(`screenshots/${screenshotId}/units/${unitId}/`, {
 			method: 'DELETE',
 		});
 	}

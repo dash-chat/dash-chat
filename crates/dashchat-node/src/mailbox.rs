@@ -62,38 +62,13 @@ impl From<MailboxOperation> for Operation {
     }
 }
 
-/// A mailbox server's canonical id (its EndpointId) and dialing address, as
-/// reported by its `/health` endpoint.
-pub struct MailboxHealth {
-    pub mailbox_id: mailbox_client::MailboxId,
-    pub endpoint_addr: iroh::EndpointAddr,
-}
-
-/// Fetch a mailbox server's `/health` response: its canonical MailboxId (the
-/// base64url-no-pad EndpointId) and its dialing address (relay + direct
-/// addresses) for the p2panda address book.
-pub async fn fetch_mailbox_health(base_url: &str) -> anyhow::Result<MailboxHealth> {
-    let url = format!("{}/health", base_url.trim_end_matches('/'));
-    let resp = mailbox_client::HTTP_CLIENT
-        .get(&url)
-        .send()
-        .await?
-        .error_for_status()?
-        .json::<mailbox_server::HealthResponse>()
-        .await?;
-    Ok(MailboxHealth {
-        mailbox_id: resp.endpoint_id,
-        endpoint_addr: resp.endpoint_addr,
-    })
-}
-
 impl crate::Node {
     /// POST our current `EndpointAddr` to a mailbox's `/peers/register` endpoint
     /// so it can dial us when fetching blobs we published.
     pub async fn register_with_mailbox(&self, base_url: &str) -> anyhow::Result<()> {
         let our_addr = self.iroh_endpoint().await?.addr();
         let url = format!("{}/peers/register", base_url.trim_end_matches('/'));
-        mailbox_client::HTTP_CLIENT
+        self.http_client()
             .post(&url)
             .json(&mailbox_client::RegisterPeerRequest { addr: our_addr })
             .send()

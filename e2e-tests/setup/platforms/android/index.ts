@@ -679,26 +679,15 @@ export async function denyAndroidNotificationPermission(
 	);
 }
 
-/** Deny the camera for good, as two refusals in the system dialog do: the
- *  app's next request is refused without showing a dialog. Android kills the
- *  app when it loses a permission. */
-export function denyAndroidCameraPermission(udid: string): void {
-	const permission = 'android.permission.CAMERA';
-	adbShell(udid, `pm revoke ${APP_PACKAGE} ${permission}`);
-	adbShell(
-		udid,
-		`pm set-permission-flags ${APP_PACKAGE} ${permission} user-set user-fixed`,
-	);
+/** Take the camera away, as turning it off in the app's system settings
+ *  does. Android kills the app when it loses a permission. */
+export function revokeAndroidCameraPermission(udid: string): void {
+	adbShell(udid, `pm revoke ${APP_PACKAGE} android.permission.CAMERA`);
 }
 
 /** Grant the camera, as turning it on in the app's system settings does. */
 export function grantAndroidCameraPermission(udid: string): void {
-	const permission = 'android.permission.CAMERA';
-	adbShell(
-		udid,
-		`pm clear-permission-flags ${APP_PACKAGE} ${permission} user-set user-fixed`,
-	);
-	adbShell(udid, `pm grant ${APP_PACKAGE} ${permission}`);
+	adbShell(udid, `pm grant ${APP_PACKAGE} android.permission.CAMERA`);
 }
 
 /** Whether the app's main process is running. Appium's queryAppState
@@ -744,6 +733,22 @@ export function pressAndroidBack(udid: string): void {
  *  connection to a public address opens. */
 export function androidHasInternet(udid: string): boolean {
 	return androidOpensTcp(udid, '1.1.1.1', 443);
+}
+
+/** Whether the device has a SIM registered for mobile data, whether or not
+ *  mobile data is turned on. */
+export function androidHasMobileData(udid: string): boolean {
+	return adbShell(udid, 'dumpsys telephony.registry').includes(
+		'mDataRegState=0(IN_SERVICE)',
+	);
+}
+
+/** Turn mobile data on or off. Not Appium's `mobile: setConnectivity`: it
+ *  skips the change when the global `mobile_data` setting already reads the
+ *  asked state, and phones that keep the real flag per SIM subscription
+ *  (`mobile_data1`) leave the global one at 1 whatever data is doing. */
+export function setAndroidMobileData(udid: string, on: boolean): void {
+	adbShell(udid, `svc data ${on ? 'enable' : 'disable'}`);
 }
 
 function androidOpensTcp(udid: string, host: string, port: number): boolean {

@@ -5,10 +5,14 @@
     { inputs', pkgs, ... }:
     {
       # One chromedriver per e2e Android device WebView major (physical
-      # phones on 149-158, the emulator image on 124), each from its own
+      # phones on 149-159, the emulator image on 124), each from its own
       # pinned nixpkgs rev. The e2e harness materializes this via
       # `nix build --out-link` and points Appium at it.
       packages.e2e-chromedrivers = pkgs.linkFarm "e2e-chromedrivers" [
+        {
+          name = "chromedriver-159";
+          path = "${inputs'.nixpkgs-chromedriver-159.legacyPackages.chromedriver}/bin/chromedriver";
+        }
         {
           name = "chromedriver-158";
           path = "${inputs'.nixpkgs-chromedriver-158.legacyPackages.chromedriver}/bin/chromedriver";

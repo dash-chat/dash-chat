@@ -28,7 +28,7 @@ import { waitForPortListening } from './wait-for-port';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..', '..');
-const CA_DIR = path.join(ROOT, 'crates', 'mailbox-client', 'e2e-test-ca');
+const CA_DIR = path.join(ROOT, 'crates', 'dashchat-utils', 'e2e-test-ca');
 // DER because the app's e2e build embeds this file and native-tls only parses
 // PEM on macOS; the PEM openssl and node want is derived from it.
 const CA_CERT_PEM = new X509Certificate(

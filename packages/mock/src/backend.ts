@@ -24,7 +24,7 @@ import {
 	type SystemEvent,
 	type Tombstones,
 	type TopicId,
-	personalTopicFor,
+	mailboxLogKey,
 } from 'dash-chat-stores';
 import type { WifiNetwork } from 'tauri-plugin-wifi-api';
 
@@ -43,6 +43,7 @@ export interface Me extends Person {
 }
 
 type Operation = SimplifiedOperation<Payload>;
+type Logs = Map<TopicId, Map<DeviceId, Operation[]>>;
 
 // Far future: a success or failure before the page's last resume would read
 // as unproven rather than as the state it stands for.
@@ -125,6 +126,43 @@ function hash(value: unknown): Hash {
 	return blakejs.blake2bHex(JSON.stringify(value));
 }
 
+/** Append to `log`, the one `logId` names among the author's in the topic,
+ * the operation `written` describes. */
+function append(
+	log: Operation[],
+	logId: Hash,
+	written: {
+		author: DeviceId;
+		topic: TopicId;
+		body: Payload | undefined;
+		timestamp: number;
+		auth?: GroupsArgs;
+		undecryptable?: boolean;
+	},
+): Operation {
+	const previous = log.at(-1);
+	const header = {
+		backlink: previous?.hash,
+		previous: [],
+		verifying_key: written.author,
+		seq_num: previous === undefined ? 0 : previous.header.seq_num + 1,
+		timestamp: written.timestamp,
+		topic_id: written.topic,
+		log_id: logId,
+		auth: written.auth,
+	};
+	const headerHash = hash(header);
+	const operation: Operation = {
+		body: written.body,
+		hash: headerHash,
+		header,
+		reference: mockOpReference(headerHash),
+		undecryptable: written.undecryptable,
+	};
+	log.push(operation);
+	return operation;
+}
+
 function individual(person: Person): AuthGroupMember {
 	return { Individual: person.deviceId };
 }
@@ -140,7 +178,9 @@ export function chatIdForDevices(deviceA: string, deviceB: string): string {
 export class MockBackend {
 	readonly me: Me;
 	private people: Person[];
-	private logs = new Map<TopicId, Map<DeviceId, Operation[]>>();
+	private logs: Logs = new Map();
+	private controlLogs: Logs = new Map();
+	private profiles = new Map<AgentId, Profile>();
 	private groupMembers = new Map<ChatId, GroupMember[]>();
 	private streams = new Map<number, Stream>();
 	private failures = new Map<string, string | undefined>();
@@ -210,27 +250,13 @@ export class MockBackend {
 		topic: TopicId,
 		body: Payload | undefined,
 		timestamp = Date.now(),
-		auth?: GroupsArgs,
+		undecryptable = false,
 	): Hash {
-		const log = this.logOf(topic, author);
-		const previous = log.at(-1);
-		const header = {
-			backlink: previous?.hash,
-			previous: [],
-			verifying_key: author,
-			seq_num: previous === undefined ? 0 : previous.header.seq_num + 1,
-			timestamp,
-			topic_id: topic,
-			auth,
-		};
-		const headerHash = hash(header);
-		const operation: Operation = {
-			body,
-			hash: headerHash,
-			header,
-			reference: mockOpReference(headerHash),
-		};
-		log.push(operation);
+		const operation = append(
+			this.logOf(topic, author),
+			`mock-message-log:${topic}`,
+			{ author, topic, body, timestamp, undecryptable },
+		);
 		this.outbox.event('p2panda://new-operation', operation);
 		this.emitTombstonesOf(operation);
 		this.feedStreams();
@@ -321,6 +347,15 @@ export class MockBackend {
 		);
 	}
 
+	/** Write a chat operation of `author`'s that this device cannot decrypt. */
+	undecryptableOperation(
+		author: Person,
+		chatId: ChatId,
+		timestamp?: number,
+	): Hash {
+		return this.write(author.deviceId, chatId, undefined, timestamp, true);
+	}
+
 	/** Write an operation of mine to my device group: who I added, blocked… */
 	deviceGroupOperation(payload: DeviceGroupPayload, timestamp?: number): Hash {
 		return this.write(
@@ -371,32 +406,37 @@ export class MockBackend {
 		);
 	}
 
-	/** Announce `profile` as `person`'s. */
-	profileOperation(person: Person, profile: Profile, timestamp?: number): Hash {
-		return this.write(
-			person.deviceId,
-			personalTopicFor(person.agentId),
-			{
-				type: 'Announcements',
-				payload: { type: 'SetProfile', payload: profile },
-			},
-			timestamp,
-		);
+	/** Hold `profile` as the newest one of `person`. */
+	setProfile(person: Person, profile: Profile): void {
+		this.profiles.set(person.agentId, profile);
+		this.emit({
+			type: 'ProfileChanged',
+			payload: { device_id: person.deviceId, agent_id: person.agentId },
+		});
 	}
 
-	/** Write a group-control operation to the group `chatId` as `author`:
-	 * creating it, adding or removing a member, promoting or demoting one. */
+	/** Write a group-control operation to the control log of the group
+	 * `chatId` as `author`: creating it, adding or removing a member, promoting
+	 * or demoting one. */
 	groupOperation(
 		chatId: ChatId,
 		author: Person,
 		action: GroupAction,
-		timestamp?: number,
+		timestamp = Date.now(),
 	): Hash {
-		return this.write(author.deviceId, chatId, undefined, timestamp, {
-			group_id: chatId,
-			action,
-			dependencies: [],
-		});
+		const operation = append(
+			this.logOf(chatId, author.deviceId, this.controlLogs),
+			`mock-control-log:${chatId}`,
+			{
+				author: author.deviceId,
+				topic: chatId,
+				body: undefined,
+				timestamp,
+				auth: { group_id: chatId, action, dependencies: [] },
+			},
+		);
+		this.emit({ type: 'GroupMembersChanged', payload: { chat_id: chatId } });
+		return operation.hash;
 	}
 
 	/** Create the group `chatId` as `creator`, with `members` in it from the
@@ -561,9 +601,9 @@ export class MockBackend {
 			case 'agent_for_device':
 				return this.agentFor(args.devicePubkey as DeviceId) ?? null;
 			case 'get_profile':
-				return null;
+				return this.profiles.get(args.agentId as AgentId) ?? null;
 			case 'set_profile':
-				this.profileOperation(this.me, args.profile as Profile);
+				this.setProfile(this.me, args.profile as Profile);
 				return undefined;
 			case 'create_contact_code':
 				return btoa(
@@ -618,6 +658,10 @@ export class MockBackend {
 				return [...this.groupMembers.keys()];
 			case 'get_group_members':
 				return this.groupMembers.get(args.chatId as ChatId) ?? [];
+			case 'get_group_control_log':
+				return [
+					...(this.controlLogs.get(args.chatId as ChatId)?.values() ?? []),
+				].flat();
 
 			case 'send_message':
 				return this.writeToChat(args.chatId as ChatId, {
@@ -687,11 +731,15 @@ export class MockBackend {
 		}
 	}
 
-	private logOf(topic: TopicId, author: DeviceId): Operation[] {
-		let authors = this.logs.get(topic);
+	private logOf(
+		topic: TopicId,
+		author: DeviceId,
+		logs = this.logs,
+	): Operation[] {
+		let authors = logs.get(topic);
 		if (authors === undefined) {
 			authors = new Map();
-			this.logs.set(topic, authors);
+			logs.set(topic, authors);
 		}
 		let log = authors.get(author);
 		if (log === undefined) {
@@ -865,7 +913,9 @@ export class MockBackend {
 		for (const [topic, authors] of this.logs) {
 			written[topic] = {};
 			for (const [author, log] of authors) {
-				if (log.length > 0) written[topic][author] = log.length - 1;
+				if (log.length === 0) continue;
+				const logKey = mailboxLogKey(author, log[0].header.log_id);
+				written[topic][logKey] = log.length - 1;
 			}
 		}
 		return written;
