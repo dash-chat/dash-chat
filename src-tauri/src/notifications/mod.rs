@@ -177,6 +177,9 @@ pub async fn build_notification_data(
 
     match payload {
         Payload::Chat(dashchat_node::ChatPayload::Message(content)) => {
+            if is_copy_of_held_operation(node, topic, header).await {
+                return None;
+            }
             chat_message_notification(node, topic, sender_device_id, content, id).await
         }
         Payload::Inbox(sealed) => {
@@ -241,6 +244,31 @@ pub async fn build_notification_data(
             })
         }
         _ => None,
+    }
+}
+
+/// Whether the operation `header` heads is a copy of one the chat `topic`
+/// already holds. The messages a contact request carried are published again
+/// into the chat's space once it is accepted, each copy under a hash of its
+/// own, and the recipient has had the original in front of them.
+async fn is_copy_of_held_operation(node: &Node, topic: TopicId, header: &Header) -> bool {
+    let hash = header.hash();
+    let held = async {
+        let Some(reference) = node.recorded_op_reference(topic, hash).await? else {
+            return Ok(false);
+        };
+        let copies = node
+            .projection
+            .resolve_op_reference(topic, &reference)
+            .await?;
+        anyhow::Ok(copies.iter().any(|copy| *copy != hash))
+    };
+    match held.await {
+        Ok(held) => held,
+        Err(err) => {
+            log::error!("Failed to look up the copies of {hash}: {err:?}");
+            false
+        }
     }
 }
 
