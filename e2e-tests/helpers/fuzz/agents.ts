@@ -36,6 +36,9 @@ export interface StressAgent {
 	name: string;
 	/** This agent's add-contact link, once preparation has collected it. */
 	link: string | null;
+	/** Its device's id, read once its app is set up. It decides which of two
+	 * agents answers when each entered the other's link. */
+	deviceId: string | null;
 	/** Its device's notifications, when they can be read without disturbing
 	 * the app; null when the platform offers no such reading. */
 	notifications: NotificationHelper | null;
@@ -44,6 +47,12 @@ export interface StressAgent {
 	 * the app is in no state to be asked. Null for an agent the run does not
 	 * read. */
 	notificationTexts: NotificationTexts | null;
+}
+
+export async function readDeviceId(sa: StressAgent): Promise<string> {
+	return sa.agent.executeAsync((done: (id: string) => void) => {
+		void window.__test.myDeviceId().then(done);
+	});
 }
 
 /** Read the wording `sa`'s app uses for what a notification cannot name. */
@@ -147,6 +156,7 @@ export function newReal(init: {
 			agent,
 			name,
 			link: null,
+			deviceId: null,
 			notifications: readableNotificationsFor(agent),
 			notificationTexts: null,
 		})),

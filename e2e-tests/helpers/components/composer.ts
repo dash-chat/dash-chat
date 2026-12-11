@@ -358,6 +358,7 @@ export class Composer extends TestHelper {
 	 * out instead: once it lands, the send button turns back into the
 	 * attachment one, and a retry tap would wait for it in vain. */
 	async sendAndWaitForClear(text: string): Promise<void> {
+		await this.markTextarea();
 		await this.send();
 		try {
 			await this.agent.waitUntil(
@@ -368,13 +369,33 @@ export class Composer extends TestHelper {
 			await this.agent.waitUntil(async () => !(await this.sendInFlight()), {
 				timeoutMsg: `Sending "${text}" never finished`,
 			});
-			if ((await this.textareaValue()) !== text) return;
-			await this.send();
-			await this.agent.waitUntil(
-				async () => (await this.textareaValue()) === '',
-				{ timeoutMsg: `Composer did not clear after sending "${text}"` },
-			);
+			if ((await this.textareaValue()) === text) {
+				await this.send();
+				await this.agent.waitUntil(
+					async () => (await this.textareaValue()) === '',
+					{ timeoutMsg: `Composer did not clear after sending "${text}"` },
+				);
+			}
 		}
+		// A composer that was torn down and mounted again is empty too, without
+		// having sent anything.
+		if (!(await this.textareaIsMarked())) {
+			throw new Error(`The composer was replaced while sending "${text}"`);
+		}
+	}
+
+	private async markTextarea(): Promise<void> {
+		await this.agent.execute((sel: string) => {
+			document.querySelector(sel)?.setAttribute('data-e2e-sending', '');
+		}, tid('message-input-textarea'));
+	}
+
+	private textareaIsMarked(): Promise<boolean> {
+		return this.agent.execute(
+			(sel: string) =>
+				document.querySelector(sel)?.hasAttribute('data-e2e-sending') ?? false,
+			tid('message-input-textarea'),
+		);
 	}
 
 	/** Press Enter in the composer. Sends on desktop; on mobile the app leaves

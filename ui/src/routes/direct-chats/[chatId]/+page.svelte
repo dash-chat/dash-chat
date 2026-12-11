@@ -8,9 +8,11 @@
 		useReactiveValue,
 	} from '$lib/stores/use-signal';
 	import { getContext, setContext, onMount, tick } from 'svelte';
+	import type { SvelteMap } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
 	import {
 		fullName,
+		type ChatId,
 		type ChatsStore,
 		type ContactRequest,
 		type ContactsStore,
@@ -88,10 +90,17 @@
 
 	const blocked = useReactivePromise(store.isBlocked);
 
+	const openedAs: SvelteMap<ChatId, ChatId> = getContext('settled-chats');
 	const settledChatId = useReactiveValue(store.settledChatId);
+	const currentChatId = $derived($settledChatId ?? chatId);
 	$effect(() => {
-		if ($settledChatId !== undefined && $settledChatId !== chatId) {
-			goto(`/direct-chats/${$settledChatId}`, { replaceState: true });
+		if (currentChatId !== page.params.chatId) {
+			openedAs.set(currentChatId, chatId);
+			goto(`/direct-chats/${currentChatId}`, {
+				replaceState: true,
+				keepFocus: true,
+				noScroll: true,
+			});
 		}
 	});
 
@@ -116,13 +125,8 @@
 
 	async function acceptContactRequest(contactRequest: ContactRequest) {
 		try {
-			const acceptedChatId = await contactsStore.client.acceptContact(
-				contactRequest.agentId,
-			);
+			await contactsStore.client.acceptContact(contactRequest.agentId);
 			showToast(m.contactAccepted());
-			if (acceptedChatId !== chatId) {
-				goto(`/direct-chats/${acceptedChatId}`, { replaceState: true });
-			}
 		} catch (e) {
 			console.error(e);
 			const error = e as AddContactError;
@@ -354,7 +358,7 @@
 								{#snippet title()}
 									<Link
 										class="flex w-full min-w-0 items-center justify-start ps-0"
-										href={`/direct-chats/${chatId}/chat-settings`}
+										href={`/direct-chats/${currentChatId}/chat-settings`}
 										data-testid="direct-chat-settings-link"
 									>
 										{#if profile}
@@ -365,7 +369,9 @@
 													nameTestId="direct-chat-peer-name"
 												>
 													{#snippet subtitle()}
-														<PeerActiveOverP2p {chatId} />
+														{#key currentChatId}
+															<PeerActiveOverP2p chatId={currentChatId} />
+														{/key}
 													{/snippet}
 												</AvatarWithName>
 											{/await}

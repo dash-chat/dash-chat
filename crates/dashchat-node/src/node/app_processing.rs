@@ -734,8 +734,9 @@ impl Node {
                 // other chat participants, so their copies are untouched. We fall
                 // through to `notify_payload` below so the frontend re-reads the
                 // tombstone set and drops the message from its chat view.
-                let chat_topic: TopicId = delete.chat_id.into();
-                let valid_ops = self.valid_chat_ops(delete.chat_id).await?;
+                let chat_id = self.projection.current_chat_id(delete.chat_id).await?;
+                let chat_topic: TopicId = chat_id.into();
+                let valid_ops = self.valid_chat_ops(chat_id).await?;
                 let roots = self
                     .projection
                     .resolve_op_reference(chat_topic, &delete.message)
@@ -900,9 +901,6 @@ impl Node {
     /// records.
     async fn on_direct_chat_accepted(&self, peer: DeviceId) -> anyhow::Result<()> {
         self.establish_contact(peer).await?;
-        if self.config.read_only {
-            return Ok(());
-        }
         self.spawn_complete_accepted_request(peer).await?;
         self.spawn_preaccept_replay(peer);
         Ok(())
@@ -914,6 +912,9 @@ impl Node {
         &self,
         peer: DeviceId,
     ) -> anyhow::Result<()> {
+        if self.config.read_only {
+            return Ok(());
+        }
         let Some(agent_id) = self.lookup_contact(peer).await? else {
             return Ok(());
         };

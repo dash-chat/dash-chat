@@ -950,6 +950,12 @@ impl Node {
         Ok(requested.then(|| crate::pending_direct_chat_id(self.device_id(), peer)))
     }
 
+    /// The id `chat` goes by now: a direct chat that was opened under the id
+    /// of its contact request goes by its space once the request is accepted.
+    pub async fn current_chat_id(&self, chat: ChatId) -> anyhow::Result<ChatId> {
+        self.projection.current_chat_id(chat).await
+    }
+
     /// The space of our direct chat with `peer`, which exists once the contact
     /// request between us was accepted.
     pub async fn accepted_direct_chat(
@@ -1566,7 +1572,7 @@ impl Node {
         media: Option<OutgoingMedia>,
         reply: Option<Hash>,
     ) -> Result<Header, SendMessageError> {
-        let chat_id: ChatId = topic.into();
+        let chat_id = self.current_chat_id(topic.into()).await?;
 
         if let Some(target) = reply {
             let valid_ops = self.valid_chat_ops(chat_id).await?;
@@ -1644,7 +1650,7 @@ impl Node {
         target: Hash,
         emoji: Option<String>,
     ) -> anyhow::Result<Header> {
-        let topic = topic.into();
+        let topic = self.current_chat_id(topic.into()).await?;
         let reaction = ChatReaction {
             emoji,
             target: self.op_reference(topic, target).await?,
@@ -1668,7 +1674,7 @@ impl Node {
         edit_hash: Hash,
         message: impl Into<String>,
     ) -> Result<Header, EditMessageError> {
-        let topic = topic.into();
+        let topic = self.current_chat_id(topic.into()).await?;
         let valid_ops = self.valid_chat_ops(topic).await?;
         let now = u64::from(p2panda_core::Timestamp::now());
         EditCandidate {
@@ -1754,6 +1760,21 @@ impl Node {
         self.publish_chat(topic.into(), payload).await
     }
 
+    /// Publish a payload into our device group as written. For testing how
+    /// one written under other circumstances is processed.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn publish_device_group_raw(
+        &self,
+        payload: DeviceGroupPayload,
+    ) -> anyhow::Result<Header> {
+        self.publish(
+            self.device_group_topic(),
+            Payload::DeviceGroup(payload),
+            None,
+        )
+        .await
+    }
+
     /// The operation each reference recorded in a chat names, as
     /// [`Self::resolve_op_reference`] resolves it.
     async fn referenced_ops(&self, chat_id: ChatId) -> anyhow::Result<HashMap<OpReference, Hash>> {
@@ -1800,7 +1821,7 @@ impl Node {
         topic: impl Into<ChatId>,
         target: Hash,
     ) -> Result<Header, DeleteMessageError> {
-        let topic = topic.into();
+        let topic = self.current_chat_id(topic.into()).await?;
         let ops = self.valid_chat_ops(topic).await?;
         let hashes = collect_deletable_edit_chain(&ops, &target)?;
         let now = u64::from(p2panda_core::Timestamp::now());
@@ -1836,7 +1857,7 @@ impl Node {
         topic: impl Into<ChatId>,
         target: Hash,
     ) -> Result<Header, DeleteMessageError> {
-        let chat_id = topic.into();
+        let chat_id = self.current_chat_id(topic.into()).await?;
         let ops = self.valid_chat_ops(chat_id).await?;
         // Resolve to the original message when we can, but fall back to the raw
         // target when its body is gone (already deleted for everyone) — such an
@@ -1869,7 +1890,8 @@ impl Node {
         &self,
         chat_id: impl Into<ChatId>,
     ) -> anyhow::Result<HashMap<Hash, crate::stores::TombstoneReason>> {
-        self.projection.tombstones(chat_id.into().into()).await
+        let chat_id = self.current_chat_id(chat_id.into()).await?;
+        self.projection.tombstones(chat_id.into()).await
     }
 
     /// Publish a delete without validating it. For testing the receiving-side
@@ -2154,13 +2176,11 @@ impl Node {
         Ok(())
     }
 
-    /// Register the shared, idempotent state for a contact identified by their
-    /// device pubkey:
-    /// - register the contact as a bootstrap peer, and
-    /// - stop restoring their inbox our own request was sent to.
+    /// Register a contact, identified by their device pubkey, as a bootstrap
+    /// peer. Safe to call repeatedly.
     ///
-    /// Safe to call repeatedly, so both the initiating `add_contact` path and the
-    /// inbox request/ack handlers can call it.
+    /// The inbox our own request was sent to stays until the contact is
+    /// recorded: what we write before that still goes into our preaccept log.
     pub(crate) async fn establish_contact(&self, device_id: DeviceId) -> Result<(), Error> {
         // Register the contact as a bootstrap so p2panda discovery can reach it
         // directly over the internet (relay + pkarr), rather than depending on a
@@ -2168,10 +2188,6 @@ impl Node {
         self.register_bootstrap_node(*device_id)
             .await
             .map_err(|e| Error::RegisterBootstrap(e.to_string()))?;
-        self.local_store
-            .remove_requested_inbox_topics_of(device_id)
-            .await
-            .map_err(|e| Error::RemoveActiveInbox(format!("{e}")))?;
         Ok(())
     }
 
@@ -2198,8 +2214,8 @@ impl Node {
         // to this device, don't publish a duplicate request or pending marker.
         // Return the existing direct-chat topic id so the caller can navigate
         // there. Once a request expired unanswered, a new scan starts a fresh
-        // exchange; the old reply inbox stays, so a late acceptance of the old
-        // request still lands.
+        // exchange, which replaces the old request: only an acceptance on the
+        // new reply topic counts, and one of the old request is ignored.
         if self
             .is_accepted_contact(contact.device_pubkey)
             .await
@@ -2426,7 +2442,6 @@ impl Node {
                 agent_id.aliased()
             )));
         }
-        self.establish_contact(device_pubkey).await?;
 
         // An acceptance that is sent again has to name the same space.
         let _accepting = self.contact_acceptance.lock().await;
@@ -2452,6 +2467,7 @@ impl Node {
                 agent_id.aliased()
             )));
         }
+        self.establish_contact(device_pubkey).await?;
         let direct_chat_topic = match accepted {
             Some(space) if is_contact => return Ok(space),
             Some(space) => space,
@@ -2478,7 +2494,7 @@ impl Node {
             );
         }
 
-        self.complete_acceptance_in(agent_id, direct_chat_topic)
+        self.complete_acceptance_in(device_pubkey, agent_id, direct_chat_topic)
             .await
             .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
         Ok(direct_chat_topic)
@@ -2502,25 +2518,31 @@ impl Node {
                 peer.aliased()
             );
         };
-        self.complete_acceptance_in(agent_id, direct_chat_id).await
+        self.complete_acceptance_in(peer, agent_id, direct_chat_id)
+            .await
     }
 
     async fn complete_acceptance_in(
         &self,
+        peer: DeviceId,
         agent_id: AgentId,
         direct_chat_id: DirectChatId,
     ) -> anyhow::Result<()> {
         let _completing = self.accept_completion.lock().await;
-        if self.accepted_contact_agent_ids().await?.contains(&agent_id) {
-            return Ok(());
+        if !self.accepted_contact_agent_ids().await?.contains(&agent_id) {
+            self.join_space(direct_chat_id).await?;
+            self.publish_add_contact(agent_id, direct_chat_id).await?;
+            // Our admission may have been processed before the contact was recorded.
+            self.spawn_missing_profile_push(direct_chat_id);
+            // Messages they sent before we recorded the acceptance were processed
+            // but dropped by the ack filter; now that they are a contact, cover them.
+            self.mark_ack_topic_dirty(direct_chat_id);
         }
-        self.join_space(direct_chat_id).await?;
-        self.publish_add_contact(agent_id, direct_chat_id).await?;
-        // Our admission may have been processed before the contact was recorded.
-        self.spawn_missing_profile_push(direct_chat_id);
-        // Messages they sent before we recorded the acceptance were processed
-        // but dropped by the ack filter; now that they are a contact, cover them.
-        self.mark_ack_topic_dirty(direct_chat_id);
+        // Only now that we write into the space do we stop serving the inbox
+        // our own request and preaccept log were sent to.
+        self.local_store
+            .remove_requested_inbox_topics_of(peer)
+            .await?;
         Ok(())
     }
 
@@ -2758,6 +2780,10 @@ impl Node {
     ) -> Result<(), Error> {
         use crate::payload::ReadMessagesPayload;
 
+        let chat_id = self
+            .current_chat_id(chat_id)
+            .await
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
         let mut messages = Vec::with_capacity(message_hashes.len());
         for hash in message_hashes {
             let reference = self

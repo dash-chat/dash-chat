@@ -865,11 +865,14 @@ impl OpProjection {
                         None
                     }
                     DeviceGroupPayload::DeleteForMe(delete) => {
+                        // It may name the id the chat went by before its
+                        // request was accepted.
+                        let chat_id = self.current_chat_id(delete.chat_id).await?;
                         let hashes = self
-                            .tombstone_message_for_me(delete.chat_id, &delete.message, node)
+                            .tombstone_message_for_me(chat_id, &delete.message, node)
                             .await?;
                         Some(SystemNotification::Tombstones {
-                            topic: delete.chat_id.into(),
+                            topic: chat_id.into(),
                             hashes,
                             reason: TombstoneReason::DeletedForMe,
                         })
@@ -923,6 +926,12 @@ impl OpProjection {
                         && self.can_be_direct_chat_with(peer, direct_chat_id).await?
                     {
                         events.push(self.accept_direct_chat(peer, direct_chat_id).await?);
+                    } else {
+                        tracing::warn!(
+                            op = ?operation.id().aliased(),
+                            peer = ?peer.aliased(),
+                            "ignoring an acceptance: it answers no standing request, or names a chat in use"
+                        );
                     }
                     Some(
                         self.introduce_agent(author, agent_id, &profile, operation)

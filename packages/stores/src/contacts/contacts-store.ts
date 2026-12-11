@@ -355,6 +355,27 @@ export class ContactsStore {
 		return Object.values(latestByAgent);
 	});
 
+	/** The agent whose contact request named `chatId` as its direct chat,
+	 * whether or not we accepted that request since. */
+	contactRequester = reactive(
+		async (chatId: ChatId): Promise<AgentId | undefined> => {
+			const activeInboxTopics = await this.activeInboxTopics();
+			const allLogs = await Promise.all(
+				activeInboxTopics.map(topicId =>
+					this.logsStore.logsForAllAuthors(topicId),
+				),
+			);
+			const operations = allLogs.flatMap(log => Object.values(log).flat());
+			for (const operation of operations) {
+				if (operation.body?.type !== 'Inbox') continue;
+				if (operation.body.payload.type !== 'ContactRequest') continue;
+				const { agent_id, direct_chat_id } = operation.body.payload.payload;
+				if (direct_chat_id === chatId && agent_id) return agent_id;
+			}
+			return undefined;
+		},
+	);
+
 	/** Get a profile from inbox contact requests for a given agent, regardless of acceptance status. */
 	private inboxProfile = reactive(async (agentId: AgentId) => {
 		const activeInboxTopics = await this.activeInboxTopics();

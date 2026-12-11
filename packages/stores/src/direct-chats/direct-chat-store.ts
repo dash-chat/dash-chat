@@ -46,16 +46,21 @@ export class DirectChatStore {
 			reactive(async () => []),
 			{
 				ops: () => this.preacceptOps(),
+				settledChatId: () => this.settledChatId(),
 				requestUnanswered: () => this.requestUnanswered(),
 			},
 		);
 	}
 
-	private preacceptOps = reactive(() =>
+	private preacceptOps = reactive(
+		async () => await this.preacceptOpsOf(await this.settledChatId()),
+	);
+
+	private preacceptOpsOf = reactive((chatId: ChatId) =>
 		relay<SimplifiedOperation<Payload>[]>(state => {
 			const fetchOps = async () => {
 				try {
-					const ops = await this.messagesClient.getPreacceptOps(this.chatId);
+					const ops = await this.messagesClient.getPreacceptOps(chatId);
 					// The preaccept logs only change in two ways: an operation is
 					// added, or one drops out because the chat itself now holds it.
 					// Either way the length changes.
@@ -69,7 +74,7 @@ export class DirectChatStore {
 			// A notification does not say whether its operation sits in a
 			// preaccept log, so any of this chat's could be one.
 			return this.logsStore.logsClient.onNewOperation(topicId => {
-				if (topicId === this.chatId) fetchOps();
+				if (topicId === chatId) fetchOps();
 			});
 		}),
 	);
@@ -77,25 +82,34 @@ export class DirectChatStore {
 	/** The established contact on the other side, if any. */
 	private contact = reactive(async () => {
 		const contacts = await this.contactsStore.contacts();
-		return Object.values(contacts).find(
-			contact => contact.chatId === this.chatId,
-		);
+		const chatId = await this.settledChatId();
+		return Object.values(contacts).find(contact => contact.chatId === chatId);
 	});
 
-	/** The chat that should be shown in place of this one. Normally that is
-	 * this chat itself. It is a different one once the peer accepted the
-	 * request we sent them: the chat then moves from the placeholder id of the
-	 * request to the space the peer created for it. */
+	/** The id this chat goes by now, which is where its operations are read
+	 * from and written to. Normally that is `chatId`. It is a different one
+	 * once the contact request this chat started as was accepted: the chat
+	 * then moves from the placeholder id of the request to the space created
+	 * for it. */
 	settledChatId = reactive(async (): Promise<ChatId> => {
-		if ((await this.contact()) !== undefined) return this.chatId;
-		const request = await this.outgoingRequest();
-		if (request === undefined) return this.chatId;
-		const agentId = await this.contactsStore.agentForDevice(
-			request.devicePubkey,
-		);
-		if (agentId === undefined) return this.chatId;
 		const contacts = await this.contactsStore.contacts();
+		const isContactChat = Object.values(contacts).some(
+			contact => contact.chatId === this.chatId,
+		);
+		if (isContactChat) return this.chatId;
+		const agentId = await this.requestPeer();
+		if (agentId === undefined) return this.chatId;
 		return contacts[agentId]?.chatId ?? this.chatId;
+	});
+
+	/** Whoever the contact request that named this chat is with: the one we
+	 * sent it to, or the one who sent it to us. */
+	private requestPeer = reactive(async (): Promise<AgentId | undefined> => {
+		const outgoing = await this.outgoingRequest();
+		if (outgoing === undefined) {
+			return await this.contactsStore.contactRequester(this.chatId);
+		}
+		return await this.contactsStore.agentForDevice(outgoing.devicePubkey);
 	});
 
 	/** The outgoing contact request this chat originated from, if any. */
