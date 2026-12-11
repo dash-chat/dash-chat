@@ -678,7 +678,7 @@ mod tests {
             .into_iter()
             .find(|(op, _)| op.hash() == header.hash())
             .unwrap();
-        Payload::Chat(payload)
+        Payload::Chat(payload.unwrap())
     }
 
     async fn wait_until_member(node: &TestNode, chat: ChatId) {

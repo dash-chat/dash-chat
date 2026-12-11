@@ -309,6 +309,7 @@ pub struct Node {
     // Items largely to do with creation of direct chat space
     contact_acceptance: Arc<Mutex<()>>,
     profile_push: Arc<Mutex<()>>,
+    preaccept_replay: Arc<Mutex<()>>,
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
@@ -549,6 +550,7 @@ impl Node {
             message_ack_handle: Default::default(),
             contact_acceptance: Default::default(),
             profile_push: Default::default(),
+            preaccept_replay: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
         };
@@ -1525,7 +1527,7 @@ impl Node {
             }
         }
         for (header, payload) in self.preaccept_chat_ops(chat_id).await? {
-            if let ChatPayload::Message(message) = payload {
+            if let Some(ChatPayload::Message(message)) = payload {
                 messages.push(crate::chat::testing::ChatMessage::new(message, &header));
             }
         }
@@ -1879,6 +1881,9 @@ impl Node {
             }
         }
         for (header, chat) in self.preaccept_chat_ops(topic).await? {
+            let Some(chat) = chat else {
+                continue;
+            };
             if let Some(chat_op) = chat_op(&referenced, &header, chat) {
                 ops.insert(header.hash(), chat_op);
             }
@@ -2896,6 +2901,10 @@ impl Node {
                 error!(?err, "failed to look up the chats my profile goes to");
                 failures += 1;
             }
+        }
+
+        for peer in self.projection.preaccept_peers().await? {
+            self.spawn_preaccept_replay(peer);
         }
 
         match self.chat_topics().await {

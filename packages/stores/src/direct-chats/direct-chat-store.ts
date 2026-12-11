@@ -41,10 +41,7 @@ export class DirectChatStore {
 			messagesClient,
 			reactive(async () => await this.isBlocked()),
 			reactive(async () => []),
-			{
-				ops: () => this.preacceptOps(),
-				accepted: reactive(async () => (await this.contact()) !== undefined),
-			},
+			{ ops: () => this.preacceptOps() },
 		);
 	}
 
@@ -53,8 +50,9 @@ export class DirectChatStore {
 			const fetchOps = async () => {
 				try {
 					const ops = await this.messagesClient.getPreacceptOps(this.chatId);
-					// The preaccept logs only change by growing, or by an operation
-					// losing its payload and dropping out.
+					// The preaccept logs only change in two ways: an operation is
+					// added, or one drops out because the chat itself now holds it.
+					// Either way the length changes.
 					if (state.value?.length !== ops.length) state.value = ops;
 				} catch (error) {
 					state.setError(error);

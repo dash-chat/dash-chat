@@ -540,6 +540,9 @@ impl Node {
             // Continue processing.
             Ok(events) => {
                 for event in events {
+                    if let SystemNotification::DirectChatAccepted { peer, .. } = &event {
+                        self.spawn_preaccept_replay(*peer);
+                    }
                     self.notify_system_event(event).await?;
                 }
             }
@@ -560,9 +563,10 @@ impl Node {
         // in the direct chat it was written for.
         let preaccept = self.preaccept_op(operation).await?;
         let topic = match &preaccept {
-            Some(op) => op.chat_id.into(),
+            Some(op) => self.projection.current_chat_id(op.chat_id).await?.into(),
             None => operation.topic(),
         };
+        let preaccept_peer = preaccept.as_ref().map(|op| op.peer);
         let preaccept_payload = preaccept.map(|op| Payload::Chat(op.payload));
         let is_preaccept = preaccept_payload.is_some();
 
@@ -782,6 +786,15 @@ impl Node {
             }
         }
 
+        // An operation written in a preaccept log may need replaying.
+        let replay_peer = match preaccept_peer {
+            Some(peer) => Some(peer),
+            None => self.replayed_message_author(topic, author).await?,
+        };
+        if let Some(peer) = replay_peer {
+            self.spawn_preaccept_replay(peer);
+        }
+
         tracing::debug!(hash = ?hash.aliased(), "processed operation");
 
         // For all message types except groups control messages notify that a new payload has been
@@ -915,6 +928,24 @@ impl Node {
                 tracing::error!(?err, "failed to complete an accepted contact request");
             }
         });
+    }
+
+    /// The peer who wrote an operation in our direct chat with them, if
+    /// `topic` is one. It may be the last of their replayed preaccept
+    /// messages that we were waiting for.
+    async fn replayed_message_author(
+        &self,
+        topic: TopicId,
+        author: DeviceId,
+    ) -> anyhow::Result<Option<DeviceId>> {
+        if author == self.device_id() {
+            return Ok(None);
+        }
+        let peer = self
+            .projection
+            .direct_chat_peer(ChatId::from_topic_id(topic))
+            .await?;
+        Ok(peer.filter(|peer| *peer == author))
     }
 
     async fn notify_system_event(&self, event: SystemNotification) -> anyhow::Result<()> {

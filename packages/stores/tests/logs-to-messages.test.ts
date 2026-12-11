@@ -315,4 +315,24 @@ describe('withPreacceptOps', () => {
 		assert.ok(hasBody(content));
 		assert.equal(content.message, 'edited');
 	});
+
+	it('keeps the placeholder of a message deleted before the chat was accepted', () => {
+		const deleted = {
+			...message('preaccept', FAST_CLOCK, BASE_TS, 1),
+			body: undefined,
+		};
+		const republishedDelete = chatOp('delete', FAST_CLOCK, BASE_TS + 1, {
+			type: 'DeleteMessage',
+			payload: { targets: [mockOpReference('preaccept')] },
+		});
+
+		const messages = logsToMessages(
+			opsInCausalOrder(withPreacceptOps([republishedDelete], [deleted])),
+			{ preaccept: 'DeletedForEveryone' },
+			DEVICE_AGENTS,
+			DEVICE_NAMES,
+		);
+
+		assert.equal(messages['preaccept'].content, 'deleted-for-everyone');
+	});
 });

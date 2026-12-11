@@ -24,22 +24,13 @@ impl Node {
         chat_id: ChatId,
         payload: ChatPayload,
     ) -> anyhow::Result<Header> {
-        let chat_id = self.settled_chat(chat_id).await?;
+        // A write may still be addressed to the id the chat went by before
+        // its request was accepted.
+        let chat_id = self.projection.current_chat_id(chat_id).await?;
         match self.unaccepted_request_inbox(chat_id).await? {
             Some((inbox, peer)) => self.publish_preaccept(inbox, peer, payload).await,
             None => self.publish(chat_id, Payload::Chat(payload), None).await,
         }
-    }
-
-    /// If `chat_id` is the placeholder id of a contact request that was
-    /// accepted since, returns the space the direct chat moved to. Otherwise
-    /// returns the input as is.
-    async fn settled_chat(&self, chat_id: ChatId) -> anyhow::Result<ChatId> {
-        let Some(peer) = self.projection.direct_chat_peer(chat_id).await? else {
-            return Ok(chat_id);
-        };
-        let settled = self.projection.accepted_direct_chat(peer).await?;
-        Ok(settled.unwrap_or(chat_id))
     }
 
     /// The inbox we requested contact on and its owner, when `chat_id` is the
@@ -132,38 +123,183 @@ impl Node {
     }
 
     /// What was written into the direct chat `chat_id` before its contact
-    /// request was accepted, by either side, in no particular order.
+    /// request was accepted, by either side, in no particular order. If any
+    /// pre-accept operations were also replayed into the chat space, those
+    /// are omitted. An operation whose payload was deleted comes with `None`
+    /// for payload.
     pub async fn preaccept_chat_ops(
         &self,
         chat_id: ChatId,
-    ) -> anyhow::Result<Vec<(Header, ChatPayload)>> {
+    ) -> anyhow::Result<Vec<(Header, Option<ChatPayload>)>> {
         let Some(peer) = self.projection.direct_chat_peer(chat_id).await? else {
             return Ok(vec![]);
         };
+        let space = self.projection.accepted_direct_chat(peer).await?;
+        let chat_id = space.unwrap_or(chat_id);
         let mut ops = Vec::new();
         for log in self.projection.preaccept_logs_with(peer).await? {
-            for op in self
-                .op_store
-                .get_log(&log.sender, &log.log_id(), None)
-                .await?
-            {
-                let Ok(Some(body)) = &op.body else {
+            for (header, op) in self.read_preaccept_log(log).await? {
+                let Some(op) = op else {
+                    let hash = header.hash();
+                    if self
+                        .projection
+                        .was_processed_in(chat_id.into(), hash)
+                        .await?
+                    {
+                        ops.push((header, None));
+                    }
                     continue;
                 };
-                let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(body) else {
-                    continue;
+                let replayed = match space {
+                    Some(space) => self.is_replayed(space, &header, &op).await?,
+                    None => false,
                 };
-                let opened = self
-                    .open_preaccept(log.inbox.into(), log.sender, log.log_id(), &sealed)
-                    .await?;
-                let Some(preaccept) = opened else {
-                    continue;
-                };
-                if self.projection.direct_chat_peer(preaccept.chat_id).await? == Some(peer) {
-                    ops.push((op.header, preaccept.payload));
+                if !replayed {
+                    ops.push((header, Some(op.payload)));
                 }
             }
         }
         Ok(ops)
+    }
+
+    /// The operations of a preaccept log, in the order their author wrote
+    /// them. Each comes with the chat operation it carries, or with `None`
+    /// if its payload was deleted. Operations in the log that are not
+    /// preaccept operations are left out.
+    async fn read_preaccept_log(
+        &self,
+        log: PreacceptLog,
+    ) -> anyhow::Result<Vec<(Header, Option<PreacceptOp>)>> {
+        let mut ops = Vec::new();
+        for op in self
+            .op_store
+            .get_log(&log.sender, &log.log_id(), None)
+            .await?
+        {
+            let Ok(body) = &op.body else {
+                continue;
+            };
+            let Some(body) = body else {
+                ops.push((op.header, None));
+                continue;
+            };
+            let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(body) else {
+                continue;
+            };
+            let opened = self
+                .open_preaccept(log.inbox.into(), log.sender, log.log_id(), &sealed)
+                .await?;
+            if let Some(preaccept) = opened {
+                ops.push((op.header, Some(preaccept)));
+            }
+        }
+        Ok(ops)
+    }
+
+    async fn is_replayed(
+        &self,
+        space: ChatId,
+        header: &Header,
+        op: &PreacceptOp,
+    ) -> anyhow::Result<bool> {
+        let reference = OpReference::content_v1(
+            DeviceId::from(header.verifying_key),
+            header.extensions.timestamp().into(),
+            &op.plaintext,
+        );
+        self.projection.is_in_space(space, &reference).await
+    }
+
+    /// Run [`Self::replay_preaccept`] in the background. It can't run inline
+    /// because it publishes, which needs the processor this is called from,
+    /// and because it waits until we are admitted to the space.
+    pub(crate) fn spawn_preaccept_replay(&self, peer: DeviceId) {
+        if self.config.read_only {
+            return;
+        }
+        let node = self.clone();
+        tokio::spawn(async move {
+            if let Err(err) = node.replay_preaccept(peer).await {
+                tracing::warn!(?err, peer = ?peer.aliased(), "failed to replay preaccept messages");
+            }
+        });
+    }
+
+    /// Once the contact request between us and `peer` is accepted, publish
+    /// everything we wrote to them before acceptance into the space of our
+    /// direct chat, keeping each operation's original timestamp.
+    /// When the space holds everything from both sides' preaccept logs, stop
+    /// reading the logs.
+    ///
+    /// This is safe to run any number of times, because an operation that
+    /// the space already holds is not published again.
+    async fn replay_preaccept(&self, peer: DeviceId) -> anyhow::Result<()> {
+        let Some(space) = self.projection.accepted_direct_chat(peer).await? else {
+            return Ok(());
+        };
+        if self.projection.preaccept_logs_with(peer).await?.is_empty() {
+            return Ok(());
+        }
+        self.streams.space(space.into()).await?.joined().await?;
+
+        let _replaying = self.preaccept_replay.lock().await;
+        let mut all_replayed = true;
+        // The logs are read again here, because a new one may have appeared
+        // while we waited above, and every log found is forgotten below.
+        for log in self.projection.preaccept_logs_with(peer).await? {
+            for (header, op) in self.read_preaccept_log(log).await? {
+                let Some(op) = op else {
+                    // A deleted message has no payload left to publish
+                    // into the space, so its placeholder can only be drawn
+                    // from this log, which must therefore stay read.
+                    if self
+                        .projection
+                        .is_deleted_for_everyone(header.hash())
+                        .await?
+                    {
+                        all_replayed = false;
+                    }
+                    continue;
+                };
+                if self.is_replayed(space, &header, &op).await? {
+                    continue;
+                }
+                let ours = log.sender == self.device_id();
+                if !ours || !self.replay_preaccept_op(space, &header, op).await? {
+                    all_replayed = false;
+                }
+            }
+        }
+        if all_replayed {
+            // TODO: publish an operation with the prune flag on the log we
+            // authored, and drop both logs.
+            self.projection.forget_preaccept_logs(peer).await?;
+        }
+        Ok(())
+    }
+
+    /// Publish a preaccept operation into `space`, and return whether that
+    /// was done. It is skipped if the payload would encode differently today
+    /// than when it was written, because the copy would then get a different
+    /// reference and not be recognised as the same operation.
+    async fn replay_preaccept_op(
+        &self,
+        space: ChatId,
+        header: &Header,
+        op: PreacceptOp,
+    ) -> anyhow::Result<bool> {
+        let payload = Payload::Chat(op.payload);
+        if payload.as_bytes()? != op.plaintext {
+            tracing::warn!(op = ?header.hash().aliased(), "preaccept operation no longer encodes as written, not replaying it");
+            return Ok(false);
+        }
+        let process_fut = Box::pin(self.streams.republish(
+            space.into(),
+            payload,
+            header.extensions.timestamp(),
+        ))
+        .await?;
+        process_fut.await?;
+        Ok(true)
     }
 }

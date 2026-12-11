@@ -247,7 +247,7 @@ pub async fn get_log(
 
 /// What was written into a direct chat before its contact request was
 /// accepted, read as operations of the chat: the logs they sit in belong to
-/// an inbox, so `get_log` does not serve them.
+/// an inbox, so `get_log` does not serve them. A deleted one has no body.
 #[tauri::command]
 pub async fn get_preaccept_ops(
     chat_id: ChatId,
@@ -263,15 +263,17 @@ pub async fn get_preaccept_ops(
     for (header, payload) in ops {
         let hash = header.hash();
         let reference = node
-            .recorded_op_reference(hash)
+            .recorded_op_reference(chat_id.into(), hash)
             .await
             .map_err(|err| format!("{err:?}"))?;
-        let body =
-            serde_json::to_value(Payload::Chat(payload)).map_err(|err| format!("{err:?}"))?;
+        let body = payload
+            .map(|payload| serde_json::to_value(Payload::Chat(payload)))
+            .transpose()
+            .map_err(|err| format!("{err:?}"))?;
         simplified_ops.push(SimplifiedOperation {
             hash,
             header: SimplifiedHeader::from_header(chat_id.into(), header),
-            body: Some(body),
+            body,
             reference,
             undecryptable: false,
         });
