@@ -324,7 +324,11 @@ export type DeviceGroupPayload =
 	| { type: 'SetProfile'; payload: Profile }
 	| {
 			type: 'AddContact';
-			payload: { agent_id: AgentId; direct_chat_topic_id: ChatId };
+			payload: {
+				agent_id: AgentId;
+				direct_chat_topic_id: ChatId;
+				device_pubkey?: DeviceId | null;
+			};
 	  }
 	| {
 			type: 'PendingContactRequest';

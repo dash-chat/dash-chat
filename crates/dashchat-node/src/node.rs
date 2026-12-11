@@ -2394,6 +2394,7 @@ impl Node {
     pub(crate) async fn publish_add_contact(
         &self,
         agent_id: AgentId,
+        peer: DeviceId,
         direct_chat_topic_id: ChatId,
     ) -> Result<(), Error> {
         self.publish(
@@ -2401,6 +2402,7 @@ impl Node {
             Payload::DeviceGroup(DeviceGroupPayload::AddContact {
                 agent_id,
                 direct_chat_topic_id,
+                device_pubkey: Some(peer),
             }),
             Some(&format!("add_contact({:?})", agent_id.aliased())),
         )
@@ -2532,7 +2534,8 @@ impl Node {
         let _completing = self.accept_completion.lock().await;
         if !self.accepted_contact_agent_ids().await?.contains(&agent_id) {
             self.join_space(direct_chat_id).await?;
-            self.publish_add_contact(agent_id, direct_chat_id).await?;
+            self.publish_add_contact(agent_id, peer, direct_chat_id)
+                .await?;
             // Our admission may have been processed before the contact was recorded.
             self.spawn_missing_profile_push(direct_chat_id);
             // Messages they sent before we recorded the acceptance were processed
