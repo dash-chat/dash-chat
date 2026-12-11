@@ -108,6 +108,7 @@ async fn test_mailbox_restart_relay() {
             dummy_key(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             alice.mailboxes.upload_tracker(),
+            alice.http_client(),
         ))
         .await;
     bobbi
@@ -117,6 +118,7 @@ async fn test_mailbox_restart_relay() {
             dummy_key(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
 
@@ -161,6 +163,7 @@ async fn test_mailbox_restart_relay() {
             dummy_key(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             alice.mailboxes.upload_tracker(),
+            alice.http_client(),
         ))
         .await;
     bobbi
@@ -170,6 +173,7 @@ async fn test_mailbox_restart_relay() {
             dummy_key(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
 

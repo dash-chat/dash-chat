@@ -74,6 +74,7 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
             alice.endpoint_id(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             alice.mailboxes.upload_tracker(),
+            alice.http_client(),
         ))
         .await;
     let bobbi = TestNode::new(config.clone(), "bobbi").await;
@@ -84,6 +85,7 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
             bobbi.endpoint_id(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
 
@@ -161,6 +163,7 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
             bobbi.endpoint_id(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
 
@@ -266,6 +269,7 @@ async fn mailbox_gains_blob_without_needing_to_fetch_it() {
             alice.endpoint_id(),
             alice.unfetched_blob_tracker(),
             alice.mailboxes.upload_tracker(),
+            alice.http_client(),
         ))
         .await;
     let bobbi = TestNode::new(config.clone(), "bobbi").await;
@@ -276,6 +280,7 @@ async fn mailbox_gains_blob_without_needing_to_fetch_it() {
             bobbi.endpoint_id(),
             std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
             bobbi.mailboxes.upload_tracker(),
+            bobbi.http_client(),
         ))
         .await;
 
@@ -331,6 +336,7 @@ async fn mailbox_gains_blob_without_needing_to_fetch_it() {
             alice.endpoint_id(),
             alice.unfetched_blob_tracker(),
             alice.mailboxes.upload_tracker(),
+            alice.http_client(),
         ))
         .await;
     poll.wait_for(|| async {
@@ -503,11 +509,12 @@ async fn push_blob_delivers_to_mailbox_over_iroh() {
         .hash;
 
     let client = ToyMailboxClient::<MailboxOperation>::new(
-        mailbox_id,
+        mailbox_id.clone(),
         &url,
         alice.endpoint_id(),
         std::sync::Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
         alice.mailboxes.upload_tracker(),
+        alice.http_client(),
     )
     .with_blob_pusher(alice.blob_pusher().await);
 

@@ -283,6 +283,7 @@ pub struct Node {
     /// Held only so the gate keeps watching these pools for as long as the node lives.
     _local_pool: sqlite_gate::GatedPool,
     _op_store_pool: sqlite_gate::GatedPool,
+    http_client: Arc<dashchat_utils::HttpClient>,
     node_keys: NodeKeys,
 
     filesystem: Filesystem,
@@ -507,6 +508,7 @@ impl Node {
             projection,
             _local_pool: storage.db_pool,
             _op_store_pool: op_store_pool,
+            http_client: Arc::new(dashchat_utils::http_client()?),
             node_keys,
             notification_tx,
             topic_subscribed_tx,
@@ -681,6 +683,10 @@ impl Node {
         self.mailboxes.blob_tracker().clone()
     }
 
+    pub fn http_client(&self) -> Arc<dashchat_utils::HttpClient> {
+        self.http_client.clone()
+    }
+
     /// A blob-bytes source backed by this node's blob store, for the toy mailbox
     /// client to upload blob bytes inline. Reads error when blob sync is disabled
     /// (e.g. the push extension), which makes the client fall back to announcing
@@ -772,6 +778,11 @@ impl Node {
                 peer = %addr.id,
                 "skipping peer address: this node has no networking layer"
             );
+            return Ok(());
+        }
+        // Our own address is not a peer's: kept as one, it would replace the one
+        // this node signs.
+        if addr.id == self.endpoint_id() {
             return Ok(());
         }
 

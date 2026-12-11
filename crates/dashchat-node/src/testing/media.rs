@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use dashchat_node::testing::{PollConfig, TestNode};
-use dashchat_node::{ChatId, MediaMetadata, OutgoingMedia, OutgoingPhoto};
+use crate::testing::{PollConfig, TestNode};
+use crate::{ChatId, MediaMetadata, OutgoingMedia, OutgoingPhoto};
 
 pub fn photo(bytes: usize) -> OutgoingMedia {
     OutgoingMedia::Photos {

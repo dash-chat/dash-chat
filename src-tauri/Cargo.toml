@@ -42,7 +42,7 @@ tauri-plugin-sentry-reporting = { workspace = true }
 tauri-plugin-subscriptions = { git = "https://github.com/dash-chat/tauri-plugin-subscriptions", rev = "30d1a889a4d7fca0a28bc9d77a7662b6f95cec29" }
 tauri-plugin-wifi = { git = "https://github.com/dash-chat/tauri-plugin-wifi", rev = "eebd1a49ce2d08397fb387da6430905d859177e0" }
 
-tauri-plugin-virtual-keyboard = { git = "https://github.com/dash-chat/tauri-plugin-virtual-keyboard", rev = "6163645a2c730338cadc0d9def0ff3091be0515b" }
+tauri-plugin-virtual-keyboard = { git = "https://github.com/dash-chat/tauri-plugin-virtual-keyboard", rev = "cc8c6870f7255b9f06f428bac77ac77396e4eaaa" }
 tauri-plugin-notification = { git = "https://github.com/guillemcordoba/plugins-workspace", rev = "c31c614fa0dc9cf2f9df205de841ff180fe450c1", features = [
   "push-notifications-fcm",
 ] }
@@ -163,7 +163,7 @@ mailbox-local-server = { workspace = true }
 [features]
 e2e-tests = [
   "dashchat-node/testing",
-  "mailbox-client/e2e-test-ca",
+  "dashchat-utils/e2e-test-ca",
   "dep:tauri-plugin-wdio-webdriver",
 ]
 
