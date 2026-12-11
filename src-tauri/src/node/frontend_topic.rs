@@ -9,6 +9,9 @@ const DIRECT_CHAT_PREFIX: &str = "direct:";
 /// How the frontend names a topic. A direct chat is `direct:` and the device
 /// it is with, which stays its name when its operations move to a space on
 /// the acceptance of its contact request. Any other topic is its id.
+///
+/// This type helps notate places where a plain topic needs to be converted
+/// to a chat reference for display in the UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub struct FrontendTopic(pub ChatRef);
