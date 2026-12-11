@@ -40,7 +40,7 @@ impl Profile {
 /// else encrypts them.
 pub type InboxPayload = Sealed<InboxPlaintext>;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum InboxPlaintext {
     /// Invites the recipient to add the sender as a contact. `reply_topic` is a
@@ -67,11 +67,25 @@ pub enum InboxPlaintext {
     /// (device_pubkey), a step toward dropping `agent_id` from the QR code.
     /// `direct_chat_id` is the space the owner created for their direct chat
     /// with the scanner, with both of them in it.
+    ///
+    /// This is the one message that accepts a contact request. When each of
+    /// the two requested the other, one of them still sends it, in answer to
+    /// the other's request, and nothing answers their own.
     ContactRequestAccept {
         profile: Profile,
         keybundle: p2panda::spaces::Member,
         agent_id: AgentId,
         direct_chat_id: ChatId,
+    },
+    /// A chat operation written into a direct chat before its contact request
+    /// was accepted. It lives in the sender's preaccept log of the recipient's
+    /// inbox (see [`crate::topic::preaccept_log_path`]), since the chat has no
+    /// space yet.
+    Preaccept {
+        /// The [`Payload::Chat`] exactly as the sender encoded it, so that it
+        /// keeps its [`OpReference`] once republished into the space.
+        #[serde(with = "serde_bytes")]
+        payload: Vec<u8>,
     },
 }
 

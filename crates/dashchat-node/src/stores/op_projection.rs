@@ -15,6 +15,24 @@ use crate::{
     TopicId, forward_edit_closure,
 };
 
+/// The log on `inbox` in which `sender` writes to the inbox's owner before
+/// their contact request is accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PreacceptLog {
+    pub inbox: Topic<crate::topic::kind::Inbox>,
+    pub sender: DeviceId,
+}
+
+impl PreacceptLog {
+    pub fn path(&self) -> String {
+        crate::topic::preaccept_log_path(self.sender)
+    }
+
+    pub fn log_id(&self) -> crate::LogId {
+        crate::topic::preaccept_log_id(self.inbox, self.sender).into()
+    }
+}
+
 // TODO: rework this not as migrations, but as a single schema that, when changed,
 //       triggers a re-projection of the db.
 const MIGRATIONS: &[&str] = &[
@@ -60,6 +78,12 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS accepted_direct_chats (
         peer_device_id BLOB PRIMARY KEY,
         space_id BLOB NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS preaccept_logs (
+        inbox_topic_id BLOB NOT NULL,
+        sender_device_id BLOB NOT NULL,
+        chat_id BLOB NOT NULL,
+        PRIMARY KEY (inbox_topic_id, sender_device_id, chat_id)
     )",
     "CREATE TABLE IF NOT EXISTS message_acks (
         topic_id BLOB NOT NULL,
@@ -270,6 +294,28 @@ impl OpProjection {
                 .fetch_optional(&self.pool)
                 .await?;
         Ok(row.is_some())
+    }
+
+    /// Every preaccept log between us and `peer`. Normally that is one log,
+    /// written by whoever sent the contact request, or two when both of us
+    /// requested the other.
+    pub async fn preaccept_logs_with(&self, peer: DeviceId) -> anyhow::Result<Vec<PreacceptLog>> {
+        let rows: Vec<(Topic<crate::topic::kind::Untyped>, DeviceId)> = sqlx::query_as(
+            "SELECT DISTINCT l.inbox_topic_id, l.sender_device_id
+             FROM preaccept_logs l
+             JOIN contact_requests r ON r.chat_id = l.chat_id
+             WHERE r.peer_device_id = ?",
+        )
+        .bind(peer)
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(inbox, sender)| PreacceptLog {
+                inbox: inbox.upcast(),
+                sender,
+            })
+            .collect())
     }
 
     /// The space of our direct chat with `peer`, which exists once the
@@ -545,12 +591,36 @@ impl OpProjection {
         node: BadUseOfNode,
     ) -> Result<Vec<SystemNotification>, ProjectionError> {
         let author = DeviceId::from(operation.author());
-        let payload = operation.message();
-        let topic = operation.topic();
+        // A preaccept operation is reduced as the chat operation it carries,
+        // in the direct chat it was written for.
+        let preaccept = node.preaccept_op(operation).await?;
+        let preaccept_payload = preaccept
+            .as_ref()
+            .map(|op| Payload::Chat(op.payload.clone()));
+        let payload = preaccept_payload.as_ref().unwrap_or(operation.message());
+        let topic = match &preaccept {
+            Some(op) => {
+                self.claim_preaccept_chat(node.device_id(), operation.topic(), author, op)
+                    .await?;
+                op.chat_id.into()
+            }
+            None => operation.topic(),
+        };
 
-        self.enforce_blocklist(operation).await?;
-        Self::enforce_lamport_bound(operation.message())?;
-        self.record_op_references(operation, &node).await?;
+        self.enforce_blocklist(author, payload).await?;
+        Self::enforce_lamport_bound(payload)?;
+        let plaintext = match &preaccept {
+            Some(op) => Some(op.plaintext.clone()),
+            None => node
+                .op_store
+                .plaintext(operation.processed().operation.clone())
+                .await?
+                .map(|body| body.to_bytes()),
+        };
+        if let Some(plaintext) = plaintext {
+            self.record_op_reference(topic, operation, &plaintext)
+                .await?;
+        }
 
         let mut events = Vec::new();
         let event = match &payload {
@@ -669,8 +739,6 @@ impl OpProjection {
                             .await?;
                         None
                     }
-                    // Our own contact request is sealed to its recipient, so
-                    // this is our record of having sent it.
                     DeviceGroupPayload::PendingContactRequest(request) => {
                         self.register_contact_request(
                             node.device_id(),
@@ -708,12 +776,10 @@ impl OpProjection {
                 Ok(InboxPlaintext::ContactRequest {
                     agent_id, profile, ..
                 }) => {
-                    // We open our own request too, but without its recipient:
-                    // it is recorded from our `PendingContactRequest`.
-                    if author != node.device_id() {
-                        self.register_contact_request(node.device_id(), author, node.device_id())
-                            .await?;
-                    }
+                    let me = node.device_id();
+                    let peer = node.0.sealed_peer(topic, author, sealed)?;
+                    let recipient = if author == me { peer } else { me };
+                    self.register_contact_request(me, author, recipient).await?;
                     Some(
                         self.introduce_agent(author, agent_id, &profile, operation)
                             .await?,
@@ -725,7 +791,8 @@ impl OpProjection {
                     self.introduce_agent(author, agent_id, &profile, operation)
                         .await?,
                 ),
-                Err(_) => None,
+                // One that reaches here sits outside its preaccept log.
+                Ok(InboxPlaintext::Preaccept { .. }) | Err(_) => None,
             },
 
             _ => {
@@ -738,7 +805,9 @@ impl OpProjection {
             if let ChatPayload::Message(message) = chat_payload {
                 self.record_chat_lamport(topic, message.lamport).await?;
             }
-            if !matches!(chat_payload, ChatPayload::MessageAck { .. }) {
+            // An ack names a position in the chat's own log, which a
+            // preaccept operation only takes once it is republished there.
+            if !matches!(chat_payload, ChatPayload::MessageAck { .. }) && preaccept.is_none() {
                 let header = &operation.processed().header();
                 self.record_chat_log_head(topic, author, header.seq_num, header.hash())
                     .await?;
@@ -774,11 +843,11 @@ impl OpProjection {
     /// While the contact is blocked, invalidate all operations from them except for the necessary ones.
     async fn enforce_blocklist(
         &self,
-        operation: &ProcessedOperation<Payload>,
+        author: DeviceId,
+        payload: &Payload,
     ) -> Result<(), ProjectionError> {
-        let author = DeviceId::from(operation.author());
         if self.is_author_blocked(&author).await? {
-            let allow = match operation.message() {
+            let allow = match payload {
                 // Group info messages are necessary to maintain group chats.
                 Payload::Chat(ChatPayload::GroupInfo(_)) => true,
                 // All other operations are invalid.
@@ -919,6 +988,35 @@ impl OpProjection {
     }
 
     // === setters === //
+
+    /// Record the log a preaccept operation sits in, and the pending chat
+    /// between its two parties like their contact request does. The two
+    /// travel in different logs and either can be reduced first.
+    async fn claim_preaccept_chat(
+        &self,
+        my_device: DeviceId,
+        inbox: TopicId,
+        author: DeviceId,
+        op: &crate::node::PreacceptOp,
+    ) -> Result<(), ProjectionError> {
+        let recipient = if author == my_device {
+            op.peer
+        } else {
+            my_device
+        };
+        self.register_contact_request(my_device, author, recipient)
+            .await?;
+        sqlx::query(
+            "INSERT OR IGNORE INTO preaccept_logs (inbox_topic_id, sender_device_id, chat_id) VALUES (?, ?, ?)",
+        )
+        .bind(inbox.as_bytes().to_vec())
+        .bind(author)
+        .bind(op.chat_id.to_vec())
+        .execute(&self.pool)
+        .await
+        .map_err(anyhow::Error::from)?;
+        Ok(())
+    }
 
     /// Record a contact request between its requester and recipient, when we
     /// are one of the two, with the id our direct chat goes by until the
@@ -1123,25 +1221,19 @@ impl OpProjection {
         Ok(hashes)
     }
 
-    async fn record_op_references(
+    async fn record_op_reference(
         &self,
+        topic: TopicId,
         operation: &ProcessedOperation<Payload>,
-        node: &BadUseOfNode,
+        plaintext: &[u8],
     ) -> anyhow::Result<()> {
-        let Some(plaintext) = node
-            .op_store
-            .plaintext(operation.processed().operation.clone())
-            .await?
-        else {
-            return Ok(());
-        };
         let reference = OpReference::content_v1(
             DeviceId::from(operation.author()),
             operation_timestamp(operation),
-            &plaintext.to_bytes(),
+            plaintext,
         );
         self.add_op_reference(
-            operation.topic(),
+            topic,
             operation.id(),
             reference,
             operation.processed().header().seq_num,

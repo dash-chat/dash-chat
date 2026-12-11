@@ -525,7 +525,6 @@ impl Node {
         source: &Source,
     ) -> anyhow::Result<()> {
         self.register_bootstrap(operation, source).await?;
-        let topic = operation.topic();
         let header = operation.processed().header();
 
         // If an operation is invalidated by the projection layer, we don't process it,
@@ -554,6 +553,16 @@ impl Node {
             }
         }
 
+        // A preaccept operation is processed as the chat operation it carries,
+        // in the direct chat it was written for.
+        let preaccept = self.preaccept_op(operation).await?;
+        let topic = match &preaccept {
+            Some(op) => op.chat_id.into(),
+            None => operation.topic(),
+        };
+        let preaccept_payload = preaccept.map(|op| Payload::Chat(op.payload));
+        let is_preaccept = preaccept_payload.is_some();
+
         // If a receiver is processing this, the tombstone may have been processed prior,
         // so we want to drop the payload now and not process it.
         if self.enforce_tombstone(topic, operation.id()).await? {
@@ -564,7 +573,7 @@ impl Node {
 
         let hash = operation.id();
         let author = DeviceId::from(operation.author());
-        let payload = operation.message();
+        let payload = preaccept_payload.as_ref().unwrap_or(operation.message());
 
         match &payload {
             Payload::Chat(ChatPayload::JoinGroup { chat_id, .. }) => {
@@ -597,6 +606,8 @@ impl Node {
                     }
                 };
                 match &invitation {
+                    // One that reaches here sits outside its preaccept log.
+                    InboxPlaintext::Preaccept { .. } => {}
                     InboxPlaintext::ContactRequest {
                         agent_id,
                         keybundle,
@@ -615,14 +626,15 @@ impl Node {
                         if is_advertised_topic && author != self.device_id() {
                             self.save_keybundle(keybundle.clone()).await?;
 
-                            // Mutual add: if we also sent this peer a contact
-                            // request, each request is an implicit acceptance
-                            // of the other. One of us two then answers the
-                            // other automatically rather than waiting for a
-                            // manual tap. Spawned so we don't await publishing
-                            // (which needs this same processor) and deadlock. A
-                            // read-only node (the push extension) leaves the
-                            // accept to the app.
+                            // Mutual add: we also sent this peer a contact
+                            // request. Neither request accepts the other by
+                            // itself. One of us two answers the other's with a
+                            // `ContactRequestAccept` without waiting for a
+                            // manual tap, and that is what accepts the chat,
+                            // on both sides. Spawned so we don't await
+                            // publishing (which needs this same processor) and
+                            // deadlock. A read-only node (the push extension)
+                            // leaves the accept to the app.
                             if !self.config.read_only
                                 && self.answers_crossed_requests_with(author)
                                 && self.has_outgoing_pending_request(author).await?
@@ -785,7 +797,9 @@ impl Node {
         }
 
         if let Payload::Chat(chat_payload) = &payload {
-            if !matches!(chat_payload, ChatPayload::MessageAck { .. }) && author != self.device_id()
+            if !matches!(chat_payload, ChatPayload::MessageAck { .. })
+                && author != self.device_id()
+                && !is_preaccept
             {
                 self.mark_ack_topic_dirty(ChatId::from_topic_id(topic));
             }
