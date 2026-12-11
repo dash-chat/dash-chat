@@ -413,6 +413,33 @@ async fn scanning_someone_who_requested_us_accepts_them() {
     assert_contacts_through_one_accept(&alice, &bobbi).await;
 }
 
+/// When two requests cross, the one of the two who does not answer can not
+/// accept by hand either: accepting creates the space, and the other one
+/// is to create it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crossed_request_is_only_accepted_by_the_one_who_answers() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let (answerer, other) = if alice.device_id() < bobbi.device_id() {
+        (alice, bobbi)
+    } else {
+        (bobbi, alice)
+    };
+    let answerer_qr = answerer.create_add_contact_qr_code().await.unwrap();
+    let answerer_agent = answerer.agent_id();
+    let answerer_device = answerer.device_id();
+    request_contact(&answerer, &other).await;
+    wait_for_request_from(&other, &answerer).await;
+    answerer.shutdown().await;
+
+    other.add_contact(answerer_qr).await.unwrap();
+
+    assert!(other.accept_contact(answerer_agent).await.is_err());
+    let space = other.accepted_direct_chat(answerer_device).await.unwrap();
+    assert_eq!(space, None);
+}
+
 /// Bobbi's request expired before Alice wrote hers, so the two did not
 /// cross: hers replaces his, and is the only one left to accept.
 #[tokio::test(flavor = "multi_thread")]
@@ -602,5 +629,44 @@ async fn a_message_deleted_before_accepting_keeps_its_place() {
         let reference = node.op_reference(space, message.hash()).await.unwrap();
         let targets = space_delete_targets(node, space, &bobbi).await;
         assert_eq!(targets, vec![reference]);
+    }
+}
+
+/// The owner's own accept and the acceptance it is reduced as both finish
+/// the exchange; the contact is recorded once.
+#[tokio::test(flavor = "multi_thread")]
+async fn accepting_records_the_contact_once() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    request_contact(&bobbi, &alice).await;
+    wait_for_request_from(&alice, &bobbi).await;
+
+    alice.accept_contact(bobbi.agent_id()).await.unwrap();
+    wait_for_accepted_chat(&bobbi, &alice).await;
+    PollConfig::seconds(20)
+        .wait_for(|| async {
+            let contact = bobbi.is_accepted_contact(alice.device_id()).await.unwrap();
+            contact.then_some(()).ok_or("bobbi has no contact yet")
+        })
+        .await
+        .unwrap();
+
+    for node in [&alice, &bobbi] {
+        let log_id = LogId::from(node.device_group_topic());
+        let me = node.device_id();
+        let log = node.op_store.get_log(&me, &log_id, None).await;
+        let markers = log
+            .unwrap()
+            .into_iter()
+            .filter_map(|op| op.body.ok().flatten())
+            .filter(|body| {
+                matches!(
+                    Payload::try_from_body(body),
+                    Ok(Payload::DeviceGroup(DeviceGroupPayload::AddContact { .. }))
+                )
+            })
+            .count();
+        assert_eq!(markers, 1);
     }
 }

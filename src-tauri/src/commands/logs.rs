@@ -165,9 +165,9 @@ impl SimplifiedHeader {
 // }
 
 /// The payload as the frontend reads it. `None` for an inbox message this
-/// device neither sent nor was sent.
+/// device neither sent nor was sent. Only an inbox message needs `node`.
 fn readable_payload(
-    node: &Node,
+    node: Option<&Node>,
     topic: TopicId,
     author: DeviceId,
     payload: Payload,
@@ -175,6 +175,7 @@ fn readable_payload(
     let Payload::Inbox(sealed) = &payload else {
         return Ok(Some(serde_json::to_value(payload)?));
     };
+    let node = node.ok_or_else(|| anyhow::anyhow!("no node to open an inbox message with"))?;
     let Some(readable) = node.readable_inbox_message(topic, author, sealed) else {
         return Ok(None);
     };
@@ -184,7 +185,7 @@ fn readable_payload(
 }
 
 pub fn simplify(
-    node: &Node,
+    node: Option<&Node>,
     topic: TopicId,
     hash: Hash,
     header: Header,
@@ -237,7 +238,7 @@ pub async fn get_log(
         .into_iter()
         .map(|op| {
             let reference = references.remove(&op.hash);
-            simplify(&node, topic_id, op.hash, op.header, op.body, reference)
+            simplify(Some(&node), topic_id, op.hash, op.header, op.body, reference)
         })
         .collect::<anyhow::Result<Vec<SimplifiedOperation>>>()
         .map_err(|err| format!("{err:?}"))?;

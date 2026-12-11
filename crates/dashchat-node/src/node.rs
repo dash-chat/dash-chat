@@ -308,8 +308,9 @@ pub struct Node {
 
     // Items largely to do with creation of direct chat space
     contact_acceptance: Arc<Mutex<()>>,
-    profile_push: Arc<Mutex<()>>,
     preaccept_replay: Arc<Mutex<()>>,
+    accept_completion: Arc<Mutex<()>>,
+    profile_push: Arc<Mutex<()>>,
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
@@ -549,8 +550,9 @@ impl Node {
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
             contact_acceptance: Default::default(),
-            profile_push: Default::default(),
             preaccept_replay: Default::default(),
+            accept_completion: Default::default(),
+            profile_push: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
         };
@@ -1003,6 +1005,26 @@ impl Node {
     /// request of the one who answered is never answered.
     pub(crate) fn answers_crossed_requests_with(&self, peer: DeviceId) -> bool {
         self.device_id() < peer
+    }
+
+    /// Accept the contact request of `peer` in the background, if it crossed
+    /// ours, we are the one of the two who answers, and we have not yet.
+    pub(crate) async fn answer_crossed_requests_with(&self, peer: DeviceId) -> anyhow::Result<()> {
+        let crossed = self
+            .projection
+            .requests_crossed(self.device_id(), peer)
+            .await?;
+        if !crossed
+            || self.config.read_only
+            || !self.answers_crossed_requests_with(peer)
+            || self.is_accepted_contact(peer).await?
+        {
+            return Ok(());
+        }
+        if let Some(agent_id) = self.lookup_contact(peer).await? {
+            self.spawn_crossed_request_accept(agent_id);
+        }
+        Ok(())
     }
 
     /// Accept the contact request of `peer` in the background, as the answer
@@ -2417,6 +2439,19 @@ impl Node {
             .is_accepted_contact(device_pubkey)
             .await
             .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
+        // When our requests crossed, only one of us two accepts, so that only
+        // one space gets created.
+        let crossed = self
+            .projection
+            .requests_crossed(self.device_id(), device_pubkey)
+            .await
+            .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
+        if accepted.is_none() && crossed && !self.answers_crossed_requests_with(device_pubkey) {
+            return Err(AddContactError::CreateDirectChat(format!(
+                "the contact request of agent {:?} crossed ours, and is theirs to answer",
+                agent_id.aliased()
+            )));
+        }
         let direct_chat_topic = match accepted {
             Some(space) if is_contact => return Ok(space),
             Some(space) => space,
@@ -2443,29 +2478,42 @@ impl Node {
             );
         }
 
-        self.publish_add_contact(agent_id, direct_chat_topic)
-            .await?;
-        // Messages the requester sent before acceptance were processed but
-        // deliberately not acked; now that they are a contact, cover them.
-        self.mark_ack_topic_dirty(direct_chat_topic);
-
+        self.complete_acceptance_in(agent_id, direct_chat_topic)
+            .await
+            .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
         Ok(direct_chat_topic)
     }
 
-    /// Finish the exchange once the owner of a code we scanned has accepted:
-    /// join the space they created for our direct chat, record them as a
-    /// contact, and show up in the chat.
+    /// Finish the exchange once the contact request between us and `peer` is
+    /// accepted, whoever accepted: join the space the acceptor created for
+    /// our direct chat, record them as a contact, and show up in the chat.
+    ///
+    /// Recording the contact is what marks this as done. Until then it runs
+    /// again whenever the acceptance is reduced and on every start, so one
+    /// that was interrupted is finished later.
     pub(crate) async fn complete_accepted_request(
         &self,
-        owner: DeviceId,
+        peer: DeviceId,
         agent_id: AgentId,
     ) -> anyhow::Result<()> {
-        let Some(direct_chat_id) = self.projection.accepted_direct_chat(owner).await? else {
+        let Some(direct_chat_id) = self.projection.accepted_direct_chat(peer).await? else {
             anyhow::bail!(
                 "the acceptance of {:?} names no usable space",
-                owner.aliased()
+                peer.aliased()
             );
         };
+        self.complete_acceptance_in(agent_id, direct_chat_id).await
+    }
+
+    async fn complete_acceptance_in(
+        &self,
+        agent_id: AgentId,
+        direct_chat_id: DirectChatId,
+    ) -> anyhow::Result<()> {
+        let _completing = self.accept_completion.lock().await;
+        if self.accepted_contact_agent_ids().await?.contains(&agent_id) {
+            return Ok(());
+        }
         self.join_space(direct_chat_id).await?;
         self.publish_add_contact(agent_id, direct_chat_id).await?;
         // Our admission may have been processed before the contact was recorded.
@@ -2901,6 +2949,17 @@ impl Node {
             }
         }
 
+        for peer in self.projection.accepted_direct_chat_peers().await? {
+            self.spawn_complete_accepted_request(peer).await?;
+        }
+        // Crossed requests we were to answer, and did not get to.
+        for peer in self.projection.unaccepted_request_peers().await? {
+            self.answer_crossed_requests_with(peer).await?;
+        }
+        for peer in self.projection.preaccept_peers().await? {
+            self.spawn_preaccept_replay(peer);
+        }
+
         // Chats we were admitted to without getting to push our profile.
         match self.profile_chats().await {
             Ok(chat_ids) => {
@@ -2912,10 +2971,6 @@ impl Node {
                 error!(?err, "failed to look up the chats my profile goes to");
                 failures += 1;
             }
-        }
-
-        for peer in self.projection.preaccept_peers().await? {
-            self.spawn_preaccept_replay(peer);
         }
 
         match self.chat_topics().await {

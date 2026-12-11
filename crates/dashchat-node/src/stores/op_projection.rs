@@ -309,6 +309,26 @@ impl OpProjection {
         Ok(row.is_some())
     }
 
+    /// Everyone a contact request between us is not accepted with yet.
+    pub async fn unaccepted_request_peers(&self) -> anyhow::Result<Vec<DeviceId>> {
+        let rows: Vec<(DeviceId,)> = sqlx::query_as(
+            "SELECT DISTINCT peer_device_id FROM contact_requests
+             WHERE peer_device_id NOT IN (SELECT peer_device_id FROM accepted_direct_chats)",
+        )
+        .fetch_all(&self.pool)
+        .await?;
+        Ok(rows.into_iter().map(|(peer,)| peer).collect())
+    }
+
+    /// Everyone a contact request between us was accepted with.
+    pub async fn accepted_direct_chat_peers(&self) -> anyhow::Result<Vec<DeviceId>> {
+        let rows: Vec<(DeviceId,)> =
+            sqlx::query_as("SELECT peer_device_id FROM accepted_direct_chats")
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().map(|(peer,)| peer).collect())
+    }
+
     /// Every preaccept log between us and `peer`. Normally that is one log,
     /// written by whoever sent the contact request, or two when both of us
     /// requested the other.
