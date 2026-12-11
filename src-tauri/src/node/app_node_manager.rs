@@ -2,13 +2,13 @@ use std::path::PathBuf;
 #[cfg(mobile)]
 use std::sync::Arc;
 
-use dashchat_node::{Node, Notification, OpNotification, SystemNotification};
+use dashchat_node::{ChatId, Node, Notification, OpNotification, SystemNotification, TopicId};
 use p2panda_core::{cbor::encode_cbor, Body};
 use sqlite_gate::SqliteGate;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
-use crate::commands::logs::simplify;
+use crate::commands::logs::{naming_chats_stably, simplify, SimplifiedOperation};
 use crate::node::node_context::{NodeContext, NodeRole};
 use crate::node::node_slot;
 use crate::notifications::NotifiedOperationsStore;
@@ -145,6 +145,69 @@ impl AppNodeManager {
     }
 }
 
+/// The id the frontend knows the chat at `topic` by. Without a node, which
+/// only happens while it is torn down or rebuilt, that is `topic` as it is.
+async fn frontend_topic(node: Option<&Node>, topic: TopicId) -> anyhow::Result<TopicId> {
+    match node {
+        Some(node) => Ok(node.stable_chat_id(topic).await?.to_frontend()),
+        None => Ok(topic),
+    }
+}
+
+/// The operation as the frontend is told of it: in the chat it knows by one
+/// id, whichever id the chat's operations live under by now.
+async fn frontend_operation(
+    node: Option<&Node>,
+    notification: &OpNotification,
+    body: Option<Body>,
+) -> anyhow::Result<SimplifiedOperation> {
+    let operation = simplify(
+        node,
+        frontend_topic(node, notification.topic).await?,
+        notification.header.hash(),
+        notification.header.clone(),
+        Ok(body),
+        notification.reference.clone(),
+    )?;
+    match node {
+        Some(node) => naming_chats_stably(node, operation).await,
+        None => Ok(operation),
+    }
+}
+
+/// The event as the frontend is told of it, see [`frontend_operation`].
+async fn frontend_event(
+    node: Option<&Node>,
+    event: SystemNotification,
+) -> anyhow::Result<SystemNotification> {
+    Ok(match event {
+        SystemNotification::Membership { topic, header } => SystemNotification::Membership {
+            topic: frontend_topic(node, topic).await?,
+            header,
+        },
+        SystemNotification::Tombstones {
+            topic,
+            hashes,
+            reason,
+        } => SystemNotification::Tombstones {
+            topic: frontend_topic(node, topic).await?,
+            hashes,
+            reason,
+        },
+        SystemNotification::DirectChatAccepted { peer, chat_id } => {
+            SystemNotification::DirectChatAccepted {
+                peer,
+                chat_id: ChatId::from_topic_id(frontend_topic(node, chat_id.into()).await?),
+            }
+        }
+        SystemNotification::MessageAcks { topic, acks } => SystemNotification::MessageAcks {
+            topic: frontend_topic(node, topic).await?,
+            acks,
+        },
+        event => event,
+    })
+}
+
 /// Forward node notifications to the webview (`p2panda://new-operation`) and show
 /// system notifications. App-lifetime (tied to the notification channel), so it is
 /// spawned once (detached) rather than tracked in a node's task set.
@@ -170,14 +233,8 @@ async fn notification_loop(
                 // While the node is torn down or rebuilt there is none to open an
                 // inbox message with; every other operation is forwarded as is.
                 let app_node = node_slot::current_node().await;
-                let simplified_operation = match simplify(
-                    app_node.as_ref().map(|app_node| &app_node.node),
-                    n.topic.into(),
-                    n.header.hash(),
-                    n.header.clone(),
-                    Ok(body),
-                    n.reference.clone(),
-                ) {
+                let node = app_node.as_ref().map(|app_node| &app_node.node);
+                let simplified_operation = match frontend_operation(node, &n, body).await {
                     Ok(o) => o,
                     Err(err) => {
                         log::error!("Failed to simplify operation: {err:?}");
@@ -192,8 +249,15 @@ async fn notification_loop(
                 crate::notifications::show_sync_notification(&app_handle, &n).await;
             }
             Notification::System(n) => {
-                if let Err(err) = app_handle.emit("dashchat://system-event", &n) {
-                    log::error!("Failed to emit system event: {err:?}");
+                let app_node = node_slot::current_node().await;
+                let node = app_node.as_ref().map(|app_node| &app_node.node);
+                match frontend_event(node, n.clone()).await {
+                    Ok(event) => {
+                        if let Err(err) = app_handle.emit("dashchat://system-event", &event) {
+                            log::error!("Failed to emit system event: {err:?}");
+                        }
+                    }
+                    Err(err) => log::error!("Failed to name the chat of a system event: {err:?}"),
                 }
                 if let SystemNotification::Membership { topic, header } = n {
                     let op = OpNotification {

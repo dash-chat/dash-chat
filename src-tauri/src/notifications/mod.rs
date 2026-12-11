@@ -236,7 +236,10 @@ pub async fn build_notification_data(
                 body: Some(profile.name.clone()),
                 icon: Some("ic_stat_icon".to_string()),
                 group: Some(topic.to_hex()),
-                route: Some(format!("/direct-chats/{}", chat_topic.to_hex())),
+                route: Some(format!(
+                    "/direct-chats/{}",
+                    frontend_topic(node, chat_topic.into()).await
+                )),
                 ..Default::default()
             })
         }
@@ -298,10 +301,11 @@ async fn chat_message_notification(
     let (sender_avatar, sender_letter_tile) =
         notification_avatar::notification_avatar(sender_profile);
 
+    let frontend_topic = frontend_topic(node, topic).await;
     let chat_route = if is_direct_chat {
-        format!("/direct-chats/{}", topic)
+        format!("/direct-chats/{}", frontend_topic)
     } else {
-        format!("/group-chat/{}", topic)
+        format!("/group-chat/{}", frontend_topic)
     };
 
     let message_text: &str = content.message();
@@ -327,13 +331,13 @@ async fn chat_message_notification(
         icon: Some("ic_stat_icon".to_string()),
         large_icon_bytes: sender_avatar,
         large_icon_letter_tile: sender_letter_tile,
-        group: Some(topic.to_hex()),
+        group: Some(frontend_topic.to_hex()),
         route: Some(chat_route),
         ..Default::default()
     };
 
     #[cfg(mobile)]
-    let data = in_conversation_thread(node, topic, is_direct_chat, sender_id, data).await;
+    let data = in_conversation_thread(node, frontend_topic, is_direct_chat, sender_id, data).await;
 
     Some(data)
 }
@@ -399,6 +403,19 @@ async fn in_conversation_thread(
         }),
         group: Some("dashchat.chats".to_string()),
         ..data
+    }
+}
+
+/// The id the frontend knows the chat at `topic` by. A notification's route
+/// and thread are made from it, so they stay the same for a direct chat once
+/// its contact request is accepted.
+async fn frontend_topic(node: &Node, topic: TopicId) -> TopicId {
+    match node.stable_chat_id(topic).await {
+        Ok(stable) => stable.to_frontend(),
+        Err(err) => {
+            log::error!("Failed to look up the id the frontend knows {topic} by: {err:?}");
+            topic
+        }
     }
 }
 
@@ -881,6 +898,46 @@ mod tests {
         let (header, payload) = message_op(&carol, chat, "hello?").await;
         let data = build_notification_data(&alice, chat.into(), &header, Some(&payload)).await;
         assert!(data.is_none(), "announced: {data:?}");
+    }
+
+    /// Carol scans our code, we accept her, and she writes. Her request and
+    /// her message are announced under one route and one thread, although
+    /// the chat's operations moved to a space in between.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_direct_chat_is_announced_under_one_route_through_its_acceptance() {
+        crate::i18n::init_i18n();
+        let mailbox = TestMailbox::from_env();
+        let alice = TestNode::new(NodeConfig::testing().no_p2p().no_blob_sync(), "alice")
+            .await
+            .add_mailbox(&mailbox)
+            .await;
+        let carol = TestNode::new(NodeConfig::testing().no_p2p().no_blob_sync(), "carol")
+            .await
+            .add_mailbox(&mailbox)
+            .await;
+        let alice_code = alice.create_add_contact_qr_code().await.unwrap();
+        let inbox = alice.local_store.get_advertised_inbox_topics().await;
+        let inbox = *inbox.unwrap().first().unwrap().topic;
+        let AddContactResult::NewRequest(chat) = carol.add_contact(alice_code).await.unwrap()
+        else {
+            panic!("carol had already asked alice");
+        };
+        let (header, payload) = inbox_op(&alice, carol.device_id(), inbox, 0).await;
+        let request = build_notification_data(&alice, inbox, &header, Some(&payload))
+            .await
+            .expect("carol's request is announced");
+
+        let space = alice.accept_contact(carol.agent_id()).await.unwrap();
+        assert_ne!(space, chat);
+        wait_until_member(&carol, space).await;
+        let (header, payload) = message_op(&carol, space, "hello!").await;
+        let message = build_notification_data(&alice, space.into(), &header, Some(&payload))
+            .await
+            .expect("carol's message is announced");
+
+        assert_eq!(request.route, Some(format!("/direct-chats/{chat}")));
+        assert_eq!(message.route, request.route);
+        assert_eq!(message.group, Some(chat.to_hex()));
     }
 
     /// The `index`th operation `author` wrote into `inbox`, once it has

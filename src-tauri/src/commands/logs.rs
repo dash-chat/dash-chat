@@ -1,5 +1,7 @@
 use dashchat_node::stores::Undecryptable;
-use dashchat_node::{ChatId, DeviceId, Node, OpReference, Payload, SeqNum, TopicId};
+use dashchat_node::{
+    ChatId, DeviceGroupPayload, DeviceId, Node, OpReference, Payload, SeqNum, StableChatId, TopicId,
+};
 use p2panda::operation::Header;
 use p2panda::{Hash, VerifyingKey};
 use p2panda_auth::group::GroupAction;
@@ -212,6 +214,43 @@ pub fn simplify(
     Ok(operation)
 }
 
+/// The operation with the chat it refers to named by the id the frontend
+/// knows that chat by. Our device group names a direct chat by its space,
+/// since that is what our other devices have to find.
+pub async fn naming_chats_stably(
+    node: &Node,
+    mut operation: SimplifiedOperation,
+) -> anyhow::Result<SimplifiedOperation> {
+    let Some(body) = operation.body.as_mut() else {
+        return Ok(operation);
+    };
+    if body["type"] != "DeviceGroup" {
+        return Ok(operation);
+    }
+    let (field, chat) = match serde_json::from_value(body["payload"].clone())? {
+        DeviceGroupPayload::AddContact {
+            direct_chat_topic_id,
+            ..
+        } => ("direct_chat_topic_id", direct_chat_topic_id),
+        DeviceGroupPayload::ReadMessages(read) => ("chat_id", read.chat_id),
+        DeviceGroupPayload::DeleteForMe(delete) => ("chat_id", delete.chat_id),
+        _ => return Ok(operation),
+    };
+    let stable = node.stable_chat_id(chat.into()).await?;
+    body["payload"]["payload"][field] = serde_json::to_value(stable)?;
+    Ok(operation)
+}
+
+/// Where the operations of what the frontend named as `topic_id` live. That
+/// is another topic for a direct chat whose contact request was accepted.
+async fn topic_of(node: &Node, topic_id: TopicId) -> Result<TopicId, String> {
+    let chat = node
+        .chat_id_of(StableChatId::from_frontend(topic_id))
+        .await
+        .map_err(|err| format!("Failed to resolve the topic: {err:?}"))?;
+    Ok(chat.into())
+}
+
 #[tauri::command]
 pub async fn get_log(
     topic_id: TopicId,
@@ -219,6 +258,8 @@ pub async fn get_log(
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<Vec<SimplifiedOperation>, String> {
     let node = app_node_manager.get().await?;
+    let named_topic_id = topic_id;
+    let topic_id = topic_of(&node, topic_id).await?;
     let log_id = node
         .app_message_log_id(topic_id)
         .await
@@ -234,21 +275,23 @@ pub async fn get_log(
         .await
         .map_err(|err| format!("{err:?}"))?;
 
-    let simplified_log = log
-        .into_iter()
-        .map(|op| {
-            let reference = references.remove(&op.hash);
-            simplify(
-                Some(&node),
-                topic_id,
-                op.hash,
-                op.header,
-                op.body,
-                reference,
-            )
-        })
-        .collect::<anyhow::Result<Vec<SimplifiedOperation>>>()
+    let mut simplified_log = Vec::with_capacity(log.len());
+    for op in log {
+        let reference = references.remove(&op.hash);
+        let simplified = simplify(
+            Some(&node),
+            named_topic_id,
+            op.hash,
+            op.header,
+            op.body,
+            reference,
+        )
         .map_err(|err| format!("{err:?}"))?;
+        let simplified = naming_chats_stably(&node, simplified)
+            .await
+            .map_err(|err| format!("{err:?}"))?;
+        simplified_log.push(simplified);
+    }
 
     Ok(simplified_log)
 }
@@ -258,12 +301,13 @@ pub async fn get_log(
 /// an inbox, so `get_log` does not serve them. A deleted one has no body.
 #[tauri::command]
 pub async fn get_preaccept_ops(
-    chat_id: ChatId,
+    chat_id: StableChatId,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<Vec<SimplifiedOperation>, String> {
     let node = app_node_manager.get().await?;
+    let named_chat_id = chat_id;
     let chat_id = node
-        .current_chat_id(chat_id)
+        .chat_id_of(chat_id)
         .await
         .map_err(|err| format!("{err:?}"))?;
     let ops = node
@@ -284,7 +328,7 @@ pub async fn get_preaccept_ops(
             .map_err(|err| format!("{err:?}"))?;
         simplified_ops.push(SimplifiedOperation {
             hash,
-            header: SimplifiedHeader::from_header(chat_id.into(), header),
+            header: SimplifiedHeader::from_header(named_chat_id.to_frontend(), header),
             body,
             reference,
             undecryptable: false,
@@ -300,6 +344,7 @@ pub async fn get_authors(
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<std::collections::HashSet<DeviceId>, String> {
     let node = app_node_manager.get().await?;
+    let topic_id = topic_of(&node, topic_id).await?;
     let log_id = node
         .app_message_log_id(topic_id)
         .await
@@ -319,6 +364,55 @@ mod tests {
     use p2panda::SigningKey;
     use p2panda_auth::group::GroupMember;
     use p2panda_auth::Access;
+
+    /// Our device group names a direct chat by its space. The frontend
+    /// knows the chat by the id it had before there was a space, so that is
+    /// what it reads in the contact marker and in a read marker.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn device_group_operations_name_a_direct_chat_as_the_frontend_knows_it() {
+        use dashchat_node::testing::{TestMailbox, TestNode};
+        use dashchat_node::NodeConfig;
+
+        let mailbox = TestMailbox::from_env();
+        let alice = TestNode::new(NodeConfig::testing().no_p2p().no_blob_sync(), "alice")
+            .await
+            .add_mailbox(&mailbox)
+            .await;
+        let bob = TestNode::new(NodeConfig::testing().no_p2p().no_blob_sync(), "bob")
+            .await
+            .add_mailbox(&mailbox)
+            .await;
+        alice
+            .behavior()
+            .initiate_and_establish_contact(&bob)
+            .await
+            .unwrap();
+        let space = alice
+            .direct_chat_id(bob.device_id())
+            .await
+            .unwrap()
+            .unwrap();
+        let stable = alice.stable_chat_id(space.into()).await.unwrap();
+        assert_ne!(stable.to_frontend(), space.into());
+        alice.mark_messages_read(space, vec![]).await.unwrap();
+
+        let topic: TopicId = alice.device_group_topic().into();
+        let log_id = dashchat_node::topic::application_log_id(topic);
+        let author = alice.device_id();
+        let log = alice.op_store.get_log(&author, &log_id, None).await;
+        let mut named = std::collections::BTreeMap::new();
+        for op in log.unwrap() {
+            let operation = simplify(Some(&alice), topic, op.hash, op.header, op.body, None);
+            let operation = naming_chats_stably(&alice, operation.unwrap()).await;
+            let payload = operation.unwrap().body.unwrap()["payload"].clone();
+            let kind = payload["type"].as_str().unwrap().to_string();
+            named.insert(kind, payload["payload"].clone());
+        }
+
+        let stable = serde_json::json!(stable);
+        assert_eq!(named["AddContact"]["direct_chat_topic_id"], stable);
+        assert_eq!(named["ReadMessages"]["chat_id"], stable);
+    }
 
     #[test]
     fn group_control_op_exposes_the_old_groups_args_shape() {

@@ -341,6 +341,71 @@ async fn accepting_moves_both_sides_to_the_owners_space() {
     assert_ne!(wait_for_accepted_chat(&alice, &bobbi).await, chat);
 }
 
+/// The id each side's frontend knows the chat by, checked to name the chat
+/// whether it is asked for by that id or by `chat`.
+async fn stable_ids(nodes: [&TestNode; 2], chat: ChatId) -> Vec<StableChatId> {
+    let mut ids = vec![];
+    for node in nodes {
+        let stable = node.stable_chat_id(chat.into()).await.unwrap();
+        let known_as = node.stable_chat_id(stable.to_frontend()).await.unwrap();
+        assert_eq!(known_as, stable);
+        ids.push(stable);
+    }
+    ids
+}
+
+/// The frontend is told one id for the chat when the request is made, and
+/// the same one when the acceptance is reduced and once both are contacts.
+/// Only where that id leads changes: to the space, once there is one.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_frontend_knows_a_chat_by_one_id_through_its_acceptance() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let chat = request_contact(&bobbi, &alice).await;
+    wait_for_messages(&alice, chat, &[]).await;
+    wait_for_request_from(&alice, &bobbi).await;
+    let requested = stable_ids([&alice, &bobbi], chat).await;
+    for (node, stable) in [&alice, &bobbi].into_iter().zip(&requested) {
+        assert_eq!(node.chat_id_of(*stable).await.unwrap(), chat);
+    }
+
+    alice.behavior().accept_next_contact().await.unwrap();
+    let space = wait_for_accepted_chat(&alice, &bobbi).await;
+
+    assert_eq!(stable_ids([&alice, &bobbi], space).await, requested);
+    assert_eq!(stable_ids([&alice, &bobbi], chat).await, requested);
+    for (node, stable) in [&alice, &bobbi].into_iter().zip(&requested) {
+        assert_eq!(node.chat_id_of(*stable).await.unwrap(), space);
+    }
+    assert_contacts_through_one_accept(&alice, &bobbi).await;
+    assert_eq!(stable_ids([&alice, &bobbi], space).await, requested);
+}
+
+/// Two requests that cross lead to one chat, which each frontend knows by
+/// the id it was told when it sent its own request.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_frontend_knows_a_chat_by_one_id_through_crossed_requests() {
+    let mailbox = Mailbox::new();
+    let config = NodeConfig::testing().no_p2p().no_blob_sync();
+    let alice = TestNode::new(config.clone(), "alice").await;
+    let bobbi = TestNode::new(config, "bobbi").await;
+    let alice_chat = request_contact(&alice, &bobbi).await;
+    let bobbi_chat = request_contact(&bobbi, &alice).await;
+    let requested = vec![
+        alice.stable_chat_id(alice_chat.into()).await.unwrap(),
+        bobbi.stable_chat_id(bobbi_chat.into()).await.unwrap(),
+    ];
+
+    alice.add_mailbox_client(mailbox.client()).await;
+    bobbi.add_mailbox_client(mailbox.client()).await;
+    let space = wait_for_accepted_chat(&alice, &bobbi).await;
+
+    assert_eq!(stable_ids([&alice, &bobbi], space).await, requested);
+    assert_contacts_through_one_accept(&alice, &bobbi).await;
+    assert_eq!(stable_ids([&alice, &bobbi], space).await, requested);
+}
+
 /// Neither taps accept. One of the two answers the other's request with a
 /// `ContactRequestAccept` on its own, and both end up in the one space that
 /// it creates.

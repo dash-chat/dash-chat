@@ -22,7 +22,7 @@ use crate::membership::{action_adds_member, membership_action};
 use crate::node::streams::{Space, TopicStreams};
 #[cfg(feature = "testing")]
 use crate::testing::TestNode;
-use crate::{HashFnId, OpReference};
+use crate::{HashFnId, OpReference, StableChatId};
 use aliased::Aliasing;
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
@@ -932,6 +932,29 @@ impl Node {
     /// of its contact request goes by its space once the request is accepted.
     pub async fn current_chat_id(&self, chat: ChatId) -> anyhow::Result<ChatId> {
         self.projection.current_chat_id(chat).await
+    }
+
+    /// The id the operations of the chat the frontend names as `chat` live
+    /// under now.
+    pub async fn chat_id_of(&self, chat: StableChatId) -> anyhow::Result<ChatId> {
+        self.current_chat_id(chat.named()).await
+    }
+
+    /// Whether `chat` is a direct chat whose contact request is not accepted
+    /// yet, so that its operations will move to a space.
+    pub async fn direct_chat_is_pending(&self, chat: StableChatId) -> anyhow::Result<bool> {
+        let Some(peer) = self.projection.direct_chat_peer(chat.named()).await? else {
+            return Ok(false);
+        };
+        Ok(self.projection.accepted_direct_chat(peer).await?.is_none())
+    }
+
+    /// The id the frontend knows the chat at `topic` by, which is `topic`
+    /// itself unless it is a direct chat.
+    pub async fn stable_chat_id(&self, topic: TopicId) -> anyhow::Result<StableChatId> {
+        self.projection
+            .stable_chat_id(ChatId::from_topic_id(topic))
+            .await
     }
 
     /// The space of our direct chat with `peer`, which exists once the contact
@@ -2953,6 +2976,9 @@ impl Node {
             }
         }
 
+        self.projection
+            .backfill_direct_chats(self.device_id())
+            .await?;
         for peer in self.projection.accepted_direct_chat_peers().await? {
             self.spawn_complete_accepted_request(peer).await?;
         }

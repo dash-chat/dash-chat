@@ -58,9 +58,9 @@ pub enum AddContactError {
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", content = "chatId")]
-pub enum AddContactResult {
-    NewRequest(Topic<Chat>),
-    AlreadyRequested(Topic<Chat>),
+pub enum AddContactResult<Id = Topic<Chat>> {
+    NewRequest(Id),
+    AlreadyRequested(Id),
 }
 
 #[derive(Debug, Error, Serialize)]
