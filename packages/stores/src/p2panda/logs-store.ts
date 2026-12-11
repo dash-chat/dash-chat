@@ -14,20 +14,14 @@ export class LogsStore<PAYLOAD> {
 					try {
 						const authors = await this.logsClient.getAuthorsForTopic(topicId);
 						const current = state.value;
-
-						let allAuthorsAreKnown = true;
+						// An author an event added while this was in flight stays.
+						const known = [...(current || [])];
 						for (const author of authors) {
-							if (!current?.includes(author)) {
-								allAuthorsAreKnown = false;
-							}
+							if (!known.includes(author)) known.push(author);
 						}
 
-						if (
-							!current ||
-							current.length !== authors.length ||
-							!allAuthorsAreKnown
-						) {
-							state.value = authors;
+						if (!current || current.length !== known.length) {
+							state.value = known;
 						}
 						return authors;
 					} catch (error) {
@@ -59,10 +53,10 @@ export class LogsStore<PAYLOAD> {
 				const fetchLog = async () => {
 					try {
 						const log = await this.logsClient.getLog(topicId, author);
-						const current = state.value;
+						const merged = withOpsMissingFrom(log, state.value ?? []);
 						// Logs are append-only per author; same length means same content.
-						if (!(current && current.length === log.length)) {
-							state.value = log;
+						if (!(state.value && state.value.length === merged.length)) {
+							state.value = merged;
 						}
 						return log;
 					} catch (error) {
@@ -79,7 +73,8 @@ export class LogsStore<PAYLOAD> {
 						// A topic's notifications also carry operations of other logs
 						// (a direct chat's preaccept logs), whose seq numbers are not
 						// this log's. With nothing to compare against, ask the backend.
-						const known = state.value?.[0];
+						const held = state.value ?? [];
+						const known = held[0];
 						if (known === undefined) {
 							fetchLog();
 							return;
@@ -87,14 +82,14 @@ export class LogsStore<PAYLOAD> {
 						if (known.header.log_id !== operation.header.log_id) return;
 
 						// We already have this operation
-						if (
-							state.value?.find(
-								op => op.header.seq_num === operation.header.seq_num,
-							)
-						)
+						if (held.find(op => op.header.seq_num === operation.header.seq_num))
 							return;
 
-						state.value = [...(state.value || []), operation];
+						state.value = [...held, operation];
+
+						// An operation before this one never reached us as an event.
+						const last = held[held.length - 1];
+						if (operation.header.seq_num > last.header.seq_num + 1) fetchLog();
 					},
 				);
 				return () => unsubs();
@@ -118,4 +113,23 @@ export class LogsStore<PAYLOAD> {
 
 		return logsForAllAuthors;
 	});
+}
+
+/** `fetched` and the operations of `held` it lacks: the ones an event appended
+ * after the backend read the log, which a response arriving later must not
+ * drop. `held` gives way when it is of another log. */
+function withOpsMissingFrom<PAYLOAD>(
+	fetched: SimplifiedOperation<PAYLOAD>[],
+	held: SimplifiedOperation<PAYLOAD>[],
+): SimplifiedOperation<PAYLOAD>[] {
+	if (fetched.length === 0) return held;
+	const logId = fetched[0].header.log_id;
+	const fetchedSeqNums = new Set(fetched.map(op => op.header.seq_num));
+	const missing = held.filter(
+		op => op.header.log_id === logId && !fetchedSeqNums.has(op.header.seq_num),
+	);
+	if (missing.length === 0) return fetched;
+	return [...fetched, ...missing].sort(
+		(a, b) => a.header.seq_num - b.header.seq_num,
+	);
 }
