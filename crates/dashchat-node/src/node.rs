@@ -2402,7 +2402,7 @@ impl Node {
             Payload::DeviceGroup(DeviceGroupPayload::AddContact {
                 agent_id,
                 direct_chat_topic_id,
-                device_pubkey: Some(peer),
+                device_pubkey: peer,
             }),
             Some(&format!("add_contact({:?})", agent_id.aliased())),
         )

@@ -327,7 +327,7 @@ export type DeviceGroupPayload =
 			payload: {
 				agent_id: AgentId;
 				direct_chat_topic_id: ChatId;
-				device_pubkey?: DeviceId | null;
+				device_pubkey: DeviceId;
 			};
 	  }
 	| {

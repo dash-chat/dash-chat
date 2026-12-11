@@ -914,7 +914,6 @@ impl OpProjection {
                         self.ensure_agent(*agent_id).await?;
                         self.register_contact_direct_chat(
                             node.device_id(),
-                            *agent_id,
                             *device_pubkey,
                             *direct_chat_topic_id,
                         )
@@ -1475,25 +1474,10 @@ impl OpProjection {
     async fn register_contact_direct_chat(
         &self,
         my_device: DeviceId,
-        agent_id: AgentId,
-        device: Option<DeviceId>,
+        peer: DeviceId,
         space: ChatId,
     ) -> anyhow::Result<()> {
-        let peers = match device {
-            Some(device) => vec![device],
-            None => self.lookup_devices_by_agent_id(agent_id).await?,
-        };
-        if peers.is_empty() {
-            // Only a marker from before it named the contact's device gets here.
-            tracing::warn!(
-                agent = ?agent_id.aliased(),
-                "a contact marker names no device, and none is known for its agent: no direct chat recorded"
-            );
-        }
-        for peer in peers {
-            if !self.can_be_direct_chat_with(peer, space).await? {
-                continue;
-            }
+        if self.can_be_direct_chat_with(peer, space).await? {
             self.record_accepted_direct_chat(my_device, peer, space)
                 .await?;
         }
@@ -1975,9 +1959,8 @@ mod tests {
     async fn test_contact_marker_records_a_direct_chat_no_request_named() {
         let db = projection().await;
         let (peer, chat) = (device(10), ChatId::from_topic_id([7; 32].into()));
-        db.save_agent_mapping(peer, agent(1)).await.unwrap();
 
-        db.register_contact_direct_chat(device(1), agent(1), None, chat)
+        db.register_contact_direct_chat(device(1), peer, chat)
             .await
             .unwrap();
 
@@ -1985,7 +1968,7 @@ mod tests {
     }
 
     /// A rebuild may replay our contact marker before anything that tells
-    /// whose device the contact's is, or without it. The marker names the
+    /// whose device the contact's is. The marker names the
     /// device, so the chat is known by its stable id from the first mention.
     #[tokio::test]
     async fn test_contact_marker_alone_gives_the_chat_its_stable_id() {
@@ -1993,7 +1976,7 @@ mod tests {
         let (me, peer) = (device(1), device(10));
         let space = ChatId::from_topic_id([7; 32].into());
 
-        db.register_contact_direct_chat(me, agent(1), Some(peer), space)
+        db.register_contact_direct_chat(me, peer, space)
             .await
             .unwrap();
 

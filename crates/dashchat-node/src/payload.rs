@@ -271,12 +271,10 @@ pub enum DeviceGroupPayload {
     AddContact {
         agent_id: AgentId,
         direct_chat_topic_id: ChatId,
-        /// The contact's device that the direct chat is with. With it the
-        /// marker says whose chat `direct_chat_topic_id` is by itself,
-        /// whatever was replayed before it. Markers written before it
-        /// existed do not carry it.
-        #[serde(default)]
-        device_pubkey: Option<DeviceId>,
+        /// The contact's device that the direct chat is with, so the marker
+        /// says whose chat `direct_chat_topic_id` is whatever was replayed
+        /// before it.
+        device_pubkey: DeviceId,
     },
     PendingContactRequest(PendingContactRequest),
     RejectContactRequest(AgentId),
@@ -375,50 +373,5 @@ mod sqlx_impls {
             let bytes = <Vec<u8> as sqlx::Decode<Sqlite>>::decode(value)?;
             Ok(decode_cbor(bytes.as_slice())?)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A contact marker written before it named the contact's device still
-    /// decodes, and one that names it reads the same to code from before.
-    #[test]
-    fn a_contact_marker_decodes_with_and_without_the_device() {
-        #[derive(Debug, PartialEq, Serialize, Deserialize)]
-        #[serde(tag = "type", content = "payload")]
-        enum MarkerWithoutDevice {
-            AddContact {
-                agent_id: AgentId,
-                direct_chat_topic_id: ChatId,
-            },
-        }
-        let agent_id = AgentId::from(p2panda::SigningKey::generate().verifying_key());
-        let direct_chat_topic_id = ChatId::random();
-        let device = DeviceId::from(p2panda::SigningKey::generate().verifying_key());
-        let old = MarkerWithoutDevice::AddContact {
-            agent_id,
-            direct_chat_topic_id,
-        };
-
-        let decoded: DeviceGroupPayload = decode_cbor(&encode_cbor(&old).unwrap()[..]).unwrap();
-        assert_eq!(
-            decoded,
-            DeviceGroupPayload::AddContact {
-                agent_id,
-                direct_chat_topic_id,
-                device_pubkey: None,
-            }
-        );
-
-        let new = DeviceGroupPayload::AddContact {
-            agent_id,
-            direct_chat_topic_id,
-            device_pubkey: Some(device),
-        };
-        let read_by_old: MarkerWithoutDevice =
-            decode_cbor(&encode_cbor(&new).unwrap()[..]).unwrap();
-        assert_eq!(read_by_old, old);
     }
 }

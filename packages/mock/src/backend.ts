@@ -342,6 +342,7 @@ export class MockBackend {
 						this.me.deviceId,
 						person.deviceId,
 					),
+					device_pubkey: person.deviceId,
 				},
 			},
 			timestamp,
@@ -582,6 +583,7 @@ export class MockBackend {
 					payload: {
 						agent_id: agentId,
 						direct_chat_topic_id: chatIdForDevices(me, peer),
+						device_pubkey: peer,
 					},
 				});
 				return chatIdForDevices(me, peer);
