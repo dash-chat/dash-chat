@@ -1,5 +1,5 @@
 use dashchat_node::stores::Undecryptable;
-use dashchat_node::{DeviceId, Node, OpReference, Payload, SeqNum, TopicId};
+use dashchat_node::{ChatId, DeviceId, Node, OpReference, Payload, SeqNum, TopicId};
 use p2panda::operation::Header;
 use p2panda::{Hash, VerifyingKey};
 use p2panda_auth::group::GroupAction;
@@ -243,6 +243,41 @@ pub async fn get_log(
         .map_err(|err| format!("{err:?}"))?;
 
     Ok(simplified_log)
+}
+
+/// What was written into a direct chat before its contact request was
+/// accepted, read as operations of the chat: the logs they sit in belong to
+/// an inbox, so `get_log` does not serve them.
+#[tauri::command]
+pub async fn get_preaccept_ops(
+    chat_id: ChatId,
+    app_node_manager: State<'_, AppNodeManager>,
+) -> Result<Vec<SimplifiedOperation>, String> {
+    let node = app_node_manager.get().await?;
+    let ops = node
+        .preaccept_chat_ops(chat_id)
+        .await
+        .map_err(|e| format!("Failed to get preaccept operations: {e:?}"))?;
+
+    let mut simplified_ops = Vec::with_capacity(ops.len());
+    for (header, payload) in ops {
+        let hash = header.hash();
+        let reference = node
+            .recorded_op_reference(hash)
+            .await
+            .map_err(|err| format!("{err:?}"))?;
+        let body =
+            serde_json::to_value(Payload::Chat(payload)).map_err(|err| format!("{err:?}"))?;
+        simplified_ops.push(SimplifiedOperation {
+            hash,
+            header: SimplifiedHeader::from_header(chat_id.into(), header),
+            body: Some(body),
+            reference,
+            undecryptable: false,
+        });
+    }
+
+    Ok(simplified_ops)
 }
 
 #[tauri::command]

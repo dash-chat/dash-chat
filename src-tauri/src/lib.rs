@@ -153,6 +153,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             device_info::display::log_webview_info,
             commands::logs::get_log,
+            commands::logs::get_preaccept_ops,
             commands::logs::get_authors,
             commands::profile::set_profile,
             commands::profile::get_profile,

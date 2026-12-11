@@ -1,13 +1,9 @@
-import { reactive } from 'signalium';
+import { reactive, relay } from 'signalium';
 
 import { type IMessagesClient } from '../chats/messages-client';
 import { Message, MessagesStore } from '../chats/messages-store';
 import { fullName } from '../contacts/contacts-client';
-import {
-	CONTACT_CODE_EXPIRY_MS,
-	ContactReport,
-	ContactsStore,
-} from '../contacts/contacts-store';
+import { ContactReport, ContactsStore } from '../contacts/contacts-store';
 import { MessageAckStore } from '../message-acks/message-ack-store';
 import { LogsStore } from '../p2panda/logs-store';
 import { SimplifiedOperation } from '../p2panda/simplified-types';
@@ -34,7 +30,7 @@ export class DirectChatStore {
 		protected tombstoneStore: TombstoneStore,
 		messageAckStore: MessageAckStore,
 		public chatId: ChatId,
-		messagesClient: IMessagesClient,
+		protected messagesClient: IMessagesClient,
 	) {
 		this.messages = new MessagesStore(
 			logsStore,
@@ -45,8 +41,34 @@ export class DirectChatStore {
 			messagesClient,
 			reactive(async () => await this.isBlocked()),
 			reactive(async () => []),
+			{
+				ops: () => this.preacceptOps(),
+				accepted: reactive(async () => (await this.contact()) !== undefined),
+			},
 		);
 	}
+
+	private preacceptOps = reactive(() =>
+		relay<SimplifiedOperation<Payload>[]>(state => {
+			const fetchOps = async () => {
+				try {
+					const ops = await this.messagesClient.getPreacceptOps(this.chatId);
+					// The preaccept logs only change by growing, or by an operation
+					// losing its payload and dropping out.
+					if (state.value?.length !== ops.length) state.value = ops;
+				} catch (error) {
+					state.setError(error);
+				}
+			};
+			fetchOps();
+
+			// A notification does not say whether its operation sits in a
+			// preaccept log, so any of this chat's could be one.
+			return this.logsStore.logsClient.onNewOperation(topicId => {
+				if (topicId === this.chatId) fetchOps();
+			});
+		}),
+	);
 
 	/** The established contact on the other side, if any. */
 	private contact = reactive(async () => {
@@ -109,20 +131,6 @@ export class DirectChatStore {
 	contactRequest = reactive(async () => {
 		const contactRequests = await this.contactsStore.contactRequests();
 		return contactRequests.find(request => request.chatId === this.chatId);
-	});
-
-	// TODO: pre-accept: until the peer accepts, this chat has no space to
-	// publish into (the acceptor creates it), so the page hides the composer
-	// while our request is unanswered. Remove once pre-accept messages can be
-	// sent (queued or otherwise).
-	pendingOutgoingRequest = reactive(async () => {
-		if ((await this.contact()) !== undefined) return undefined;
-		const request = await this.outgoingRequest();
-		if (request === undefined) return undefined;
-		if (Date.now() - request.timestamp >= CONTACT_CODE_EXPIRY_MS) {
-			return undefined;
-		}
-		return request;
 	});
 
 	groupedEvents = reactive(async () => {

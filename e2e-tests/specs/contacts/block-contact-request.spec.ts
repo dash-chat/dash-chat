@@ -1,9 +1,6 @@
 import { createProfiles } from '../../helpers/flows/create-profiles';
 import { navigateToAddContact } from '../../helpers/flows/exchange-contacts';
-import {
-	PRE_ACCEPT_MESSAGING,
-	itPreAccept,
-} from '../../helpers/pre-accept-messaging';
+import { itPreAccept } from '../../helpers/pre-accept-messaging';
 import { SYNC_TIMEOUT } from '../../helpers/timeouts';
 import { type Agent, setupAgents } from '../../setup/setup-agents';
 
@@ -123,22 +120,7 @@ describe('pending contact request', () => {
 	);
 
 	it('shows the messages normally after accepting the request', async () => {
-		// TODO: pre-accept: the skipped steps above would have left Alice in the
-		// chat already.
-		if (!PRE_ACCEPT_MESSAGING) {
-			await agent1.homePage.openChat('Bob');
-			await agent1.directChatPage.ready();
-		}
 		await agent1.directChatPage.acceptContactRequest();
-		// TODO: pre-accept: Bob can only write once Alice has accepted; the
-		// skipped steps above send these before the accept.
-		if (!PRE_ACCEPT_MESSAGING) {
-			await agent2.directChatPage.composer.messageInput.waitForExist({
-				timeout: SYNC_TIMEOUT,
-			});
-			await agent2.directChatPage.composer.sendMessage('hello one');
-			await agent2.directChatPage.composer.sendMessage('hello two');
-		}
 		await agent1.directChatPage.messages.waitForMessage('hello one');
 		await agent1.directChatPage.messages.waitForMessage('hello two');
 		await agent1.waitUntil(

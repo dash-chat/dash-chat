@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { logsToMessages, opsInCausalOrder } from '../src/chats/messages-store';
+import {
+	logsToMessages,
+	opsInCausalOrder,
+	withPreacceptOps,
+} from '../src/chats/messages-store';
 import {
 	HASH_FN_CONTENT_V1,
 	type OpReference,
@@ -273,5 +277,42 @@ describe('logsToMessages with operations that do not decrypt', () => {
 		);
 
 		assert.deepEqual(Object.keys(messages), ['first']);
+	});
+});
+
+describe('withPreacceptOps', () => {
+	it('shows a preaccept message once after it is republished into the chat', () => {
+		const preaccept = message('preaccept-copy', FAST_CLOCK, BASE_TS, 1);
+		const republished = {
+			...message('chat-copy', FAST_CLOCK, BASE_TS, 1),
+			reference: preaccept.reference,
+		};
+		const unrepublished = message('only-preaccept', FAST_CLOCK, BASE_TS, 2);
+
+		const ops = withPreacceptOps([republished], [preaccept, unrepublished]);
+
+		assert.deepEqual(
+			ops.map(op => op.hash),
+			['chat-copy', 'only-preaccept'],
+		);
+	});
+
+	it('lets a chat operation target a message that only sits in a preaccept log', () => {
+		const preaccept = message('preaccept', FAST_CLOCK, BASE_TS, 1);
+		const edit = chatOp('edit', FAST_CLOCK, BASE_TS + 1, {
+			type: 'EditMessage',
+			payload: { message: 'edited', target: mockOpReference('preaccept') },
+		});
+
+		const messages = logsToMessages(
+			opsInCausalOrder(withPreacceptOps([edit], [preaccept])),
+			{},
+			DEVICE_AGENTS,
+			DEVICE_NAMES,
+		);
+
+		const content = messages['preaccept'].content;
+		assert.ok(hasBody(content));
+		assert.equal(content.message, 'edited');
 	});
 });
