@@ -257,6 +257,13 @@ export class Composer extends TestHelper {
 
 	/** Paste a single synthesized PNG named `${label}.png` into the composer. */
 	async pastePhotos(label: string): Promise<void> {
+		await this.pastePhotoWithoutWaiting(label);
+		await this.waitForStagedMedia();
+	}
+
+	/** Paste a photo named `${label}.png` without waiting for it to be staged,
+	 * for a composer that is expected to refuse it. */
+	async pastePhotoWithoutWaiting(label: string): Promise<void> {
 		await this.messageInput.waitForExist();
 		await this.agent.execute(
 			(pngBytes: number[], name: string) => {
@@ -267,7 +274,6 @@ export class Composer extends TestHelper {
 			TINY_PNG_BYTES,
 			label,
 		);
-		await this.waitForStagedMedia();
 	}
 
 	/** Paste one batch of damaged `${label}.jpg` photos (a JPEG header with no
