@@ -44,6 +44,9 @@ export const DELETE_FOR_EVERYONE_WINDOW_MS = 24 * 60 * 60 * 1000;
 
 export interface Message {
 	hash: string;
+	/** Names the message across its republication into another log, where
+	 * its hash changes. */
+	reference?: OpReference;
 	/** The message payload with its reactions and edit history, or
 	 * `'deleted-for-everyone'` once deleted. */
 	content: MessageDisplay;
@@ -61,6 +64,7 @@ export interface Message {
 
 export type Bodyless = {
 	hash: string;
+	reference?: OpReference;
 	timestamp: number;
 	lamport: number;
 	author: DeviceId;
@@ -498,6 +502,7 @@ export function logsToMessages(
 			if (!undecryptablePositions.has(previous)) {
 				messages[op.hash] = {
 					hash: op.hash,
+					reference: op.reference,
 					content: 'undecryptable',
 					author,
 					logId: op.header.log_id,
@@ -516,6 +521,7 @@ export function logsToMessages(
 			// deleted-for-everyone placeholder if applicable.
 			messages[op.hash] = {
 				hash: op.hash,
+				reference: op.reference,
 				author,
 				logId: op.header.log_id,
 				seqNum: op.header.seq_num,
@@ -572,6 +578,7 @@ export function logsToMessages(
 			}
 			messages[op.hash] = {
 				hash: op.hash,
+				reference: op.reference,
 				content: {
 					message: body.payload.payload.message,
 					media: body.payload.payload.media,
@@ -682,6 +689,7 @@ function walkToRoot(hash: Hash, predecessors: Record<Hash, Hash>): Hash {
 function placeholderFor(message: Bodyless): Message {
 	return {
 		hash: message.hash,
+		reference: message.reference,
 		content: 'deleted-for-everyone',
 		author: message.author,
 		logId: message.logId,

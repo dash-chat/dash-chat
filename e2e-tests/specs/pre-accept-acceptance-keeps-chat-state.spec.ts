@@ -78,8 +78,9 @@ describe('Pre-accept: accepting leaves the requester’s chat as it was', () => 
 			MENU_MESSAGES[1],
 		);
 		await opened.openActions();
+		// Measured once its opening animation, which scales it, is over.
+		await opened.expectActionsMenuToStayOpen(RENDER_SETTLE_WINDOW);
 		const before = {
-			hash: opened.hash,
 			location: await opened.actionsMenu.getLocation(),
 			size: await opened.actionsMenu.getSize(),
 			text: await opened.actionsMenu.getText(),
@@ -90,10 +91,8 @@ describe('Pre-accept: accepting leaves the requester’s chat as it was', () => 
 		const current = await alice.directChatPage.messages.messageWithText(
 			MENU_MESSAGES[1],
 		);
-		expect(current?.hash).toBe(before.hash);
 		await current!.expectActionsMenuToStayOpen(RENDER_SETTLE_WINDOW);
 		expect({
-			hash: current!.hash,
 			location: await current!.actionsMenu.getLocation(),
 			size: await current!.actionsMenu.getSize(),
 			text: await current!.actionsMenu.getText(),
@@ -116,6 +115,9 @@ describe('Pre-accept: accepting leaves the requester’s chat as it was', () => 
 		for (const text of SCROLLED_MESSAGES) {
 			await alice.directChatPage.composer.sendMessage(text);
 		}
+		await alice.directChatPage.messages.waitForMessage(
+			SCROLLED_MESSAGES[SCROLLED_MESSAGES.length - 1],
+		);
 		await alice.directChatPage.scroll.scrollUp();
 		await alice.directChatPage.messages.scrollBottom.waitForDisplayed();
 		const offset = await alice.directChatPage.scroll.scrollOffset();

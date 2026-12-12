@@ -243,7 +243,7 @@
 			const newInnerHeight = inner.getBoundingClientRect().height;
 			const delta = newInnerHeight - prevInnerHeight;
 			prevInnerHeight = newInnerHeight;
-			if (delta <= 0) return;
+			if (delta === 0) return;
 			if (performance.now() < suppressCompensateUntil) return;
 			if (Math.abs(desiredScrollTop) < SCROLL_BOTTOM_THRESHOLD) return;
 			// In a column-reverse container, WebKit reports scrollTop as
