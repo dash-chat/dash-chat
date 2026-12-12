@@ -1,0 +1,134 @@
+/**
+ * Accepting a contact request must leave the requester's open chat exactly as
+ * it was: an open actions menu, a draft and the scroll position all survive
+ * the moment the chat settles on the space its acceptor created.
+ */
+import { backToHome } from '../helpers/flows/back-to-home';
+import { createProfiles } from '../helpers/flows/create-profiles';
+import {
+	contactLinkOf,
+	navigateToAddContact,
+} from '../helpers/flows/exchange-contacts';
+import { RENDER_SETTLE_WINDOW } from '../helpers/timeouts';
+import { type Agent, setupAgents } from '../setup/setup-agents';
+
+const MENU_MESSAGES = ['Request 1', 'Request 2', 'Request 3'];
+const DRAFT_MESSAGE = 'Request with a draft';
+const DRAFT = 'A draft Alice has not sent yet';
+const SCROLLED_MESSAGES = Array.from(
+	{ length: 30 },
+	(_, i) => `Scrolled request ${i + 1}`,
+);
+
+describe('Pre-accept: accepting leaves the requester’s chat as it was', () => {
+	let alice: Agent;
+	let bob: Agent;
+	let carol: Agent;
+	let dave: Agent;
+
+	/** Alice sends a contact request to `recipient`, and goes back home. */
+	async function requestFromAlice(recipient: Agent): Promise<void> {
+		const link = await contactLinkOf(recipient);
+		await navigateToAddContact(alice);
+		await alice.addContactPage.enterAddContactLink(link);
+		await alice.directChatPage.ready();
+		await backToHome([alice]);
+	}
+
+	/** `recipient` accepts Alice's request, and Alice's last message turns
+	 *  delivered: the acceptance reached her and her messages were replayed
+	 *  into the chat's space. */
+	async function acceptAndWaitForReplay(
+		recipient: Agent,
+		lastMessage: string,
+	): Promise<void> {
+		await recipient.homePage.openChat('Alice');
+		await recipient.directChatPage.acceptContactRequest();
+		await alice.directChatPage.messages.waitForMessageStatus(lastMessage, [
+			'delivered',
+		]);
+	}
+
+	before(async function () {
+		[alice, bob, carol, dave] = await setupAgents(this, [
+			{ platform: 'any' },
+			{ platform: 'any' },
+			{ platform: 'any' },
+			{ platform: 'any' },
+		]);
+		await createProfiles({ Alice: alice, Bob: bob, Carol: carol, Dave: dave });
+		await requestFromAlice(bob);
+		await requestFromAlice(carol);
+		await requestFromAlice(dave);
+	});
+
+	// Each case ends with Alice in the chat it tested, and the next starts
+	// from her chat list, whether or not the case passed.
+	afterEach(async () => {
+		await alice.keys('Escape');
+		await backToHome([alice]);
+	});
+
+	it('keeps the actions menu Alice opened on a request message open and in place when Bob accepts', async () => {
+		await alice.homePage.openChat('Bob');
+		for (const text of MENU_MESSAGES) {
+			await alice.directChatPage.composer.sendMessage(text);
+		}
+		const opened = await alice.directChatPage.messages.waitForMessage(
+			MENU_MESSAGES[1],
+		);
+		await opened.openActions();
+		const before = {
+			hash: opened.hash,
+			location: await opened.actionsMenu.getLocation(),
+			size: await opened.actionsMenu.getSize(),
+			text: await opened.actionsMenu.getText(),
+		};
+
+		await acceptAndWaitForReplay(bob, MENU_MESSAGES[2]);
+
+		const current = await alice.directChatPage.messages.messageWithText(
+			MENU_MESSAGES[1],
+		);
+		expect(current?.hash).toBe(before.hash);
+		await current!.expectActionsMenuToStayOpen(RENDER_SETTLE_WINDOW);
+		expect({
+			hash: current!.hash,
+			location: await current!.actionsMenu.getLocation(),
+			size: await current!.actionsMenu.getSize(),
+			text: await current!.actionsMenu.getText(),
+		}).toEqual(before);
+	});
+
+	it('keeps the draft Alice is writing when Carol accepts', async () => {
+		await alice.homePage.openChat('Carol');
+		await alice.directChatPage.composer.sendMessage(DRAFT_MESSAGE);
+		await alice.directChatPage.composer.type(DRAFT);
+
+		await acceptAndWaitForReplay(carol, DRAFT_MESSAGE);
+
+		await alice.pause(RENDER_SETTLE_WINDOW);
+		expect(await alice.directChatPage.composer.inputText()).toBe(DRAFT);
+	});
+
+	it('keeps Alice scrolled up where she was when Dave accepts', async () => {
+		await alice.homePage.openChat('Dave');
+		for (const text of SCROLLED_MESSAGES) {
+			await alice.directChatPage.composer.sendMessage(text);
+		}
+		await alice.directChatPage.scroll.scrollUp();
+		await alice.directChatPage.messages.scrollBottom.waitForDisplayed();
+		const offset = await alice.directChatPage.scroll.scrollOffset();
+
+		await acceptAndWaitForReplay(
+			dave,
+			SCROLLED_MESSAGES[SCROLLED_MESSAGES.length - 1],
+		);
+
+		await alice.pause(RENDER_SETTLE_WINDOW);
+		expect(await alice.directChatPage.scroll.scrollOffset()).toBe(offset);
+		expect(await alice.directChatPage.messages.scrollBottom.isDisplayed()).toBe(
+			true,
+		);
+	});
+});
