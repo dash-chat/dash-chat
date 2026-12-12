@@ -60,8 +60,17 @@ export class DirectChatStore {
 			const fetchOps = async () => {
 				try {
 					const ops = await this.messagesClient.getPreacceptOps(this.chatId);
-					for (const op of ops) seen.set(op.hash, op);
-					if (state.value?.length !== seen.size) {
+					// One fetched while stored but not yet processed came without
+					// the reference `withPreacceptOps` matches its copy by.
+					let gainedReference = false;
+					for (const op of ops) {
+						const cached = seen.get(op.hash);
+						if (cached?.reference === undefined && op.reference !== undefined) {
+							gainedReference = true;
+						}
+						seen.set(op.hash, op);
+					}
+					if (state.value?.length !== seen.size || gainedReference) {
 						state.value = Array.from(seen.values());
 					}
 				} catch (error) {
