@@ -200,6 +200,93 @@
 		// rounded readback.
 		let desiredScrollTop = node.scrollTop;
 
+		// When the user is scrolled up reading older messages and content
+		// changes height, keep what they are reading still. In column-reverse
+		// the inner div's bottom is anchored to the container, so content that
+		// grows or shrinks below the viewport (a new message, the bottom bar's
+		// padding) moves every row above it, while a change above the viewport
+		// moves nothing on screen (overflow-anchor: none disables the browser's
+		// own anchoring). So anchor to the first row in view: the change to its
+		// distance from the inner div's bottom is how far the view must follow.
+		// That distance doesn't depend on scrollTop, the container's height or
+		// a transform on the inner div, so it survives keyboard animations.
+		//
+		// Run the correction synchronously in the MutationObserver microtask
+		// (not in a ResizeObserver) so it lands before the render phase. A
+		// render-phase fix would mean the rAF scheduled here reads the new
+		// layout with the old scrollTop and paints once uncompensated —
+		// visible as a small scroll flicker before the view resets. Reading
+		// rects inside the MO forces the post-mutation layout while the rAF
+		// and any paint are still pending. Rects are fractional, so a subpixel
+		// change isn't rounded into a one-pixel jitter.
+		const distanceFromInnerBottom = (el: Element) =>
+			inner.getBoundingClientRect().bottom - el.getBoundingClientRect().top;
+
+		// A stuck day tag sits at the viewport's top whatever the content does.
+		const isInFlow = (el: Element) => {
+			const { position } = getComputedStyle(el);
+			return (
+				position !== 'sticky' && position !== 'fixed' && position !== 'absolute'
+			);
+		};
+
+		const firstChildInView = (parent: Element, view: DOMRect) =>
+			Array.from(parent.children).find(child => {
+				const rect = child.getBoundingClientRect();
+				return (
+					rect.height > 0 &&
+					rect.bottom > view.top &&
+					rect.top < view.bottom &&
+					isInFlow(child)
+				);
+			});
+
+		const firstElementInView = (): Element => {
+			const view = node.getBoundingClientRect();
+			let anchor: Element = inner;
+			let child = firstChildInView(anchor, view);
+			while (child) {
+				anchor = child;
+				const rect = child.getBoundingClientRect();
+				if (rect.top >= view.top && rect.bottom <= view.bottom) break;
+				child = firstChildInView(anchor, view);
+			}
+			return anchor;
+		};
+
+		let anchor: Element = inner;
+		let anchorDistance = 0;
+		let prevInnerHeight = 0;
+		const reanchor = () => {
+			anchor = firstElementInView();
+			anchorDistance = distanceFromInnerBottom(anchor);
+			prevInnerHeight = inner.getBoundingClientRect().height;
+		};
+
+		// A removed anchor can't say where the change was: assume below it.
+		const growthBelowAnchor = () =>
+			anchor.isConnected
+				? distanceFromInnerBottom(anchor) - anchorDistance
+				: inner.getBoundingClientRect().height - prevInnerHeight;
+
+		const compensateScroll = () => {
+			const delta = growthBelowAnchor();
+			if (
+				delta !== 0 &&
+				performance.now() >= suppressCompensateUntil &&
+				Math.abs(desiredScrollTop) >= SCROLL_BOTTOM_THRESHOLD
+			) {
+				// WebKit reports a column-reverse scrollTop as negative, Chromium
+				// as positive: abs() is the distance from the bottom in either,
+				// and the threshold check above makes Math.sign ±1.
+				const distance = Math.max(Math.abs(desiredScrollTop) + delta, 0);
+				desiredScrollTop = Math.sign(desiredScrollTop) * distance;
+				node.scrollTop = desiredScrollTop;
+			}
+			reanchor();
+		};
+		reanchor();
+
 		const onScroll = () => {
 			// If the actual scrollTop diverged from our tracked float by more
 			// than the rounding margin, treat it as a user scroll and re-sync.
@@ -207,56 +294,12 @@
 				desiredScrollTop = node.scrollTop;
 			}
 			updateIsAtBottom();
+			reanchor();
 			updateNavbar();
 		};
 		node.addEventListener('scroll', onScroll);
 
 		updateIsAtBottom();
-
-		// When the user is scrolled up reading older messages and a new message
-		// arrives, the inner content grows at its DOM end (visual bottom in
-		// column-reverse). The inner div's bottom is anchored to the container,
-		// so its top extends upward — every existing message shifts up in
-		// absolute terms while scrollTop stays fixed (overflow-anchor: none
-		// disables compensation). The result: the messages the user was reading
-		// scroll up out of view as newer content slides in from below.
-		// Counter this by anchoring to the top of the content: when the inner
-		// div grows while the user isn't at the bottom, shift scrollTop by the
-		// growth amount so the same messages stay in view.
-		//
-		// Run the correction synchronously in the MutationObserver microtask
-		// (not in a ResizeObserver) so it lands before the render phase. A
-		// render-phase fix would mean the rAF scheduled here reads the new
-		// scrollHeight with the old scrollTop and paints once with the
-		// uncompensated layout — visible as a small scroll flicker before the
-		// view resets. Forcing layout via inner.offsetHeight inside the MO
-		// gives us the post-mutation height while the rAF and any paint are
-		// still pending.
-		// getBoundingClientRect().height returns a fractional value reflecting
-		// the actual subpixel layout, while offsetHeight returns a rounded
-		// integer. With offsetHeight, a real height delta of 30.4px reads as
-		// 30, leaving a 0.4px residual visible as a one-pixel up/down jitter
-		// after compensation; using the rect's float height keeps the
-		// correction in lock-step with the layout.
-		let prevInnerHeight = inner.getBoundingClientRect().height;
-		const compensateScroll = () => {
-			const newInnerHeight = inner.getBoundingClientRect().height;
-			const delta = newInnerHeight - prevInnerHeight;
-			prevInnerHeight = newInnerHeight;
-			if (delta === 0) return;
-			if (performance.now() < suppressCompensateUntil) return;
-			if (Math.abs(desiredScrollTop) < SCROLL_BOTTOM_THRESHOLD) return;
-			// In a column-reverse container, WebKit reports scrollTop as
-			// negative when the user has scrolled up from the visual bottom,
-			// while Chromium reports it as positive. abs(scrollTop) is the
-			// distance from the bottom in either engine. To keep the same
-			// messages on screen as the inner div grows, we grow that
-			// distance by `delta` in whichever sign convention applies — the
-			// threshold check above guarantees scrollTop is non-zero here, so
-			// Math.sign returns ±1.
-			desiredScrollTop += Math.sign(desiredScrollTop) * delta;
-			node.scrollTop = desiredScrollTop;
-		};
 
 		// Inner growth doesn't just need scroll compensation — when content
 		// grows past the viewport for the first time, maxScroll jumps from 0
