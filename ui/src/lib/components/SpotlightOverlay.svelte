@@ -217,6 +217,7 @@
 	     in from the screen edges for a frame, flashing the page around them. -->
 	<button
 		class="fixed inset-0 z-[32] h-full w-full cursor-default bg-black/90 active:transform-none"
+		data-testid="spotlight-backdrop"
 		aria-label={m.close()}
 		transition:fade={{ duration: 200 }}
 		onclick={onClose}

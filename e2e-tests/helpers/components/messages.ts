@@ -72,6 +72,7 @@ export class Messages extends TestHelper {
 	readonly unreadDivider;
 	voicePlayButton = this.el(tid('voice-play-button'));
 	scrollBottom = this.el(tid('chat-scroll-bottom'));
+	spotlightBackdrop = this.el(tid('spotlight-backdrop'));
 	unreadBadge = this.el(tid('chat-unread-badge'));
 	/** The photo viewer opened by clicking a photo in this message list. */
 	lightbox = new Lightbox(this.agent);
