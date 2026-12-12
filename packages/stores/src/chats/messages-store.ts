@@ -163,9 +163,9 @@ export class MessagesStore {
 			deviceAgents,
 			deviceNames,
 		);
-		const preacceptHashes = new Set(
-			(await this.preacceptOps()).map(op => op.hash),
-		);
+		const preacceptOps = await this.preacceptOps();
+		const preacceptHashes = new Set(preacceptOps.map(op => op.hash));
+		const originals = republishedOriginals(causalOps, preacceptOps);
 		for (const message of Object.values(messages)) {
 			if (message.author !== myDeviceId) continue;
 			if (preacceptHashes.has(message.hash)) {
@@ -177,12 +177,26 @@ export class MessagesStore {
 					);
 				continue;
 			}
-			message.deliveryStatus = await this.messageAckStore.deliveryStatus(
+			const status = await this.messageAckStore.deliveryStatus(
 				this.chatId,
 				message.author,
 				message.logId,
 				message.seqNum,
 			);
+			const original = originals[message.hash];
+			// A copy that has not caught up with its original must not go back
+			// to sending.
+			message.deliveryStatus =
+				original === undefined
+					? status
+					: furthestDeliveryStatus(
+							status,
+							await this.messageAckStore.preacceptDeliveryStatus(
+								original.header.verifying_key,
+								original.header.log_id,
+								original.header.seq_num,
+							),
+						);
 		}
 		return messages;
 	});
@@ -388,6 +402,41 @@ function blockedAt(history: BlockHistoryEvent[], timestamp: number): boolean {
 		blocked = event.blocked;
 	}
 	return blocked;
+}
+
+/** The preaccept operation each copy among `chatOps` was republished from,
+ * keyed by the copy's hash. */
+function republishedOriginals(
+	chatOps: SimplifiedOperation<Payload>[],
+	preacceptOps: SimplifiedOperation<Payload>[],
+): Record<Hash, SimplifiedOperation<Payload>> {
+	const byReference = Object.fromEntries(
+		preacceptOps.flatMap(op =>
+			op.reference === undefined ? [] : [[opReferenceKey(op.reference), op]],
+		),
+	);
+	const originals: Record<Hash, SimplifiedOperation<Payload>> = {};
+	for (const op of chatOps) {
+		if (op.reference === undefined) continue;
+		const original = byReference[opReferenceKey(op.reference)];
+		if (original !== undefined && original.hash !== op.hash) {
+			originals[op.hash] = original;
+		}
+	}
+	return originals;
+}
+
+const DELIVERY_PROGRESS: MessageDeliveryStatus[] = [
+	'sending',
+	'mailbox',
+	'delivered',
+];
+
+function furthestDeliveryStatus(
+	a: MessageDeliveryStatus,
+	b: MessageDeliveryStatus,
+): MessageDeliveryStatus {
+	return DELIVERY_PROGRESS.indexOf(a) >= DELIVERY_PROGRESS.indexOf(b) ? a : b;
 }
 
 /** `chatOps` and the `preacceptOps` that are not among them by reference. */
