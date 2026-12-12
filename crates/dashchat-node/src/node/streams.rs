@@ -11,7 +11,7 @@ use futures::future::{BoxFuture, Shared, join};
 use futures::{FutureExt, Stream, StreamExt};
 use p2panda::network::NetworkError;
 use p2panda::node::{CreateSpaceError, CreateStreamError, SubscribeSpaceError};
-use p2panda::operation::{Extensions, Header, LogId, Operation};
+use p2panda::operation::{Header, Operation};
 use p2panda::spaces::{PendingSpace, PublishSpaceError, SpaceSubscription};
 use p2panda::streams::{
     EphemeralStreamPublisher, EphemeralStreamSubscription, ImportError, ProcessedOperation,
@@ -111,8 +111,6 @@ impl Space {
         Ok(tokio::spawn(async move { f(space).await }).await?)
     }
 }
-
-type Event = p2panda::processor::Event<LogId, Extensions, Topic>;
 
 /// The ciphertext of a message published into a space.
 pub(crate) struct EncryptedMessage {
@@ -422,17 +420,6 @@ impl TopicStreams {
             Subscriber::Space(subscriber),
         ))?;
         Ok((topic, space))
-    }
-
-    /// Whether p2panda has materialized this space locally, because we created it or
-    /// because its control messages have been processed. Joining alone does not count.
-    pub(crate) async fn has_space(&self, topic: Topic) -> Result<bool, StreamsError> {
-        #[allow(deprecated)]
-        let has_space = self
-            .with_node(async |node| node.spaces_manager().has_space(topic).await)
-            .await?
-            .map_err(SubscribeSpaceError::from)?;
-        Ok(has_space)
     }
 
     pub(crate) async fn join_space(&self, topic: Topic) -> Result<Space, StreamsError> {

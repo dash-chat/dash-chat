@@ -540,7 +540,7 @@ async fn group_recipient_count(node: &Node, topic: TopicId) -> Option<u32> {
 /// title) and in auth-control notifications (as the title for group
 /// invites/adds). Mobile-only: desktop notifications use neither MessagingStyle
 /// nor the auth-control variant.
-#[cfg(any(mobile, test))]
+#[cfg(mobile)]
 async fn group_title(node: &Node, topic_id: TopicId) -> String {
     match node.get_group_info(topic_id).await {
         Ok(Some(info)) if !info.name.is_empty() => info.name,

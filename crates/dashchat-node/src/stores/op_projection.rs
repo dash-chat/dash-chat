@@ -4,7 +4,6 @@ use derive_more::derive::{Deref, From};
 use p2panda::Hash;
 use p2panda::operation::Header;
 use p2panda::streams::ProcessedOperation;
-use p2panda_auth::group::GroupAction;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
