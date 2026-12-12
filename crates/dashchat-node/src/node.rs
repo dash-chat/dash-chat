@@ -1,6 +1,7 @@
 mod app_processing;
 mod device_group;
 mod message_acks;
+mod preaccept;
 mod profile;
 pub(crate) mod publish;
 mod report;
@@ -21,6 +22,7 @@ use crate::membership::{action_adds_member, membership_action};
 use crate::node::streams::{Space, TopicStreams};
 #[cfg(feature = "testing")]
 use crate::testing::TestNode;
+use crate::{ChatRef, HashFnId, OpReference};
 use aliased::Aliasing;
 use anyhow::{Context, Result};
 use chrono::{Duration, Utc};
@@ -31,8 +33,8 @@ use p2panda::network::MdnsDiscoveryMode;
 use p2panda::operation::{Header, LogId, Operation};
 use p2panda::{AccessLevel, Hash, NetworkId, Node as P2PandaNode, NodeId, RelayUrl, VerifyingKey};
 use p2panda_auth::Access;
+use p2panda_auth::group::GroupMember;
 use p2panda_auth::group::resolver::StrongRemove;
-use p2panda_auth::group::{GroupAction, GroupMember};
 use p2panda_encryption::crypto::xchacha20::XAeadNonce;
 use p2panda_encryption::data_scheme::GroupSecretId;
 use p2panda_net::discovery::DiscoveryConfig;
@@ -44,7 +46,6 @@ use mailbox_client::MailboxesConfig;
 use mailboxes_manager::Mailboxes;
 use tokio::task::JoinHandle;
 
-use crate::NodeBlobSource;
 use crate::OnlinePeers;
 use crate::chat::{
     ChatMessageContent, ChatOp, ChatOpKind, EditCandidate, ReplyCandidate, ValidChatOps,
@@ -52,18 +53,21 @@ use crate::chat::{
 };
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
-use crate::payload::{ChatPayload, InboxPayload, Payload};
+use crate::payload::{ChatPayload, InboxPlaintext, Payload};
 use crate::stores::{LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation};
 use crate::topic::{Topic, TopicId, kind};
 use crate::{
     AgentId, AsBody, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupId,
-    DeviceGroupPayload, DeviceId, DirectChatId, EditMessageError, FakeAgentId, MediaBundle,
-    MediaMetadata, OutgoingFile, OutgoingMedia, PendingContactRequest, SendMessageError,
+    DeviceGroupPayload, DeviceId, DirectChatId, EditMessageError, MediaBundle, MediaMetadata,
+    OutgoingFile, OutgoingMedia, PendingContactRequest, SealContext, SealError, Sealed,
+    SendMessageError,
 };
+use crate::{Cbor, NodeBlobSource};
 use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
 use tracing::error;
 
 pub use app_processing::{Notification, OpNotification, SystemNotification};
+pub(crate) use preaccept::PreacceptOp;
 
 #[derive(Clone, Debug)]
 pub struct NodeConfig {
@@ -301,6 +305,14 @@ pub struct Node {
     network_change_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     message_ack_trigger: Arc<tokio::sync::Notify>,
     message_ack_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
+
+    // Items largely to do with creation of direct chat space
+    contact_acceptance: Arc<Mutex<()>>,
+    preaccept_replay: Arc<Mutex<()>>,
+    accept_completion: Arc<Mutex<()>>,
+    profile_push: Arc<Mutex<()>>,
+
+    device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
 }
 
@@ -430,6 +442,19 @@ impl Node {
         let (streams, drain) = TopicStreams::new(p2panda_node, config.stream_cursor_prefix.clone());
         let streams = Arc::new(streams);
 
+        let device_group_topic = match storage.local_store.device_group_topic().await? {
+            Some(topic) => topic,
+            None => {
+                // A read-only node (the push extension) leaves creating it to the app.
+                anyhow::ensure!(
+                    !config.read_only,
+                    "a read-only node cannot start before the device group exists"
+                );
+                let (topic, _) = streams.create_space().await?;
+                storage.local_store.set_device_group_topic(topic).await?
+            }
+        };
+
         // === stores === //
 
         // @TODO: I didn't look too closely into if these stores are needed yet. It's possible we
@@ -524,6 +549,11 @@ impl Node {
             network_change_handle: Default::default(),
             message_ack_trigger: Default::default(),
             message_ack_handle: Default::default(),
+            contact_acceptance: Default::default(),
+            preaccept_replay: Default::default(),
+            accept_completion: Default::default(),
+            profile_push: Default::default(),
+            device_group_topic,
             dirty_ack_topics: Default::default(),
         };
 
@@ -660,8 +690,68 @@ impl Node {
         self.node_keys.device_id()
     }
 
-    pub fn fake_agent_id(&self) -> FakeAgentId {
-        self.device_id().into()
+    /// Encrypt an inbox message this device publishes on `topic`, so that
+    /// only we and `recipient` can read it.
+    fn sealed_payload<T: Cbor>(
+        &self,
+        topic: Topic<kind::Inbox>,
+        recipient: DeviceId,
+        plaintext: &T,
+    ) -> Result<Sealed<T>, SealError> {
+        let context = SealContext {
+            topic: topic.into(),
+            sender: self.device_id(),
+            recipient,
+        };
+        Sealed::seal(plaintext, &self.node_keys.private_key, &context)
+    }
+
+    /// Decrypt an inbox message that `author` published on `topic`: one
+    /// addressed to this device, or one of our own. Fails for every other
+    /// message.
+    pub fn open_sealed_payload<T: Cbor>(
+        &self,
+        topic: TopicId,
+        author: DeviceId,
+        payload: &Sealed<T>,
+    ) -> Result<T, SealError> {
+        payload.open(&self.node_keys.private_key, topic, author)
+    }
+
+    /// The other party of an inbox message `author` published on `topic`,
+    /// when we are its sender or its recipient.
+    pub(crate) fn sealed_peer<T: Cbor>(
+        &self,
+        topic: TopicId,
+        author: DeviceId,
+        payload: &Sealed<T>,
+    ) -> anyhow::Result<DeviceId> {
+        if author != self.device_id() {
+            return Ok(author);
+        }
+        Ok(payload.recipient(&self.node_keys.private_key, topic, author)?)
+    }
+
+    /// An inbox message as the frontend reads it, if this device can open it.
+    pub fn readable_inbox_message(
+        &self,
+        topic: TopicId,
+        author: DeviceId,
+        sealed: &Sealed<InboxPlaintext>,
+    ) -> Option<serde_json::Value> {
+        let plaintext = self.open_sealed_payload(topic, author, sealed).ok()?;
+        serde_json::to_value(&plaintext).ok()
+    }
+
+    /// The inbox message a notification carries, when it is addressed to
+    /// this device.
+    pub fn inbox_message(&self, notification: &OpNotification) -> Option<InboxPlaintext> {
+        let Some(Payload::Inbox(sealed)) = &notification.payload else {
+            return None;
+        };
+        let author = DeviceId::from(notification.header.verifying_key);
+        self.open_sealed_payload(notification.topic, author, sealed)
+            .ok()
     }
 
     pub fn blob_sync_optional(&self) -> Option<&crate::blob_sync::BlobSync> {
@@ -834,88 +924,143 @@ impl Node {
     }
 
     pub fn device_group_topic(&self) -> DeviceGroupId {
-        Topic::device_group(self.agent_id()).into()
+        self.device_group_topic
     }
 
-    /// Get the topic for a direct chat between two public keys.
+    /// The id of our direct chat with `peer`, once a contact request from
+    /// either of us has been processed.
     ///
-    /// The topic is the hashed sorted public keys.
-    /// Anyone who knows the two public keys can derive the same topic.
-    // TODO: is this a problem? Should we use a random topic instead?
-    pub fn direct_chat_topic(&self, other: FakeAgentId) -> DirectChatId {
-        let me = self.fake_agent_id();
-        // TODO: use two secrets from each party to construct the topic
-        let topic = Topic::direct_chat([me, other]);
-        if me > other {
-            topic.alias_named(&format!("direct({:?},{:?})", other.aliased(), me.aliased()))
-        } else {
-            topic.alias_named(&format!("direct({:?},{:?})", me.aliased(), other.aliased()))
+    /// Once the request is accepted, this is the space the chat takes place
+    /// in. Before that no space exists, and this is the id both of us derive
+    /// for the pending chat.
+    pub async fn direct_chat_id(&self, peer: DeviceId) -> anyhow::Result<Option<DirectChatId>> {
+        if let Some(space) = self.projection.accepted_direct_chat(peer).await? {
+            return Ok(Some(space));
+        }
+        let requested = self.projection.has_contact_request_with(peer).await?;
+        Ok(requested.then(|| crate::pending_direct_chat_id(self.device_id(), peer)))
+    }
+
+    /// The id `chat` goes by now: a direct chat that was opened under the id
+    /// of its contact request goes by its space once the request is accepted.
+    pub async fn current_chat_id(&self, chat: ChatId) -> anyhow::Result<ChatId> {
+        self.projection.current_chat_id(chat).await
+    }
+
+    /// The id the operations of the chat that `chat` names live under now.
+    pub async fn chat_id_of(&self, chat: ChatRef) -> anyhow::Result<ChatId> {
+        self.projection.chat_id_of_ref(self.device_id(), chat).await
+    }
+
+    /// Whether `chat` is a direct chat whose contact request is not accepted
+    /// yet, so that its operations will move to a space.
+    pub async fn direct_chat_is_pending(&self, chat: ChatRef) -> anyhow::Result<bool> {
+        match chat {
+            ChatRef::Direct(peer) => {
+                Ok(self.projection.accepted_direct_chat(peer).await?.is_none())
+            }
+            ChatRef::Group(_) => Ok(false),
         }
     }
 
-    #[cfg(feature = "testing")]
-    pub fn direct_chat_with(&self, other: &TestNode) -> DirectChatId {
-        let other = other.fake_agent_id();
-        self.direct_chat_topic(other)
+    /// How the chat at `topic` is named for as long as it exists: a direct
+    /// chat by the device it is with, anything else by `topic` itself.
+    pub async fn chat_ref(&self, topic: TopicId) -> anyhow::Result<ChatRef> {
+        self.projection.chat_ref(ChatId::from_topic_id(topic)).await
     }
 
-    /// Create a new direct chat Space.
-    /// Note that only one node should create the space!
-    ///
-    /// TODO: use a tie breaker in case both nodes created a space, so that one
-    ///       gets deterministically abandoned and both nodes choose the same space.
-    #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, fields(me = ?self.device_id().aliased())))]
-    pub async fn create_direct_chat_space(&self, other: FakeAgentId) -> anyhow::Result<()> {
-        let topic = self.direct_chat_topic(other);
-
-        let my_actor = self.agent_id();
-
-        let other_device_id = DeviceId::from(other);
-
-        // TODO: this should use a transaction, but the race is not a big deal here
-        let initial_members = vec![
-            (GroupMember::Individual(*self.device_id()), Access::write()),
-            (GroupMember::Individual(*other_device_id), Access::write()),
-        ];
-        self.create_space(topic, initial_members).await?;
-        self.publish_my_profile_to(topic).await?;
-
-        tracing::info!(
-            my_actor = ?my_actor.aliased(),
-            other = ?other.aliased(),
-            topic = ?topic.aliased(),
-            "creating direct chat space"
-        );
-
-        tracing::info!(?topic, ?topic, "created direct chat space");
-
-        Ok(())
-    }
-
-    #[cfg(feature = "testing")]
-    /// Publish a Create for a space at a chosen id, bypassing the usual checks, to
-    /// probe what p2panda does when a space id already has a Create root elsewhere.
-    pub async fn create_space_at(
+    /// The space of our direct chat with `peer`, which exists once the contact
+    /// request between us was accepted.
+    pub async fn accepted_direct_chat(
         &self,
-        chat_id: ChatId,
-        initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
-    ) -> anyhow::Result<()> {
-        self.create_space(chat_id, initial_members).await?;
+        peer: DeviceId,
+    ) -> anyhow::Result<Option<DirectChatId>> {
+        self.projection.accepted_direct_chat(peer).await
+    }
+
+    #[cfg(feature = "testing")]
+    pub async fn direct_chat_with(&self, other: &TestNode) -> DirectChatId {
+        self.direct_chat_id(other.device_id())
+            .await
+            .unwrap()
+            .expect("no contact request was exchanged with this node")
+    }
+
+    /// [`Self::direct_chat_id`] of someone we exchanged a contact request with.
+    pub(crate) async fn known_direct_chat_id(
+        &self,
+        peer: DeviceId,
+    ) -> anyhow::Result<DirectChatId> {
+        self.direct_chat_id(peer)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no direct chat with {:?}", peer.aliased()))
+    }
+
+    /// Create the space of our direct chat with `peer`, whose contact request
+    /// we are accepting, with the two of us in it as equals.
+    async fn create_direct_chat_space(&self, peer: DeviceId) -> anyhow::Result<DirectChatId> {
+        self.keybundle_of(peer).await?;
+        let (chat_id, _) = self.create_space(vec![]).await?;
+        let space = self.streams.space(chat_id.into()).await?;
+        self.add_member_to_space(&space, *peer, AccessLevel::Write)
+            .await?;
+        // TODO(ACID): Ensure the self-demotion happens ASAP if interrupted.
+        let myself = *self.device_id();
+        space
+            .run(async move |s| s.demote(myself, AccessLevel::Write).await)
+            .await??;
+        self.publish_my_profile_to(chat_id).await?;
+        tracing::info!(chat_id = ?chat_id.aliased(), "created direct chat space");
+        Ok(chat_id)
+    }
+
+    /// When each of us two requested the other, only one of us answers, so
+    /// that only one space gets created. This is whether that one is us.
+    ///
+    /// The two requests accept nothing by themselves. The one who answers
+    /// accepts the other's request like a tap on accept would, as soon as it
+    /// holds both requests. The chat is accepted on each side once the
+    /// `ContactRequestAccept` that comes of it is processed there, and the
+    /// request of the one who answered is never answered.
+    pub(crate) fn answers_crossed_requests_with(&self, peer: DeviceId) -> bool {
+        self.device_id() < peer
+    }
+
+    /// Accept the contact request of `peer` in the background, if it crossed
+    /// ours, we are the one of the two who answers, and we have not yet.
+    pub(crate) async fn answer_crossed_requests_with(&self, peer: DeviceId) -> anyhow::Result<()> {
+        let crossed = self
+            .projection
+            .requests_crossed(self.device_id(), peer)
+            .await?;
+        if !crossed
+            || self.config.read_only
+            || !self.answers_crossed_requests_with(peer)
+            || self.is_accepted_contact(peer).await?
+        {
+            return Ok(());
+        }
+        if let Some(agent_id) = self.lookup_contact(peer).await? {
+            self.spawn_crossed_request_accept(agent_id);
+        }
         Ok(())
+    }
+
+    /// Accept the contact request of `peer` in the background, as the answer
+    /// to two requests that crossed.
+    pub(crate) fn spawn_crossed_request_accept(&self, peer_agent_id: AgentId) {
+        let node = self.clone();
+        tokio::spawn(async move {
+            if let Err(err) = node.accept_contact(peer_agent_id).await {
+                tracing::warn!(?err, "failed to auto-accept mutual contact request");
+            }
+        });
     }
 
     pub async fn create_chat_group(
         &self,
         mut initial_members: BTreeMap<VerifyingKey, p2panda_auth::Access>,
     ) -> anyhow::Result<ChatId> {
-        let chat_id = Topic::random();
-        tracing::info!(
-            me = ?self.device_id().aliased(),
-            chat_id = ?chat_id.aliased(),
-            member_count = initial_members.len(),
-            "creating group"
-        );
-
         let device_ids: Vec<DeviceId> = initial_members
             .keys()
             .map(|verifying_key| DeviceId::from(*verifying_key))
@@ -943,7 +1088,13 @@ impl Node {
             .map(|(verifying_key, access)| (GroupMember::Individual(verifying_key), access))
             .collect();
 
-        let added = self.create_space(chat_id, initial_members).await?;
+        let (chat_id, added) = self.create_space(initial_members).await?;
+        tracing::info!(
+            me = ?self.device_id().aliased(),
+            chat_id = ?chat_id.aliased(),
+            member_count = added.len(),
+            "created group"
+        );
         self.publish_my_profile_to(chat_id).await?;
 
         // Ensure that future non-contact members can see every initial member's
@@ -964,24 +1115,47 @@ impl Node {
         Ok(chat_id)
     }
 
-    /// Create a space with the given members, returning for each member other than us the
-    /// hash of the operation that admits it.
+    /// Create a space with the given members, returning its id and, for each member other
+    /// than us, the hash of the operation that admits it.
     async fn create_space(
         &self,
-        topic: ChatId,
         initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
-    ) -> anyhow::Result<BTreeMap<DeviceId, Hash>> {
+    ) -> anyhow::Result<(ChatId, BTreeMap<DeviceId, Hash>)> {
         // Boxed: p2panda's space futures are large enough to overflow the stack when
         // inlined into every caller up the chain.
-        Box::pin(self.create_space_unboxed(topic, initial_members)).await
+        Box::pin(self.create_space_unboxed(initial_members)).await
     }
 
     async fn create_space_unboxed(
         &self,
-        topic: ChatId,
+        initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
+    ) -> anyhow::Result<(ChatId, BTreeMap<DeviceId, Hash>)> {
+        let (chat_id, space) = self.create_and_register_space().await?;
+        let added = self
+            .add_initial_members(chat_id, &space, initial_members)
+            .await?;
+        Ok((chat_id, added))
+    }
+
+    /// Publish a Create for a space at a chosen id, bypassing the usual checks, to
+    /// probe what p2panda does when a space id already has a Create root elsewhere.
+    #[cfg(feature = "testing")]
+    pub async fn create_space_at(
+        &self,
+        chat_id: ChatId,
+        initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
+    ) -> anyhow::Result<()> {
+        let (chat_id, space) = Box::pin(self.create_and_register_space_at(chat_id)).await?;
+        Box::pin(self.add_initial_members(chat_id, &space, initial_members)).await?;
+        Ok(())
+    }
+
+    async fn add_initial_members(
+        &self,
+        chat_id: ChatId,
+        space: &Space,
         initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
     ) -> anyhow::Result<BTreeMap<DeviceId, Hash>> {
-        let space = self.register_and_create_space(topic).await?;
         let mut added = BTreeMap::new();
         for (member, access) in initial_members {
             if member.id() == *self.device_id() {
@@ -990,11 +1164,11 @@ impl Node {
             // TODO: this erases info about Individual vs Group member.
             // Do we need a proper Group in the Space to account for this?
             let add = self
-                .add_member_to_space(&space, member.id(), access.level)
+                .add_member_to_space(space, member.id(), access.level)
                 .await?;
             added.insert(DeviceId::from(member.id()), add);
         }
-        self.join_presence(topic).await?;
+        self.join_presence(chat_id).await?;
         Ok(added)
     }
 
@@ -1060,14 +1234,14 @@ impl Node {
             .lookup_contact_by_agent_id(person)
             .await?
             .ok_or_else(|| anyhow::anyhow!("Contact not found in lookup table"))?;
-        let person = FakeAgentId::from(device_id);
+        let direct_chat_id = self.known_direct_chat_id(device_id).await?;
         self.publish(
-            self.direct_chat_topic(person),
+            direct_chat_id,
             payload,
             Some(&format!(
                 "invite_to_group({:?}, {:?})",
                 chat_id.aliased(),
-                person.aliased()
+                device_id.aliased()
             )),
         )
         .await?;
@@ -1283,6 +1457,16 @@ impl Node {
             .await??)
     }
 
+    /// Wait until a valid spaces key bundle of `device_id` has reached us.
+    pub async fn keybundle_of(&self, device_id: DeviceId) -> anyhow::Result<()> {
+        let pending = self
+            .streams
+            .with_node(async |node| node.member(*device_id))
+            .await?;
+        pending.registered().await?;
+        Ok(())
+    }
+
     pub async fn save_keybundle(&self, keybundle: p2panda::spaces::Member) -> anyhow::Result<()> {
         self.streams
             .with_node(async |node| node.register_member(keybundle).await)
@@ -1383,6 +1567,11 @@ impl Node {
                 messages.push(crate::chat::testing::ChatMessage::new(message, &header));
             }
         }
+        for (header, payload) in self.preaccept_chat_ops(chat_id).await? {
+            if let Some(ChatPayload::Message(message)) = payload {
+                messages.push(crate::chat::testing::ChatMessage::new(message, &header));
+            }
+        }
 
         Ok(messages)
     }
@@ -1396,7 +1585,7 @@ impl Node {
         media: Option<OutgoingMedia>,
         reply: Option<Hash>,
     ) -> Result<Header, SendMessageError> {
-        let chat_id: ChatId = topic.into();
+        let chat_id = self.current_chat_id(topic.into()).await?;
 
         if let Some(target) = reply {
             let valid_ops = self.valid_chat_ops(chat_id).await?;
@@ -1406,6 +1595,11 @@ impl Node {
             }
             .validate(&valid_ops)?;
         }
+
+        let reply = match reply {
+            Some(target) => Some(self.op_reference(chat_id, target).await?),
+            None => None,
+        };
 
         let meta = if let Some(media) = media {
             Some(
@@ -1442,7 +1636,7 @@ impl Node {
         let topic = topic.into();
 
         let header = self
-            .publish(topic, Payload::Chat(ChatPayload::Message(message)), None)
+            .publish_chat(topic, ChatPayload::Message(message))
             .await?;
 
         Ok(header)
@@ -1466,11 +1660,16 @@ impl Node {
     pub async fn add_reaction(
         &self,
         topic: impl Into<ChatId>,
-        reaction: ChatReaction,
+        target: Hash,
+        emoji: Option<String>,
     ) -> anyhow::Result<Header> {
-        let topic = topic.into();
+        let topic = self.current_chat_id(topic.into()).await?;
+        let reaction = ChatReaction {
+            emoji,
+            target: self.op_reference(topic, target).await?,
+        };
         let header = self
-            .publish(topic, Payload::Chat(ChatPayload::Reaction(reaction)), None)
+            .publish_chat(topic, ChatPayload::Reaction(reaction))
             .await?;
 
         Ok(header)
@@ -1488,7 +1687,7 @@ impl Node {
         edit_hash: Hash,
         message: impl Into<String>,
     ) -> Result<Header, EditMessageError> {
-        let topic = topic.into();
+        let topic = self.current_chat_id(topic.into()).await?;
         let valid_ops = self.valid_chat_ops(topic).await?;
         let now = u64::from(p2panda_core::Timestamp::now());
         EditCandidate {
@@ -1500,17 +1699,103 @@ impl Node {
         .validate(&valid_ops)?;
 
         let header = self
-            .publish(
+            .publish_chat(
                 topic,
-                Payload::Chat(ChatPayload::EditMessage {
+                ChatPayload::EditMessage {
                     message: message.into(),
-                    edit_hash,
-                }),
-                None,
+                    target: self.op_reference(topic, edit_hash).await?,
+                },
             )
             .await?;
 
         Ok(header)
+    }
+
+    /// The stable reference to an operation we have processed in a chat, for
+    /// naming it in a payload.
+    pub async fn op_reference(
+        &self,
+        chat_id: impl Into<ChatId>,
+        hash: Hash,
+    ) -> anyhow::Result<OpReference> {
+        self.recorded_op_reference(chat_id.into().into(), hash)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no reference recorded for operation {hash}"))
+    }
+
+    /// The stable reference to an operation, `None` if we have not processed
+    /// it in `topic`.
+    pub async fn recorded_op_reference(
+        &self,
+        topic: TopicId,
+        hash: Hash,
+    ) -> anyhow::Result<Option<OpReference>> {
+        self.projection
+            .op_reference(topic, hash, HashFnId::ContentV1)
+            .await
+    }
+
+    /// The stable reference to every operation we have processed in `topic`.
+    pub async fn recorded_op_references(
+        &self,
+        topic: TopicId,
+    ) -> anyhow::Result<HashMap<Hash, OpReference>> {
+        let references = self.projection.op_references(topic).await?;
+        Ok(references
+            .into_iter()
+            .filter(|(_, reference)| reference.hash_fn == HashFnId::ContentV1)
+            .collect())
+    }
+
+    /// The operation `reference` names in a chat, if we have processed one:
+    /// the first of [`OpProjection::resolve_op_reference`] when it was
+    /// published into the chat repeatedly.
+    async fn resolve_op_reference(
+        &self,
+        chat_id: ChatId,
+        reference: &OpReference,
+    ) -> anyhow::Result<Option<Hash>> {
+        let resolved = self
+            .projection
+            .resolve_op_reference(chat_id.into(), reference)
+            .await?;
+        Ok(resolved.into_iter().next())
+    }
+
+    /// Publish any chat operation the way a message is published. For testing
+    /// how the receiving side handles one its author should not have sent.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn publish_chat_raw(
+        &self,
+        topic: impl Into<ChatId>,
+        payload: ChatPayload,
+    ) -> anyhow::Result<Header> {
+        self.publish_chat(topic.into(), payload).await
+    }
+
+    /// Publish a payload into our device group as written. For testing how
+    /// one written under other circumstances is processed.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn publish_device_group_raw(
+        &self,
+        payload: DeviceGroupPayload,
+    ) -> anyhow::Result<Header> {
+        self.publish(
+            self.device_group_topic(),
+            Payload::DeviceGroup(payload),
+            None,
+        )
+        .await
+    }
+
+    /// The operation each reference recorded in a chat names, as
+    /// [`Self::resolve_op_reference`] resolves it.
+    async fn referenced_ops(&self, chat_id: ChatId) -> anyhow::Result<HashMap<OpReference, Hash>> {
+        let mut referenced = HashMap::new();
+        for (hash, reference) in self.projection.op_references(chat_id.into()).await? {
+            referenced.entry(reference).or_insert(hash);
+        }
+        Ok(referenced)
     }
 
     /// Publish an edit without validating it. For testing the receiving-side
@@ -1520,17 +1805,16 @@ impl Node {
     pub async fn edit_message_raw(
         &self,
         topic: impl Into<ChatId>,
-        edit_hash: Hash,
+        target: OpReference,
         message: impl Into<String>,
     ) -> anyhow::Result<Header> {
         let header = self
-            .publish(
+            .publish_chat(
                 topic.into(),
-                Payload::Chat(ChatPayload::EditMessage {
+                ChatPayload::EditMessage {
                     message: message.into(),
-                    edit_hash,
-                }),
-                None,
+                    target,
+                },
             )
             .await?;
 
@@ -1550,7 +1834,7 @@ impl Node {
         topic: impl Into<ChatId>,
         target: Hash,
     ) -> Result<Header, DeleteMessageError> {
-        let topic = topic.into();
+        let topic = self.current_chat_id(topic.into()).await?;
         let ops = self.valid_chat_ops(topic).await?;
         let hashes = collect_deletable_edit_chain(&ops, &target)?;
         let now = u64::from(p2panda_core::Timestamp::now());
@@ -1562,12 +1846,13 @@ impl Node {
         }
         .validate(&ops)?;
 
+        let mut targets = BTreeSet::new();
+        for hash in hashes {
+            targets.insert(self.op_reference(topic, hash).await?);
+        }
+
         let header = self
-            .publish(
-                topic,
-                Payload::Chat(ChatPayload::DeleteMessage { hashes }),
-                None,
-            )
+            .publish_chat(topic, ChatPayload::DeleteMessage { targets })
             .await?;
 
         Ok(header)
@@ -1585,26 +1870,25 @@ impl Node {
         topic: impl Into<ChatId>,
         target: Hash,
     ) -> Result<Header, DeleteMessageError> {
-        let chat_id = topic.into();
+        let chat_id = self.current_chat_id(topic.into()).await?;
         let ops = self.valid_chat_ops(chat_id).await?;
         // Resolve to the original message when we can, but fall back to the raw
-        // target when its body is gone (already deleted for everyone) or never
-        // fetched — such an op isn't in `valid_chat_ops`, and delete-for-me should
-        // still just remove it locally instead of erroring. Pruning guarantees
-        // every edit in `ops` has its target, so resolution fails only when
-        // `target` itself is absent, leaving nothing to walk back through.
+        // target when its body is gone (already deleted for everyone) — such an
+        // op isn't in `valid_chat_ops`, and delete-for-me should still just
+        // remove it locally instead of erroring. Pruning guarantees every edit
+        // in `ops` has its target, so resolution fails only when `target`
+        // itself is absent, leaving nothing to walk back through.
         //
         // TODO: ACID: this is something to tighten up when revisiting tombstone logic.
-        let message_hash = resolve_message_root(&ops, &target).unwrap_or(target);
+        let root = resolve_message_root(&ops, &target).unwrap_or(target);
+        let message = self.op_reference(chat_id, root).await?;
+        let chat = self.projection.chat_ref(chat_id).await?;
 
         let header = self
             .publish(
                 self.device_group_topic(),
                 Payload::DeviceGroup(DeviceGroupPayload::DeleteForMe(
-                    crate::payload::DeleteForMePayload {
-                        chat_id,
-                        message_hash,
-                    },
+                    crate::payload::DeleteForMePayload { chat, message },
                 )),
                 Some(&format!("delete_message_for_me({:?})", chat_id.aliased())),
             )
@@ -1620,7 +1904,8 @@ impl Node {
         &self,
         chat_id: impl Into<ChatId>,
     ) -> anyhow::Result<HashMap<Hash, crate::stores::TombstoneReason>> {
-        self.projection.tombstones(chat_id.into().into()).await
+        let chat_id = self.current_chat_id(chat_id.into()).await?;
+        self.projection.tombstones(chat_id.into()).await
     }
 
     /// Publish a delete without validating it. For testing the receiving-side
@@ -1630,14 +1915,10 @@ impl Node {
     pub async fn delete_message_raw(
         &self,
         topic: impl Into<ChatId>,
-        hashes: BTreeSet<Hash>,
+        targets: BTreeSet<OpReference>,
     ) -> anyhow::Result<Header> {
         let header = self
-            .publish(
-                topic.into(),
-                Payload::Chat(ChatPayload::DeleteMessage { hashes }),
-                None,
-            )
+            .publish_chat(topic.into(), ChatPayload::DeleteMessage { targets })
             .await?;
 
         Ok(header)
@@ -1652,6 +1933,7 @@ impl Node {
     pub(crate) async fn valid_chat_ops(&self, topic: ChatId) -> anyhow::Result<ValidChatOps> {
         let log_id = LogId::from(topic);
         let authors = self.op_store.get_authors(log_id).await?;
+        let referenced = self.referenced_ops(topic).await?;
 
         let mut ops = std::collections::HashMap::new();
         for author in authors {
@@ -1662,21 +1944,17 @@ impl Node {
                 let Ok(Payload::Chat(chat)) = Payload::try_from_body(body) else {
                     continue;
                 };
-                let kind = match chat {
-                    ChatPayload::Message(m) => ChatOpKind::Message { reply: m.reply() },
-                    ChatPayload::EditMessage { edit_hash, .. } => ChatOpKind::Edit(edit_hash),
-                    ChatPayload::DeleteMessage { hashes } => ChatOpKind::Delete(hashes),
-                    _ => ChatOpKind::Other,
-                };
-                ops.insert(
-                    op.header.hash(),
-                    ChatOp {
-                        author: DeviceId::from(op.header.verifying_key),
-                        timestamp: op.header.extensions.timestamp().into(),
-                        seq_num: op.header.seq_num,
-                        kind,
-                    },
-                );
+                if let Some(chat_op) = chat_op(&referenced, &op.header, chat) {
+                    ops.insert(op.header.hash(), chat_op);
+                }
+            }
+        }
+        for (header, chat) in self.preaccept_chat_ops(topic).await? {
+            let Some(chat) = chat else {
+                continue;
+            };
+            if let Some(chat_op) = chat_op(&referenced, &header, chat) {
+                ops.insert(header.hash(), chat_op);
             }
         }
 
@@ -1704,16 +1982,20 @@ impl Node {
                 let Ok(Some(body)) = &op.body else {
                     continue;
                 };
-                let Ok(Payload::Chat(ChatPayload::EditMessage { message, edit_hash })) =
+                let Ok(Payload::Chat(ChatPayload::EditMessage { message, .. })) =
                     Payload::try_from_body(body)
                 else {
                     continue;
                 };
                 let op_hash = op.header.hash();
-                if valid_ops.contains(&op_hash) {
+                if let Some(ChatOp {
+                    kind: ChatOpKind::Edit(target),
+                    ..
+                }) = valid_ops.get(&op_hash)
+                {
                     edits.push(crate::chat::ValidEdit {
                         op_hash,
-                        target: edit_hash,
+                        target: *target,
                         text: message,
                     });
                 }
@@ -1908,13 +2190,11 @@ impl Node {
         Ok(())
     }
 
-    /// Register the shared, idempotent state for a contact identified by their
-    /// device pubkey:
-    /// - register the contact as a bootstrap peer, and
-    /// - stop restoring their inbox our own request was sent to.
+    /// Register a contact, identified by their device pubkey, as a bootstrap
+    /// peer. Safe to call repeatedly.
     ///
-    /// Safe to call repeatedly, so both the initiating `add_contact` path and the
-    /// inbox request/ack handlers can call it.
+    /// The inbox our own request was sent to stays until the contact is
+    /// recorded: what we write before that still goes into our preaccept log.
     pub(crate) async fn establish_contact(&self, device_id: DeviceId) -> Result<(), Error> {
         // Register the contact as a bootstrap so p2panda discovery can reach it
         // directly over the internet (relay + pkarr), rather than depending on a
@@ -1922,10 +2202,6 @@ impl Node {
         self.register_bootstrap_node(*device_id)
             .await
             .map_err(|e| Error::RegisterBootstrap(e.to_string()))?;
-        self.local_store
-            .remove_requested_inbox_topics_of(device_id)
-            .await
-            .map_err(|e| Error::RemoveActiveInbox(format!("{e}")))?;
         Ok(())
     }
 
@@ -1948,14 +2224,12 @@ impl Node {
             return Err(AddContactError::CannotAddSelf);
         }
 
-        let direct_chat_topic_id = self.direct_chat_topic(FakeAgentId::from(contact.device_pubkey));
-
         // If they're already a contact, or we're still serving a contact request
         // to this device, don't publish a duplicate request or pending marker.
         // Return the existing direct-chat topic id so the caller can navigate
         // there. Once a request expired unanswered, a new scan starts a fresh
-        // exchange; the old reply inbox stays, so a late acceptance of the old
-        // request still lands.
+        // exchange, which replaces the old request: only an acceptance on the
+        // new reply topic counts, and one of the old request is ignored.
         if self
             .is_accepted_contact(contact.device_pubkey)
             .await
@@ -1966,7 +2240,11 @@ impl Node {
                 .await
                 .map_err(|e| Error::GetActiveInboxes(e.to_string()))?
         {
-            return Ok(AddContactResult::AlreadyRequested(direct_chat_topic_id));
+            let direct_chat_id = self
+                .known_direct_chat_id(contact.device_pubkey)
+                .await
+                .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
+            return Ok(AddContactResult::AlreadyRequested(direct_chat_id));
         }
 
         // Register the scanned contact as a bootstrap so p2panda discovery can
@@ -2062,21 +2340,31 @@ impl Node {
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
 
-        self.publish(
-            inbox_topic.topic,
-            Payload::Inbox(InboxPayload::ContactRequest {
-                profile,
-                keybundle,
-                agent_id: self.agent_id(),
-                reply_topic: reply_inbox.topic.clone(),
-            }),
-            Some(&format!(
-                "add_contact/contact_request({:?})",
-                contact.device_pubkey.aliased()
-            )),
-        )
-        .await
-        .map_err(|e| Error::AuthorOperation(e.to_string()))?;
+        // No space exists until the request is accepted.
+        let direct_chat_topic_id =
+            crate::pending_direct_chat_id(self.device_id(), contact.device_pubkey);
+
+        let request = self
+            .sealed_payload(
+                inbox_topic.topic,
+                contact.device_pubkey,
+                &InboxPlaintext::ContactRequest {
+                    profile,
+                    keybundle,
+                    agent_id: self.agent_id(),
+                    reply_topic: reply_inbox.topic.clone(),
+                    expires_at: u64::from(p2panda_core::Timestamp::now())
+                        + self
+                            .config
+                            .contact_code_expiry
+                            .num_microseconds()
+                            .unwrap_or(0) as u64,
+                },
+            )
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
+        self.publish_contact_exchange(inbox_topic.topic, request)
+            .await
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
 
         // Our request lives only on this (possibly shared) inbox, so we keep
         // serving it across restarts — but only until the owner accepts or the
@@ -2119,6 +2407,7 @@ impl Node {
     pub(crate) async fn publish_add_contact(
         &self,
         agent_id: AgentId,
+        peer: DeviceId,
         direct_chat_topic_id: ChatId,
     ) -> Result<(), Error> {
         self.publish(
@@ -2126,6 +2415,7 @@ impl Node {
             Payload::DeviceGroup(DeviceGroupPayload::AddContact {
                 agent_id,
                 direct_chat_topic_id,
+                device_pubkey: peer,
             }),
             Some(&format!("add_contact({:?})", agent_id.aliased())),
         )
@@ -2139,10 +2429,11 @@ impl Node {
     /// accepting now performs the network establishment we deliberately deferred
     /// — registering the requester as a bootstrap node and subscribing to their
     /// topics — replies with our profile (which also signals acceptance so the
-    /// requester can complete their side), publishes the contact marker, and
-    /// creates the shared direct-chat space.
+    /// requester can complete their side), creates the space of the direct
+    /// chat with the two of us in it, and publishes the contact marker.
+    /// Returns that space, which the chat goes by from now on.
     #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, fields(me = ?self.device_id().aliased())))]
-    pub async fn accept_contact(&self, agent_id: AgentId) -> Result<(), AddContactError> {
+    pub async fn accept_contact(&self, agent_id: AgentId) -> Result<DirectChatId, AddContactError> {
         // The requester's device was mapped to their agent_id when the request
         // arrived; recover it to establish their network presence.
         let device_pubkey = self
@@ -2156,7 +2447,51 @@ impl Node {
                     agent_id.aliased()
                 ))
             })?;
+        if !self
+            .projection
+            .can_accept_request(self.device_id(), device_pubkey)
+            .await
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?
+        {
+            return Err(AddContactError::CreateDirectChat(format!(
+                "the contact request of agent {:?} was replaced by ours",
+                agent_id.aliased()
+            )));
+        }
+
+        // An acceptance that is sent again has to name the same space.
+        let _accepting = self.contact_acceptance.lock().await;
+        let accepted = self
+            .projection
+            .accepted_direct_chat(device_pubkey)
+            .await
+            .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
+        let is_contact = self
+            .is_accepted_contact(device_pubkey)
+            .await
+            .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
+        // When our requests crossed, only one of us two accepts, so that only
+        // one space gets created.
+        let crossed = self
+            .projection
+            .requests_crossed(self.device_id(), device_pubkey)
+            .await
+            .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
+        if accepted.is_none() && crossed && !self.answers_crossed_requests_with(device_pubkey) {
+            return Err(AddContactError::CreateDirectChat(format!(
+                "the contact request of agent {:?} crossed ours, and is theirs to answer",
+                agent_id.aliased()
+            )));
+        }
         self.establish_contact(device_pubkey).await?;
+        let direct_chat_topic = match accepted {
+            Some(space) if is_contact => return Ok(space),
+            Some(space) => space,
+            None => self
+                .create_direct_chat_space(device_pubkey)
+                .await
+                .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?,
+        };
 
         // Reply to the requester with our profile over their private reply
         // topic. This is the point at which we first disclose our profile and
@@ -2166,7 +2501,7 @@ impl Node {
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?
         {
-            self.reply_to_contact_request(reply_topic, device_pubkey)
+            self.reply_to_contact_request(reply_topic, device_pubkey, direct_chat_topic)
                 .await?;
         } else {
             tracing::warn!(
@@ -2175,18 +2510,56 @@ impl Node {
             );
         }
 
-        let fake_agent_id = FakeAgentId::from(device_pubkey);
-        self.publish_add_contact(agent_id, self.direct_chat_topic(fake_agent_id))
-            .await?;
-
-        self.create_direct_chat_space(fake_agent_id)
+        self.complete_acceptance_in(device_pubkey, agent_id, direct_chat_topic)
             .await
             .map_err(|e| AddContactError::CreateDirectChat(e.to_string()))?;
+        Ok(direct_chat_topic)
+    }
 
-        // Messages the requester sent before acceptance were processed but
-        // deliberately not acked; now that they are a contact, cover them.
-        self.mark_ack_topic_dirty(self.direct_chat_topic(fake_agent_id));
+    /// Finish the exchange once the contact request between us and `peer` is
+    /// accepted, whoever accepted: join the space the acceptor created for
+    /// our direct chat, record them as a contact, and show up in the chat.
+    ///
+    /// Recording the contact is what marks this as done. Until then it runs
+    /// again whenever the acceptance is reduced and on every start, so one
+    /// that was interrupted is finished later.
+    pub(crate) async fn complete_accepted_request(
+        &self,
+        peer: DeviceId,
+        agent_id: AgentId,
+    ) -> anyhow::Result<()> {
+        let Some(direct_chat_id) = self.projection.accepted_direct_chat(peer).await? else {
+            anyhow::bail!(
+                "the acceptance of {:?} names no usable space",
+                peer.aliased()
+            );
+        };
+        self.complete_acceptance_in(peer, agent_id, direct_chat_id)
+            .await
+    }
 
+    async fn complete_acceptance_in(
+        &self,
+        peer: DeviceId,
+        agent_id: AgentId,
+        direct_chat_id: DirectChatId,
+    ) -> anyhow::Result<()> {
+        let _completing = self.accept_completion.lock().await;
+        if !self.accepted_contact_agent_ids().await?.contains(&agent_id) {
+            self.join_space(direct_chat_id).await?;
+            self.publish_add_contact(agent_id, peer, direct_chat_id)
+                .await?;
+            // Our admission may have been processed before the contact was recorded.
+            self.spawn_missing_profile_push(direct_chat_id);
+            // Messages they sent before we recorded the acceptance were processed
+            // but dropped by the ack filter; now that they are a contact, cover them.
+            self.mark_ack_topic_dirty(direct_chat_id);
+        }
+        // Only now that we write into the space do we stop serving the inbox
+        // our own request and preaccept log were sent to.
+        self.local_store
+            .remove_requested_inbox_topics_of(peer)
+            .await?;
         Ok(())
     }
 
@@ -2198,7 +2571,7 @@ impl Node {
             .await
     }
 
-    /// Scan our advertised inbox logs for a pending [`InboxPayload::ContactRequest`]
+    /// Scan our advertised inbox logs for a pending [`InboxPlaintext::ContactRequest`]
     /// from `agent_id`'s `device_id` and return its private reply topic, so [`Self::accept_contact`]
     /// can send our acceptance there. Returns `None` if no matching request is stored.
     async fn find_contact_request_reply_topic(
@@ -2213,14 +2586,17 @@ impl Node {
         // have would take it over: such a request is not answered.
         let mut latest = None;
         for inbox in self.local_store.get_advertised_inbox_topics().await? {
-            let log_id = LogId::from_topic(*inbox.topic);
+            let log_id = crate::topic::contact_requests_log_id(*inbox.topic);
             for op in self.op_store.get_log(&device_id, &log_id, None).await? {
                 let Ok(Some(body)) = op.body else { continue };
-                let Ok(Payload::Inbox(InboxPayload::ContactRequest {
+                let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(&body) else {
+                    continue;
+                };
+                let Ok(InboxPlaintext::ContactRequest {
                     agent_id: req_agent,
                     reply_topic,
                     ..
-                })) = Payload::try_from_body(&body)
+                }) = self.open_sealed_payload(*inbox.topic, device_id, &sealed)
                 else {
                     continue;
                 };
@@ -2246,6 +2622,7 @@ impl Node {
         &self,
         reply_topic: Topic<kind::Inbox>,
         requester: DeviceId,
+        direct_chat_id: DirectChatId,
     ) -> Result<(), Error> {
         let Some(profile) = self
             .my_profile()
@@ -2261,17 +2638,21 @@ impl Node {
             .keybundle()
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-        self.publish(
-            reply_topic,
-            Payload::Inbox(InboxPayload::ContactRequestAccept {
-                profile,
-                keybundle,
-                agent_id: self.agent_id(),
-            }),
-            Some("reply_to_contact_request"),
-        )
-        .await
-        .map_err(|e| Error::AuthorOperation(e.to_string()))?;
+        let accept = self
+            .sealed_payload(
+                reply_topic,
+                requester,
+                &InboxPlaintext::ContactRequestAccept {
+                    profile,
+                    keybundle,
+                    agent_id: self.agent_id(),
+                    direct_chat_id,
+                },
+            )
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
+        self.publish_contact_exchange(reply_topic, accept)
+            .await
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
         // Only once published: a saved reply topic is no longer answered, so
         // saving it first would leave a retry after a failed publish silent.
         if let Err(err) = self
@@ -2333,9 +2714,14 @@ impl Node {
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?
         {
-            self.online_peers
-                .leave(*self.direct_chat_topic(FakeAgentId::from(device_id)))
-                .await;
+            if let Some(direct_chat_id) = self
+                .projection
+                .accepted_direct_chat(device_id)
+                .await
+                .map_err(|e| Error::AuthorOperation(e.to_string()))?
+            {
+                self.online_peers.leave(*direct_chat_id).await;
+            }
             self.online_peers.forget(device_id);
         }
 
@@ -2368,9 +2754,16 @@ impl Node {
                 .await
                 .map_err(|e| Error::AuthorOperation(e.to_string()))?
             {
-                self.join_presence(self.direct_chat_topic(FakeAgentId::from(device_id)))
+                if let Some(direct_chat_id) = self
+                    .projection
+                    .accepted_direct_chat(device_id)
                     .await
-                    .map_err(|e| Error::InitializeTopic(e.to_string()))?;
+                    .map_err(|e| Error::AuthorOperation(e.to_string()))?
+                {
+                    self.join_presence(direct_chat_id)
+                        .await
+                        .map_err(|e| Error::InitializeTopic(e.to_string()))?;
+                }
             }
             // Profile updates skipped them while they were blocked.
             let direct_chat = self
@@ -2404,11 +2797,29 @@ impl Node {
     ) -> Result<(), Error> {
         use crate::payload::ReadMessagesPayload;
 
+        let chat_id = self
+            .current_chat_id(chat_id)
+            .await
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
+        let mut messages = Vec::with_capacity(message_hashes.len());
+        for hash in message_hashes {
+            let reference = self
+                .recorded_op_reference(chat_id.into(), hash)
+                .await
+                .map_err(|e| Error::AuthorOperation(e.to_string()))?;
+            messages.extend(reference);
+        }
+        let chat = self
+            .projection
+            .chat_ref(chat_id)
+            .await
+            .map_err(|e| Error::AuthorOperation(e.to_string()))?;
+
         self.publish(
             self.device_group_topic(),
             Payload::DeviceGroup(DeviceGroupPayload::ReadMessages(ReadMessagesPayload {
-                chat_id,
-                message_hashes,
+                chat,
+                messages,
             })),
             Some(&format!("mark_messages_read({:?})", chat_id.aliased())),
         )
@@ -2486,7 +2897,7 @@ impl Node {
         for agent_id in self.accepted_contact_agent_ids().await? {
             for device_id in self.projection.lookup_devices_by_agent_id(agent_id).await? {
                 if !self.projection.is_author_blocked(&device_id).await? {
-                    chat_ids.push(self.direct_chat_topic(FakeAgentId::from(device_id)));
+                    chat_ids.extend(self.projection.accepted_direct_chat(device_id).await?);
                 }
             }
         }
@@ -2586,6 +2997,30 @@ impl Node {
             }
         }
 
+        for peer in self.projection.accepted_direct_chat_peers().await? {
+            self.spawn_complete_accepted_request(peer).await?;
+        }
+        // Crossed requests we were to answer, and did not get to.
+        for peer in self.projection.unaccepted_request_peers().await? {
+            self.answer_crossed_requests_with(peer).await?;
+        }
+        for peer in self.projection.preaccept_peers().await? {
+            self.spawn_preaccept_replay(peer);
+        }
+
+        // Chats we were admitted to without getting to push our profile.
+        match self.profile_chats().await {
+            Ok(chat_ids) => {
+                for chat_id in chat_ids {
+                    self.spawn_missing_profile_push(chat_id);
+                }
+            }
+            Err(err) => {
+                error!(?err, "failed to look up the chats my profile goes to");
+                failures += 1;
+            }
+        }
+
         match self.chat_topics().await {
             Ok(chat_ids) => {
                 for chat_id in chat_ids {
@@ -2603,9 +3038,9 @@ impl Node {
 
         // The device group is a space we own: created on this node's first
         // startup (with this device as its only member, for now) and rejoined
-        // on every later one, so publishes into it always find it subscribed.
+        // on every one, so publishes into it always find it subscribed.
         if let Err(err) = self
-            .register_and_create_space(self.device_group_topic())
+            .register_and_join_space(self.device_group_topic())
             .await
         {
             error!(?err, "failed to initialize the device group space");
@@ -2983,7 +3418,7 @@ mod blob_load_tests {
             .initiate_and_establish_contact(&bobbi)
             .await
             .unwrap();
-        let chat = alice.direct_chat_with(&bobbi);
+        let chat = alice.direct_chat_with(&bobbi).await;
 
         let bytes = rand::random::<[u8; 1024]>().to_vec();
         let photo = OutgoingMedia::Photos {
@@ -3102,15 +3537,21 @@ mod forged_contact_request_tests {
         let alice_inbox =
             InboxTopic::from_nonce(&qr.device_pubkey, &qr.inbox_nonce, chrono::Utc::now());
         mallory
-            .publish(
+            .publish_contact_exchange(
                 alice_inbox.topic,
-                Payload::Inbox(InboxPayload::ContactRequest {
-                    profile: mallory.my_profile().await.unwrap().unwrap(),
-                    keybundle: mallory.keybundle().await.unwrap(),
-                    agent_id: bobbi.agent_id(),
-                    reply_topic: Topic::inbox(),
-                }),
-                None,
+                mallory
+                    .sealed_payload(
+                        alice_inbox.topic,
+                        qr.device_pubkey,
+                        &InboxPlaintext::ContactRequest {
+                            profile: mallory.my_profile().await.unwrap().unwrap(),
+                            keybundle: mallory.keybundle().await.unwrap(),
+                            agent_id: bobbi.agent_id(),
+                            reply_topic: Topic::inbox(),
+                            expires_at: u64::MAX,
+                        },
+                    )
+                    .unwrap(),
             )
             .await
             .unwrap();
@@ -3157,15 +3598,21 @@ mod forged_contact_request_tests {
             InboxTopic::from_nonce(&qr.device_pubkey, &qr.inbox_nonce, chrono::Utc::now());
         mallory.initialize_stream(*alice_inbox.topic).await.unwrap();
         mallory
-            .publish(
+            .publish_contact_exchange(
                 alice_inbox.topic,
-                Payload::Inbox(InboxPayload::ContactRequest {
-                    profile: mallory.my_profile().await.unwrap().unwrap(),
-                    keybundle: mallory.keybundle().await.unwrap(),
-                    agent_id: mallory.agent_id(),
-                    reply_topic: alice_inbox.topic,
-                }),
-                None,
+                mallory
+                    .sealed_payload(
+                        alice_inbox.topic,
+                        qr.device_pubkey,
+                        &InboxPlaintext::ContactRequest {
+                            profile: mallory.my_profile().await.unwrap().unwrap(),
+                            keybundle: mallory.keybundle().await.unwrap(),
+                            agent_id: mallory.agent_id(),
+                            reply_topic: alice_inbox.topic,
+                            expires_at: u64::MAX,
+                        },
+                    )
+                    .unwrap(),
             )
             .await
             .unwrap();
@@ -3194,6 +3641,117 @@ mod forged_contact_request_tests {
     }
 }
 
+fn chat_op(
+    referenced: &HashMap<OpReference, Hash>,
+    header: &Header,
+    payload: ChatPayload,
+) -> Option<ChatOp> {
+    Some(ChatOp {
+        author: DeviceId::from(header.verifying_key),
+        timestamp: header.extensions.timestamp().into(),
+        seq_num: header.seq_num,
+        kind: chat_op_kind(referenced, payload)?,
+    })
+}
+
+/// The facts validation needs about a chat payload, with the operations it
+/// refers to resolved through `referenced`. `None` for an edit or delete whose
+/// target we don't know: it can't be valid.
+fn chat_op_kind(
+    referenced: &HashMap<OpReference, Hash>,
+    payload: ChatPayload,
+) -> Option<ChatOpKind> {
+    Some(match payload {
+        ChatPayload::Message(m) => ChatOpKind::Message {
+            reply: m.reply().and_then(|target| referenced.get(target).copied()),
+        },
+        ChatPayload::EditMessage { target, .. } => ChatOpKind::Edit(*referenced.get(&target)?),
+        ChatPayload::DeleteMessage { targets } => ChatOpKind::Delete(
+            targets
+                .iter()
+                .map(|target| referenced.get(target).copied())
+                .collect::<Option<_>>()?,
+        ),
+        _ => ChatOpKind::Other,
+    })
+}
+
 fn space_group_id(topic: TopicId) -> p2panda::spaces::GroupId {
     p2panda::spaces::space_group_id(p2panda::spaces::SpaceId::from(*topic.as_bytes()))
+}
+
+#[cfg(test)]
+mod own_sealed_payload_tests {
+    use crate::contact::InboxTopic;
+    use crate::mailbox::MailboxOperation;
+    use crate::testing::*;
+    use crate::*;
+    use mailbox_client::backends::mem::MemMailbox;
+
+    async fn own_inbox_messages(
+        node: &TestNode,
+        topic: Topic<topic::kind::Inbox>,
+    ) -> Vec<InboxPlaintext> {
+        let log_id = crate::topic::contact_requests_log_id(*topic);
+        let ops = node
+            .op_store
+            .get_log(&node.device_id(), &log_id, None)
+            .await
+            .unwrap();
+        let mut messages = vec![];
+        for op in ops {
+            let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(&op.body.unwrap().unwrap())
+            else {
+                panic!("not an inbox message");
+            };
+            messages.push(
+                node.open_sealed_payload(*topic, node.device_id(), &sealed)
+                    .unwrap(),
+            );
+        }
+        messages
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn both_sides_open_the_inbox_messages_they_sent() {
+        let mailbox = MemMailbox::<MailboxOperation>::new();
+        let config = NodeConfig::testing().no_p2p().no_blob_sync();
+        let alice = TestNode::new(config.clone(), "alice")
+            .await
+            .add_mailbox_client(mailbox.client())
+            .await;
+        let bobbi = TestNode::new(config, "bobbi")
+            .await
+            .add_mailbox_client(mailbox.client())
+            .await;
+        let bobbi_device_id = bobbi.device_id();
+
+        let qr = alice.create_add_contact_qr_code().await.unwrap();
+        bobbi.add_contact(qr.clone()).await.unwrap();
+        let alice_inbox =
+            InboxTopic::from_nonce(&qr.device_pubkey, &qr.inbox_nonce, chrono::Utc::now());
+        let requests = own_inbox_messages(&bobbi, alice_inbox.topic).await;
+        let [InboxPlaintext::ContactRequest { reply_topic, .. }] = requests.as_slice() else {
+            panic!("bobbi should open exactly its own request, got {requests:?}");
+        };
+
+        PollConfig::default()
+            .wait_for(|| async {
+                match alice.lookup_contact(bobbi_device_id).await.unwrap() {
+                    Some(_) => Ok(()),
+                    None => Err("alice hasn't received bobbi's request yet"),
+                }
+            })
+            .await
+            .unwrap();
+        alice.accept_contact(bobbi.agent_id()).await.unwrap();
+        let accepts = own_inbox_messages(&alice, *reply_topic).await;
+        assert!(
+            matches!(
+                accepts.as_slice(),
+                [InboxPlaintext::ContactRequestAccept { .. }]
+            ),
+            "alice should open exactly its own accept, got {accepts:?}"
+        );
+    }
 }

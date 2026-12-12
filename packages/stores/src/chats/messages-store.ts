@@ -5,14 +5,15 @@ import { ContactsStore } from '../contacts/contacts-store';
 import { MessageAckStore } from '../message-acks/message-ack-store';
 import { LogsStore } from '../p2panda/logs-store';
 import {
+	OpReference,
 	SimplifiedHeader,
 	SimplifiedOperation,
+	opReferenceKey,
 } from '../p2panda/simplified-types';
 import { AgentId, DeviceId, Hash, LogId } from '../p2panda/types';
 import { TombstoneStore } from '../tombstones/tombstone-store';
 import {
 	ChatId,
-	ChatReaction,
 	MessageDeliveryStatus,
 	MessageDisplay,
 	MessageVersion,
@@ -24,6 +25,7 @@ import {
 	mediaBundleToAttachment,
 } from '../types';
 import { orderEventsAscending } from '../utils/group-events-in-days';
+import { chatIdOf } from './chat-ref';
 import { type IMessagesClient } from './messages-client';
 import { dropOpsAuthoredWhileNotAMember } from './op-visibility';
 import { type MessageReply } from './replies';
@@ -66,6 +68,14 @@ export type Bodyless = {
 	seqNum: number;
 };
 
+/** What a direct chat holds from before its contact request was accepted. */
+export interface PreacceptSource {
+	/** The operations of both sides' preaccept logs. */
+	ops: () => ReactivePromise<SimplifiedOperation<Payload>[]>;
+	/** Whether the peer's contact request to us is still unanswered. */
+	requestUnanswered: () => ReactivePromise<boolean>;
+}
+
 // The messages of a single chat, direct or group alike: the message log with
 // reactions and read-tracking, plus the actions to publish into it.
 export class MessagesStore {
@@ -79,18 +89,43 @@ export class MessagesStore {
 		public readOnly: () => ReactivePromise<boolean>,
 		/** The chat's group-control ops, which decide when we were a member. */
 		public controlOps: () => ReactivePromise<SimplifiedOperation<Payload>[]>,
+		/** Set for a direct chat, whose first operations sit in preaccept logs. */
+		public preaccept?: PreacceptSource,
 	) {}
 
-	opsByTimestamp = reactive(async () => {
+	private preacceptOps = reactive(async () =>
+		this.preaccept === undefined ? [] : await this.preaccept.ops(),
+	);
+
+	/** Whether messages can be deleted: not those of a contact request we have
+	 * not answered yet. */
+	canDelete = reactive(
+		async () =>
+			this.preaccept === undefined ||
+			!(await this.preaccept.requestUnanswered()),
+	);
+
+	/** The chat's own logs and, in a direct chat, what was written before its
+	 * contact request was accepted. A preaccept operation republished into the
+	 * chat keeps its reference, and counts once, as the chat's copy. */
+	ops = reactive(async () => {
 		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
-		return Object.values(logs)
-			.flat()
-			.sort(
-				(a, b) =>
-					a.header.timestamp - b.header.timestamp ||
-					a.hash.localeCompare(b.hash),
-			);
+		return withPreacceptOps(
+			Object.values(logs).flat(),
+			await this.preacceptOps(),
+		);
 	});
+
+	private devices = reactive(
+		async () => new Set((await this.ops()).map(op => op.header.verifying_key)),
+	);
+
+	opsByTimestamp = reactive(async () =>
+		[...(await this.ops())].sort(
+			(a, b) =>
+				a.header.timestamp - b.header.timestamp || a.hash.localeCompare(b.hash),
+		),
+	);
 
 	opsAuthoredWhileAMember = reactive(async () =>
 		dropOpsAuthoredWhileNotAMember(
@@ -103,9 +138,8 @@ export class MessagesStore {
 	/** The chat's visible ops, each after the ops it references. Reactions sit at
 	 * the end, so this is an order to apply them in, not to display them in. */
 	causalOps = reactive(async () => {
-		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
 		const deviceAgents = await this.contactsStore.agentsForDevices(
-			new Set(Object.keys(logs)),
+			await this.devices(),
 		);
 		return opsInCausalOrder(
 			await this.dropOpsAuthoredWhileBlocked(
@@ -116,11 +150,10 @@ export class MessagesStore {
 	});
 
 	messages = reactive(async () => {
-		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
 		const causalOps = await this.causalOps();
 		const tombstones = await this.tombstoneStore.tombstones(this.chatId);
 		const deviceAgents = await this.contactsStore.agentsForDevices(
-			new Set(Object.keys(logs)),
+			await this.devices(),
 		);
 		const deviceNames = await this.deviceNames();
 		const myDeviceId = await this.contactsStore.myDeviceId();
@@ -130,8 +163,20 @@ export class MessagesStore {
 			deviceAgents,
 			deviceNames,
 		);
+		const preacceptHashes = new Set(
+			(await this.preacceptOps()).map(op => op.hash),
+		);
 		for (const message of Object.values(messages)) {
 			if (message.author !== myDeviceId) continue;
+			if (preacceptHashes.has(message.hash)) {
+				message.deliveryStatus =
+					await this.messageAckStore.preacceptDeliveryStatus(
+						message.author,
+						message.logId,
+						message.seqNum,
+					);
+				continue;
+			}
 			message.deliveryStatus = await this.messageAckStore.deliveryStatus(
 				this.chatId,
 				message.author,
@@ -186,9 +231,8 @@ export class MessagesStore {
 	/** Profile name of each device that has authored in this chat, for the
 	 * devices whose author's profile is known. */
 	deviceNames = reactive(async (): Promise<Record<DeviceId, string>> => {
-		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
 		const deviceAgents = await this.contactsStore.agentsForDevices(
-			new Set(Object.keys(logs)),
+			await this.devices(),
 		);
 		const profiles = await this.contactsStore.profilesForAgents(
 			new Set(Object.values(deviceAgents)),
@@ -202,9 +246,8 @@ export class MessagesStore {
 	});
 
 	members = reactive(async (): Promise<Array<AgentId>> => {
-		const logs = await this.logsStore.logsForAllAuthors(this.chatId);
 		const deviceAgents = await this.contactsStore.agentsForDevices(
-			new Set(Object.keys(logs)),
+			await this.devices(),
 		);
 		return Array.from(new Set(Object.values(deviceAgents)));
 	});
@@ -229,15 +272,17 @@ export class MessagesStore {
 		const myDeviceGroupTopic =
 			await this.contactsStore.devicesStore.myDeviceGroupTopic();
 		const readHashes: Set<Hash> = new Set();
+		const referenced = referencedHashes(await this.causalOps());
 
 		for (const [_, ops] of Object.entries(myDeviceGroupTopic)) {
 			for (const op of ops) {
 				if (
 					op.body?.payload?.type === 'ReadMessages' &&
-					op.body.payload.payload.chat_id === this.chatId
+					chatIdOf(op.body.payload.payload.chat) === this.chatId
 				) {
-					for (const hash of op.body.payload.payload.message_hashes) {
-						readHashes.add(hash);
+					for (const message of op.body.payload.payload.messages) {
+						const hash = referenced[opReferenceKey(message)];
+						if (hash !== undefined) readHashes.add(hash);
 					}
 				}
 			}
@@ -290,8 +335,8 @@ export class MessagesStore {
 		await this.client.markMessagesRead(this.chatId, messageHashes);
 	}
 
-	async sendReaction(reaction: ChatReaction) {
-		await this.client.sendReaction(this.chatId, reaction);
+	async sendReaction(target: Hash, emoji: string | null) {
+		await this.client.sendReaction(this.chatId, target, emoji);
 	}
 
 	async toggleReaction(message: Message, emoji: string) {
@@ -299,7 +344,7 @@ export class MessagesStore {
 		const myAgentId = await this.contactsStore.myAgentId();
 		const newEmoji =
 			message.content.reactions[myAgentId] === emoji ? null : emoji;
-		await this.sendReaction({ target: message.hash, emoji: newEmoji });
+		await this.sendReaction(message.hash, newEmoji);
 	}
 
 	async editMessage(message: Message, newText: string): Promise<Hash> {
@@ -345,6 +390,24 @@ function blockedAt(history: BlockHistoryEvent[], timestamp: number): boolean {
 	return blocked;
 }
 
+/** `chatOps` and the `preacceptOps` that are not among them by reference. */
+export function withPreacceptOps(
+	chatOps: SimplifiedOperation<Payload>[],
+	preacceptOps: SimplifiedOperation<Payload>[],
+): SimplifiedOperation<Payload>[] {
+	const republished = new Set(
+		chatOps.flatMap(op => (op.reference ? [opReferenceKey(op.reference)] : [])),
+	);
+	return [
+		...chatOps,
+		...preacceptOps.filter(
+			op =>
+				op.reference === undefined ||
+				!republished.has(opReferenceKey(op.reference)),
+		),
+	];
+}
+
 /** Reactions go last because they carry no lamport to place them after their
  * target when the authors' clocks disagree. */
 export function opsInCausalOrder(
@@ -374,6 +437,36 @@ export function opsInCausalOrder(
 	];
 }
 
+function resolvesBefore(
+	a: SimplifiedOperation<Payload>,
+	b: SimplifiedOperation<Payload>,
+): boolean {
+	if (a.header.seq_num !== b.header.seq_num) {
+		return a.header.seq_num < b.header.seq_num;
+	}
+	return a.hash < b.hash;
+}
+
+/** The operation each reference names. When an operation was published
+ * repeatedly, the one with the lowest sequence number and then the lowest
+ * hash, as the backend resolves it. */
+function referencedHashes(
+	ops: SimplifiedOperation<Payload>[],
+): Record<string, Hash> {
+	const first: Record<string, SimplifiedOperation<Payload>> = {};
+	for (const op of ops) {
+		if (!op.reference) continue;
+		const key = opReferenceKey(op.reference);
+		const known = first[key];
+		if (known === undefined || resolvesBefore(op, known)) {
+			first[key] = op;
+		}
+	}
+	return Object.fromEntries(
+		Object.entries(first).map(([key, op]) => [key, op.hash]),
+	);
+}
+
 export function logsToMessages(
 	causalOps: SimplifiedOperation<Payload>[],
 	tombstones: Tombstones,
@@ -383,6 +476,9 @@ export function logsToMessages(
 	const messages: Record<Hash, Message | Bodyless> = {};
 	// Map of EditMessage -> the target they reference
 	const editTargets: Record<Hash, Hash> = {};
+	const referenced = referencedHashes(causalOps);
+	const resolve = (reference: OpReference): Hash | undefined =>
+		referenced[opReferenceKey(reference)];
 
 	const undecryptablePositions = new Set(
 		causalOps.filter(op => op.undecryptable).map(op => logPosition(op.header)),
@@ -431,8 +527,10 @@ export function logsToMessages(
 		if (body.type !== 'Chat') continue;
 
 		if (body.payload.type === 'Message') {
-			const quoteHash = body.payload.payload.reply
-				? walkToRoot(body.payload.payload.reply, editTargets)
+			const replyTarget =
+				body.payload.payload.reply && resolve(body.payload.payload.reply);
+			const quoteHash = replyTarget
+				? walkToRoot(replyTarget, editTargets)
 				: undefined;
 			let replyQuote: MessageReply | undefined;
 			if (quoteHash) {
@@ -488,10 +586,12 @@ export function logsToMessages(
 				replyQuote: replyQuote,
 			};
 		} else if (body.payload.type === 'Reaction') {
-			const { target, emoji } = body.payload.payload;
+			const { emoji } = body.payload.payload;
+			const target = resolve(body.payload.payload.target);
 			const agent = deviceAgents[author];
 			if (
 				agent !== undefined &&
+				target !== undefined &&
 				messages[target] &&
 				isMessage(messages[target]) &&
 				hasBody(messages[target].content)
@@ -512,7 +612,8 @@ export function logsToMessages(
 			// therefore render here. Once p2panda-spaces is integrated the
 			// frontend should consume validated logs (or mirror
 			// validate_edit) instead.
-			const target = body.payload.payload.edit_hash;
+			const target = resolve(body.payload.payload.target);
+			if (target === undefined) continue;
 			const root = walkToRoot(target, editTargets);
 			if (
 				messages[root] &&
@@ -528,8 +629,9 @@ export function logsToMessages(
 				});
 			}
 		} else if (body.payload.type === 'DeleteMessage') {
-			const hashes = body.payload.payload.hashes;
-			const deletes = hashes
+			const deletes = body.payload.payload.targets
+				.map(resolve)
+				.filter(hash => hash !== undefined)
 				.map(hash => messages[hash])
 				.filter(message => message !== undefined);
 			if (deletes.length === 0) {

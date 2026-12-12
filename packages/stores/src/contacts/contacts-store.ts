@@ -1,5 +1,6 @@
 import { type ReactivePromise, reactive, relay } from 'signalium';
 
+import { directChatIdOf } from '../chats/chat-ref';
 import { DevicesStore } from '../devices/devices-store';
 import { LogsStore } from '../p2panda/logs-store';
 import { SimplifiedOperation } from '../p2panda/simplified-types';
@@ -127,10 +128,10 @@ export class ContactsStore {
 		for (const [_, ops] of Object.entries(myDeviceGroupTopic)) {
 			for (const op of ops) {
 				if (op.body?.payload?.type === 'AddContact') {
-					const { agent_id, direct_chat_topic_id } = op.body.payload.payload;
+					const { agent_id, device_pubkey } = op.body.payload.payload;
 					contacts[agent_id] = {
 						agentId: agent_id,
-						chatId: direct_chat_topic_id,
+						chatId: directChatIdOf(device_pubkey),
 						addedTimestamp: op.header.timestamp,
 					};
 				}
@@ -244,8 +245,7 @@ export class ContactsStore {
 		for (const [_, ops] of Object.entries(myDeviceGroupTopic)) {
 			for (const op of ops) {
 				if (op.body?.payload?.type !== 'PendingContactRequest') continue;
-				const { device_pubkey, profile_name, direct_chat_topic_id } =
-					op.body.payload.payload;
+				const { device_pubkey, profile_name } = op.body.payload.payload;
 				const existing = latestByDevice[device_pubkey];
 				if (
 					existing === undefined ||
@@ -253,7 +253,7 @@ export class ContactsStore {
 				) {
 					latestByDevice[device_pubkey] = {
 						devicePubkey: device_pubkey,
-						chatId: direct_chat_topic_id,
+						chatId: directChatIdOf(device_pubkey),
 						timestamp: op.header.timestamp,
 						profileName: profile_name ?? '',
 					};
@@ -284,10 +284,6 @@ export class ContactsStore {
 
 		return rejected;
 	});
-
-	private directChatId = reactive(async (devicePubkey: DeviceId) =>
-		this.client.directChatId(devicePubkey),
-	);
 
 	contactRequests = reactive(async () => {
 		const activeInboxTopics = await this.activeInboxTopics();
@@ -323,9 +319,9 @@ export class ContactsStore {
 					// We have already accepted this contact request
 					if (contacts.includes(agentId)) continue;
 
-					// Mutual add: our own outgoing request to this device makes
-					// their request an implicit acceptance the node completes
-					// automatically — never surface it for a manual tap.
+					// Mutual add: we requested this device too. One of the two
+					// nodes accepts the other's request automatically, so never
+					// surface theirs for a manual tap.
 					if (outgoingDevices.has(operation.header.verifying_key)) continue;
 
 					// Time-based rejection: only filter if request was made BEFORE rejection
@@ -347,7 +343,7 @@ export class ContactsStore {
 						profile,
 						agentId,
 						devicePubkey: operation.header.verifying_key,
-						chatId: await this.directChatId(operation.header.verifying_key),
+						chatId: directChatIdOf(operation.header.verifying_key),
 						topicId,
 						timestamp: operation.header.timestamp,
 					};

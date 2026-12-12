@@ -1,5 +1,6 @@
 import { UnsubscribeFunction } from 'emittery';
 
+import { chatIdOf } from '../chats/chat-ref';
 import { ChatId, MessageAcks } from '../types';
 import { invokeAfterSetup } from '../utils/invoke-after-setup';
 import { onSystemEvent } from '../utils/system-events';
@@ -22,7 +23,7 @@ export class MessageAckClient implements IMessageAckClient {
 		handler: (acks: MessageAcks) => void,
 	): UnsubscribeFunction {
 		return onSystemEvent('MessageAcks', event => {
-			if (event.payload.topic === chatId) handler(event.payload.acks);
+			if (chatIdOf(event.payload.chat) === chatId) handler(event.payload.acks);
 		});
 	}
 }

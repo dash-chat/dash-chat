@@ -1,10 +1,7 @@
-use super::*;
-
 #[cfg(test)]
 mod tests {
     use crate::testing::*;
     use crate::*;
-    use p2panda::operation::LogId;
 
     fn forged_profile() -> Profile {
         Profile {

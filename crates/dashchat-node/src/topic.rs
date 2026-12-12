@@ -25,8 +25,6 @@
 
 use std::marker::PhantomData;
 
-use crate::{AgentId, FakeAgentId};
-
 use aliased::Aliasing;
 use p2panda::operation::LogId;
 use p2panda::{SigningKey, VerifyingKey};
@@ -168,6 +166,26 @@ pub fn application_log_id(topic: TopicId) -> LogId {
     p2panda::spaces::application_log_id(topic.into())
 }
 
+/// The path, within an inbox topic, of the sub-log each device writes its
+/// contact requests and acceptances to.
+pub const CONTACT_REQUESTS_LOG_PATH: &str = "/contact_requests/v1";
+
+/// The log [`CONTACT_REQUESTS_LOG_PATH`] names in the inbox `topic`.
+pub fn contact_requests_log_id(topic: TopicId) -> LogId {
+    LogId::from_topic_and_path(topic, CONTACT_REQUESTS_LOG_PATH)
+}
+
+/// The path, within an inbox topic, of the sub-log that holds what `sender`
+/// writes to the inbox's owner before the two are contacts.
+pub fn preaccept_log_path(sender: crate::DeviceId) -> String {
+    format!("/preaccept/v1/{}", sender.to_hex())
+}
+
+/// The log [`preaccept_log_path`] names in `inbox`.
+pub fn preaccept_log_id(inbox: Topic<kind::Inbox>, sender: crate::DeviceId) -> LogId {
+    LogId::from_topic_and_path(inbox.into(), &preaccept_log_path(sender))
+}
+
 impl From<Topic<kind::Chat>> for LogId {
     fn from(value: Topic<kind::Chat>) -> Self {
         application_log_id(value.into())
@@ -182,7 +200,7 @@ impl From<Topic<kind::DeviceGroup>> for LogId {
 
 impl From<Topic<kind::Inbox>> for LogId {
     fn from(value: Topic<kind::Inbox>) -> Self {
-        LogId::from_topic(value.into())
+        contact_requests_log_id(value.into())
     }
 }
 
@@ -225,7 +243,7 @@ impl<K: TopicKind> Topic<K> {
 
     pub fn alias_named(self, name: &str) -> Self {
         self.id.alias_named(name);
-        LogId::from_topic(self.id).alias_named(name);
+        contact_requests_log_id(self.id).alias_named(name);
         application_log_id(self.id).alias_named(name);
         self
     }
@@ -244,25 +262,8 @@ impl Topic<kind::Chat> {
         Self::new(*pk.as_bytes())
     }
 
-    pub fn direct_chat(mut pks: [FakeAgentId; 2]) -> Self {
-        pks.sort();
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(pks[0].as_bytes());
-        hasher.update(pks[1].as_bytes());
-        let pk = crate::util::clamp_to_ed25519_pubkey(hasher.finalize().into());
-        Self::new(*pk.as_bytes())
-    }
-
-    /// Instantiate a chat topic from a TopicId.
-    ///
-    /// This can fail if the topic id bytes do not actually represent a valid Ed25519 public key.
-    pub fn from_topic_id(topic_id: TopicId) -> anyhow::Result<Self> {
-        let verifying_key = VerifyingKey::from_bytes(topic_id.as_bytes())?;
-        Ok(Self::new(*verifying_key.as_bytes()))
-    }
-
-    pub fn to_group_pubkey(self) -> anyhow::Result<VerifyingKey> {
-        Ok(VerifyingKey::from_bytes(self.as_bytes())?)
+    pub fn from_topic_id(topic_id: TopicId) -> Self {
+        Self::new(*topic_id.as_bytes())
     }
 }
 
@@ -272,23 +273,8 @@ impl Topic<kind::Inbox> {
     }
 }
 
-impl Topic<kind::DeviceGroup> {
-    // TODO: use a random topic stored in LocalStore instead
-    pub fn device_group(agent_id: AgentId) -> Self {
-        let mut hasher = blake3::Hasher::new();
-        hasher.update(agent_id.as_bytes());
-        Self::new(hasher.finalize().into())
-    }
-}
-
 impl Topic<kind::Untyped> {
     /// Declare the actual type of an Untyped topic.
-    ///
-    /// This performs no validation of the underlying bytes against `K`'s
-    /// invariants. For kinds whose bytes must form a valid Ed25519 public key
-    /// (e.g. [`kind::Chat`]), prefer the fallible constructors
-    /// ([`Topic::<kind::Chat>::from_topic_id`]) so downstream code that relies
-    /// on that invariant can't be handed a malformed topic.
     pub fn upcast<K: TopicKind>(self) -> Topic<K> {
         Topic::new(*self.id.as_bytes())
     }
@@ -373,6 +359,28 @@ mod tests {
 
     const TOPIC_BYTES: [u8; 32] = [0xab; 32];
     const TOPIC_HEX: &str = "abababababababababababababababababababababababababababababababab";
+
+    #[test]
+    fn preaccept_log_id_is_one_per_sender_and_inbox() {
+        let device =
+            |n: u8| crate::DeviceId::from(SigningKey::from_bytes(&[n; 32]).verifying_key());
+        let (alice, bobbi) = (device(1), device(2));
+        let inbox = Topic::inbox();
+
+        assert_eq!(
+            preaccept_log_id(inbox, alice),
+            preaccept_log_id(inbox, alice)
+        );
+        assert_ne!(
+            preaccept_log_id(inbox, alice),
+            preaccept_log_id(inbox, bobbi)
+        );
+        assert_ne!(
+            preaccept_log_id(inbox, alice),
+            preaccept_log_id(Topic::inbox(), alice)
+        );
+        assert_ne!(preaccept_log_id(inbox, alice), LogId::from(inbox));
+    }
 
     #[test]
     fn upcast_preserves_bytes() {

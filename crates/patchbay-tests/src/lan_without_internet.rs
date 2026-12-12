@@ -65,7 +65,7 @@ async fn two_phones_become_contacts_and_chat(wifi: Wifi) -> anyhow::Result<()> {
         .initiate_and_establish_contact(&bobbi)
         .await?;
     eprintln!("{wifi:?}: contacts after {:?}", asked.elapsed());
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
 
     for round in 0..5 {
         for (sender, receiver) in [(&alice, &bobbi), (&bobbi, &alice)] {
@@ -83,7 +83,7 @@ async fn two_phones_become_contacts_and_chat(wifi: Wifi) -> anyhow::Result<()> {
 
 async fn a_photo_reaches_the_other_phone(wifi: Wifi) -> anyhow::Result<()> {
     let (_lab, alice, bobbi) = wifi_network_with_two_contacts(wifi).await?;
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
 
     let sent = Instant::now();
     alice

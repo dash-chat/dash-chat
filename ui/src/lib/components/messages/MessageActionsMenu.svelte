@@ -46,6 +46,7 @@
 
 	const store: MessagesStore = getContext('messages-store');
 	const readOnly = useReactivePromise(store.readOnly);
+	const canDelete = useReactivePromise(store.canDelete);
 
 	const canEdit = $derived(canEditMessage(message, myDeviceId));
 	const canCopy = $derived(canCopyMessage(message));
@@ -82,16 +83,20 @@
 			data-testid="message-action-copy"
 		/>
 	{/if}
-	<ListAction
-		title={m.delete()}
-		icon={mdiDeleteOutline}
-		actionType="danger"
-		onClick={() => {
-			onDelete?.();
-			confirmingDelete = true;
-		}}
-		data-testid="message-action-delete"
-	/>
+	{#await $canDelete then canDelete}
+		{#if canDelete}
+			<ListAction
+				title={m.delete()}
+				icon={mdiDeleteOutline}
+				actionType="danger"
+				onClick={() => {
+					onDelete?.();
+					confirmingDelete = true;
+				}}
+				data-testid="message-action-delete"
+			/>
+		{/if}
+	{/await}
 </List>
 
 <DeleteMessageDialog {message} {myDeviceId} bind:opened={confirmingDelete} />

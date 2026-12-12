@@ -41,9 +41,9 @@ local-hub-discovery = { path = "crates/local-hub-discovery" }
 lan-multicast-probe = { path = "crates/lan-multicast-probe" }
 reporting = { path = "crates/reporting" }
 
-# p2panda main past 0.8.1 with our patches on top (branch `dashchat-main`),
-# plus the patches of develop's 0.7.1 fork that 0.8 lacked (branch
-# `dashchat-main-with-develop-patches`), among them:
+# p2panda main past 0.8.1 with our patches on top, among them the patches of
+# develop's 0.7.1 fork that 0.8 lacked (branch `dashchat-main-linear`: one
+# linear series, same tree as `dashchat-main-with-develop-patches-2`):
 # - The address book keeps a trusted address next to the ones a node
 #   announces itself, and dials both.
 # - A group change the orderer held back for a missing dependency keeps its
@@ -68,13 +68,15 @@ reporting = { path = "crates/reporting" }
 #   wipe what the other processed. Each keeps its own ack cursor.
 # - `SpaceSubscription::ack` and the operation on `StreamEvent::Member`, so a
 #   space's control operations can be acknowledged under the explicit policy.
-p2panda = { git = "https://github.com/dash-chat/p2panda", rev = "b6644fdff6b89edc24092fafb60fc98ec1b00ca9" }
-p2panda-auth = { git = "https://github.com/dash-chat/p2panda", rev = "b6644fdff6b89edc24092fafb60fc98ec1b00ca9", features = [
+# - `StreamPublisher::publish_to_path_with` and `prune_path`, so a topic can
+#   hold "sub-logs" declared by a path (p2panda/p2panda#1214).
+p2panda = { git = "https://github.com/dash-chat/p2panda", rev = "f1b2cce2edf98612d226db7da71b5cec52a6fa61" }
+p2panda-auth = { git = "https://github.com/dash-chat/p2panda", rev = "f1b2cce2edf98612d226db7da71b5cec52a6fa61", features = [
   "serde",
 ] }
-p2panda-core = { git = "https://github.com/dash-chat/p2panda", rev = "b6644fdff6b89edc24092fafb60fc98ec1b00ca9" }
-p2panda-net = { git = "https://github.com/dash-chat/p2panda", rev = "b6644fdff6b89edc24092fafb60fc98ec1b00ca9" }
-p2panda-store = { git = "https://github.com/dash-chat/p2panda", rev = "b6644fdff6b89edc24092fafb60fc98ec1b00ca9", features = [
+p2panda-core = { git = "https://github.com/dash-chat/p2panda", rev = "f1b2cce2edf98612d226db7da71b5cec52a6fa61" }
+p2panda-net = { git = "https://github.com/dash-chat/p2panda", rev = "f1b2cce2edf98612d226db7da71b5cec52a6fa61" }
+p2panda-store = { git = "https://github.com/dash-chat/p2panda", rev = "f1b2cce2edf98612d226db7da71b5cec52a6fa61", features = [
   "sqlite",
 ] }
 # Do NOT enable `test_utils` here: it chains through p2panda-auth to
@@ -82,9 +84,9 @@ p2panda-store = { git = "https://github.com/dash-chat/p2panda", rev = "b6644fdff
 # mock_instant clock — in normal builds, not just tests. Every operation then
 # carries the same timestamp and timestamp-ordered validation (replies, edits,
 # deletes) collapses.
-p2panda-spaces = { git = "https://github.com/dash-chat/p2panda", rev = "b6644fdff6b89edc24092fafb60fc98ec1b00ca9" }
-p2panda-encryption = { git = "https://github.com/dash-chat/p2panda", rev = "b6644fdff6b89edc24092fafb60fc98ec1b00ca9" }
-p2panda-stream = { git = "https://github.com/dash-chat/p2panda", rev = "b6644fdff6b89edc24092fafb60fc98ec1b00ca9" }
+p2panda-spaces = { git = "https://github.com/dash-chat/p2panda", rev = "f1b2cce2edf98612d226db7da71b5cec52a6fa61" }
+p2panda-encryption = { git = "https://github.com/dash-chat/p2panda", rev = "f1b2cce2edf98612d226db7da71b5cec52a6fa61" }
+p2panda-stream = { git = "https://github.com/dash-chat/p2panda", rev = "f1b2cce2edf98612d226db7da71b5cec52a6fa61" }
 
 # iroh imports must match p2panda iroh dep version
 iroh = { version = "1.5.0", default-features = false, features = ["tls-ring"] }

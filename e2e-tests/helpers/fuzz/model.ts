@@ -179,6 +179,9 @@ type Op =
  * read. */
 export interface ExpectedAgent {
 	name: string;
+	/** Its device's id. When two agents each enter the other's link, the one
+	 *  whose id sorts first answers. An agent without one sorts by its name. */
+	deviceId?: string;
 	mobile: boolean;
 	p2p?: boolean;
 	notifications: NotificationTexts | null;
@@ -208,9 +211,9 @@ function requestOp(from: string, to: string): OpId {
 	return `request:${from}>${to}`;
 }
 
-/** What `accepter` publishes when a request from someone it had already
- *  entered the link of arrives: the node marks the pair a contact on its own
- *  device group and replies, which is what lets the requester do the same. */
+/** What `accepter` publishes to accept `requester`'s request: the node marks
+ *  the pair a contact on its own device group and replies, which is what
+ *  lets the requester do the same. A pair has one, whoever of them wrote it. */
 function acceptOp(accepter: string, requester: string): OpId {
 	return `accept:${accepter}>${requester}`;
 }
@@ -644,10 +647,11 @@ export class ExpectedModel {
 		return chat;
 	}
 
-	/** Record that `from` entered `to`'s add-contact link. The first of the
-	 * pair to do so sends a request, which `to`'s device announces; answering
-	 * one completes the pair and adds their chat to the model, and is an
-	 * acceptance its sender is never told about. */
+	/** Record that `from` entered `to`'s add-contact link, which sends `to` a
+	 * request their device announces. The second of a pair to do so completes
+	 * it and adds their chat to the model. That is no acceptance yet: the pair
+	 * are contacts once the one of them who answers has both requests, see
+	 * [`answersCrossedRequests`]. */
 	recordAdded(from: string, to: string): void {
 		const completes = this.added.has(`${to}>${from}`);
 		this.added.add(`${from}>${to}`);
@@ -675,6 +679,14 @@ export class ExpectedModel {
 			creator: '',
 			members: [from, to],
 		});
+		// Their request was already here, so ours is the second of the two on
+		// this device: if we are the one who answers, we do so at once.
+		if (
+			this.knows(from).has(requestOp(to, from)) &&
+			this.answersCrossedRequests(from, to)
+		) {
+			this.recordAccepted(from, to);
+		}
 	}
 
 	/**
@@ -683,7 +695,7 @@ export class ExpectedModel {
 	 * trip, unlike entering a link — and replies, which is what lets the
 	 * requester write theirs. `accept_contact` in
 	 * crates/dashchat-node/src/node.rs, reached both by the tap and, for a
-	 * mutual add, by [`noteAccepted`] when the second request arrives.
+	 * mutual add, on the one device that answers it.
 	 */
 	recordAccepted(accepter: string, requester: string): void {
 		this.added.add(`${accepter}>${requester}`);
@@ -1511,18 +1523,20 @@ export class ExpectedModel {
 
 	/**
 	 * Answer `op` when it is a request from someone `holder` had already
-	 * entered the link of. Entering a link leaves only a placeholder on one's
-	 * own device (`PendingContactRequest`); the contact marker a chat list is
-	 * built from is written by whoever *receives* the second request, and the
-	 * reply that goes with it is what lets the other side write theirs. So a
-	 * pair are contacts on no device until a request has crossed and an answer
-	 * has come back — which is why entering a link into a dead network makes
-	 * no contact at all, on either side. See `add_contact` and `accept_contact`
+	 * entered the link of, and `holder` is the one of the two who answers.
+	 * Entering a link leaves only a placeholder on one's own device
+	 * (`PendingContactRequest`). The contact marker a chat list is built from
+	 * is written by the one device that answers, once it holds both requests,
+	 * and the reply that goes with it is what lets the other side write
+	 * theirs. The other device answers nothing, however many requests reach
+	 * it: answering is what creates the chat's space, and there is to be one.
+	 * See `add_contact`, `accept_contact` and `answers_crossed_requests_with`
 	 * in crates/dashchat-node/src/node.rs.
 	 */
 	private noteAccepted(holder: string, op: Op): void {
 		if (op.kind !== 'request' || op.to !== holder) return;
 		if (!this.added.has(`${holder}>${op.from}`)) return;
+		if (!this.answersCrossedRequests(holder, op.from)) return;
 		const id = acceptOp(holder, op.from);
 		if (this.knows(holder).has(id)) return;
 		this.pendingAccepts.push({
@@ -1532,6 +1546,16 @@ export class ExpectedModel {
 			from: holder,
 			to: op.from,
 		});
+	}
+
+	/** Whether `name` is the one who answers when it and `peer` each entered
+	 *  the other's link: the one whose device id sorts first. */
+	private answersCrossedRequests(name: string, peer: string): boolean {
+		return this.deviceIdOf(name) < this.deviceIdOf(peer);
+	}
+
+	private deviceIdOf(name: string): string {
+		return this.agents.find(a => a.name === name)?.deviceId ?? name;
 	}
 
 	/** Write the answers [`noteAccepted`] called for, on the device that
@@ -2041,6 +2065,7 @@ export function newModel(real: {
 	agents: {
 		agent: { platform: string; p2p: boolean };
 		name: string;
+		deviceId: string | null;
 		notificationTexts: NotificationTexts | null;
 	}[];
 	networks: { ssid: string }[];
@@ -2054,8 +2079,9 @@ export function newModel(real: {
 		);
 	}
 	return new ExpectedModel(
-		real.agents.map(({ agent, name, notificationTexts }) => ({
+		real.agents.map(({ agent, name, deviceId, notificationTexts }) => ({
 			name,
+			deviceId: deviceId ?? undefined,
 			mobile: agent.platform !== 'desktop',
 			p2p: agent.p2p,
 			notifications: notificationTexts,
