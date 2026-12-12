@@ -679,6 +679,16 @@ export class Message extends TestHelper {
 	/** The message's wrapper element in the list. */
 	readonly wrapper;
 
+	/** Scrolls in page JS because WebDriver's `scrollIntoView` doesn't scroll
+	 * the desktop e2e webview. */
+	async scrollToCentre(): Promise<void> {
+		await this.agent.execute((sel: string) => {
+			const wrapper = document.querySelector(sel);
+			if (!wrapper) throw new Error('scrollToCentre: message not found');
+			wrapper.scrollIntoView({ block: 'center' });
+		}, this.wrapperSelector);
+	}
+
 	/** Each message hosts its own actions menu, so the menu and its actions
 	 * must be resolved scoped to this message's wrapper. */
 	get actionsMenu() {
