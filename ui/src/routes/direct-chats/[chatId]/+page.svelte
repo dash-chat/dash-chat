@@ -173,21 +173,20 @@
 	// Scroll the message we just sent into view once its bubble mounts.
 	let justSentMessageHash: Hash | null = $state(null);
 	const scrollToBottomOnMount: Action<HTMLElement, Hash> = (_node, hash) => {
-		if (hash === justSentMessageHash) {
-			justSentMessageHash = null;
-			setTimeout(() => reverseScrollPage?.scrollToBottom());
-		}
+		if (hash !== justSentMessageHash) return;
+		justSentMessageHash = null;
+		// A late bubble must not pull back a user who has scrolled away since.
+		if (isAtBottom) setTimeout(() => reverseScrollPage?.scrollToBottom());
 	};
 
 	function onMessageSent(messageHash: Hash) {
-		// The bubble renders off the new-operation event, which can beat
-		// sendMessage's response — if it already mounted, the action missed
-		// the handshake, so scroll now.
-		if (document.querySelector(`[data-message-hash="${messageHash}"]`)) {
-			setTimeout(() => reverseScrollPage?.scrollToBottom());
-		} else {
+		// The bubble renders off the new-operation event, which can come
+		// before or after sendMessage's response: scroll now, and again when a
+		// bubble that is still missing mounts.
+		if (!document.querySelector(`[data-message-hash="${messageHash}"]`)) {
 			justSentMessageHash = messageHash;
 		}
+		setTimeout(() => reverseScrollPage?.scrollToBottom());
 		unreadDividerTracker.reset();
 	}
 

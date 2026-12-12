@@ -116,6 +116,9 @@ describe('Pre-accept: accepting leaves the requester’s chat as it was', () => 
 		for (const text of SCROLLED_MESSAGES) {
 			await alice.directChatPage.composer.sendMessage(text);
 		}
+		await alice.directChatPage.messages.waitForMessage(
+			SCROLLED_MESSAGES[SCROLLED_MESSAGES.length - 1],
+		);
 		await alice.directChatPage.scroll.scrollUp();
 		await alice.directChatPage.messages.scrollBottom.waitForDisplayed();
 		const offset = await alice.directChatPage.scroll.scrollOffset();
