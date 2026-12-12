@@ -236,6 +236,47 @@ function photoVisibilityHistory(): {
 	};
 }
 
+const messageStatuses: Array<string | null> = [];
+let messageStatusObserver: MutationObserver | undefined;
+
+/** The `data-status` of the status indicator inside the message whose text
+ * contains `text`, or null when it shows none. */
+function messageStatus(text: string): string | null {
+	const wrapper = Array.from(
+		document.querySelectorAll<HTMLElement>('[data-message-hash]'),
+	).find(el => el.textContent?.includes(text));
+	return (
+		wrapper?.querySelector<HTMLElement>('[data-testid="message-status"]')
+			?.dataset.status ?? null
+	);
+}
+
+/** Start recording every status the message whose text contains `text`
+ * shows, catching one that lasts a single frame. */
+function recordMessageStatuses(text: string) {
+	messageStatusObserver?.disconnect();
+	messageStatuses.length = 0;
+	const sample = () => {
+		const status = messageStatus(text);
+		if (messageStatuses[messageStatuses.length - 1] !== status) {
+			messageStatuses.push(status);
+		}
+	};
+	sample();
+	messageStatusObserver = new MutationObserver(sample);
+	messageStatusObserver.observe(document.body, {
+		subtree: true,
+		childList: true,
+		characterData: true,
+		attributes: true,
+		attributeFilter: ['data-status'],
+	});
+}
+
+function recordedMessageStatuses(): Array<string | null> {
+	return [...messageStatuses];
+}
+
 const mediaDownloads = new Map<string, number>();
 let mediaObserver: PerformanceObserver | undefined;
 
@@ -804,6 +845,8 @@ export const testUtils = {
 	connectionStatusHistory,
 	recordPhotoVisibility,
 	photoVisibilityHistory,
+	recordMessageStatuses,
+	recordedMessageStatuses,
 	interceptFilePickers,
 	collectFilePickers,
 	/** E2E override for the composer's recent-photos strip; left undefined unless

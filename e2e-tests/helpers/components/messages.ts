@@ -191,6 +191,19 @@ export class Messages extends TestHelper {
 		);
 	}
 
+	/** Start recording every status the message containing `text` shows, down
+	 * to one that lasts a single frame, for [`recordedMessageStatuses`]. */
+	recordMessageStatuses(text: string): Promise<void> {
+		return this.agent.execute(
+			(t: string) => window.__test.recordMessageStatuses(t),
+			text,
+		);
+	}
+
+	recordedMessageStatuses(): Promise<Array<string | null>> {
+		return this.agent.execute(() => window.__test.recordedMessageStatuses());
+	}
+
 	/** The rendered message whose text contains `text`, as a `Message` helper
 	 * scoped to it (by its message hash), or null if none is rendered. */
 	async messageWithText(text: string): Promise<Message | null> {
