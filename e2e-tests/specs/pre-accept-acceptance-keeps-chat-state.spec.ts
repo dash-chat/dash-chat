@@ -65,7 +65,11 @@ describe('Pre-accept: accepting leaves the requester’s chat as it was', () => 
 	// Each case ends with Alice in the chat it tested, and the next starts
 	// from her chat list, whether or not the case passed.
 	afterEach(async () => {
+		// Escape closes desktop's hover menu; the mobile spotlight only closes
+		// on a tap of its backdrop.
 		await alice.keys('Escape');
+		const backdrop = alice.directChatPage.messages.spotlightBackdrop;
+		if (await backdrop.isDisplayed()) await backdrop.click();
 		await backToHome([alice]);
 	});
 
