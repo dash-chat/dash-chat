@@ -78,6 +78,8 @@ describe('Pre-accept: accepting leaves the requester’s chat as it was', () => 
 			MENU_MESSAGES[1],
 		);
 		await opened.openActions();
+		// Measured once its opening animation, which scales it, is over.
+		await opened.expectActionsMenuToStayOpen(RENDER_SETTLE_WINDOW);
 		const before = {
 			location: await opened.actionsMenu.getLocation(),
 			size: await opened.actionsMenu.getSize(),
