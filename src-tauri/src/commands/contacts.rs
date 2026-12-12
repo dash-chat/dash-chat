@@ -1,11 +1,11 @@
 use dashchat_node::{
-    topic::kind::Inbox, AddContactQrCode, AddContactResult, AgentId, ChatId, DeviceId, Topic,
+    topic::kind::Inbox, AddContactQrCode, AddContactResult, AgentId, ChatId, DeviceId, Node, Topic,
 };
 use std::{collections::BTreeSet, str::FromStr};
 use tauri::State;
 
 use crate::error::Error;
-use crate::node::AppNodeManager;
+use crate::node::{AppNodeManager, FrontendTopic};
 
 #[tauri::command]
 pub async fn create_contact_code(
@@ -39,24 +39,39 @@ pub async fn agent_for_device(
         .map_err(|e| dashchat_node::Error::AuthorOperation(e.to_string()))?)
 }
 
+/// How the frontend names the direct chat `chat`.
+async fn frontend_topic(node: &Node, chat: ChatId) -> Result<FrontendTopic, Error> {
+    Ok(FrontendTopic::of(node, chat.into())
+        .await
+        .map_err(|e| dashchat_node::Error::AuthorOperation(e.to_string()))?)
+}
+
 #[tauri::command]
 pub async fn add_contact(
     contact_code: String,
     app_node_manager: State<'_, AppNodeManager>,
-) -> Result<AddContactResult, Error> {
+) -> Result<AddContactResult<FrontendTopic>, Error> {
     let qr = AddContactQrCode::from_str(&contact_code)
         .map_err(|e| dashchat_node::AddContactError::InvalidContactCode(e.to_string()))?;
     let node = app_node_manager.get().await?;
-    Ok(node.add_contact(qr).await?)
+    Ok(match node.add_contact(qr).await? {
+        AddContactResult::NewRequest(chat) => {
+            AddContactResult::NewRequest(frontend_topic(&node, chat).await?)
+        }
+        AddContactResult::AlreadyRequested(chat) => {
+            AddContactResult::AlreadyRequested(frontend_topic(&node, chat).await?)
+        }
+    })
 }
 
 #[tauri::command]
 pub async fn accept_contact(
     agent_id: AgentId,
     app_node_manager: State<'_, AppNodeManager>,
-) -> Result<ChatId, Error> {
+) -> Result<FrontendTopic, Error> {
     let node = app_node_manager.get().await?;
-    Ok(node.accept_contact(agent_id).await?)
+    let space = node.accept_contact(agent_id).await?;
+    frontend_topic(&node, space).await
 }
 
 #[tauri::command]

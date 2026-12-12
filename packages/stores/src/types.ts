@@ -267,13 +267,19 @@ export type MessageAcks = Record<DeviceId, AckedOp>;
  * arrived at a mailbox, or received by a device of another group member. */
 export type MessageDeliveryStatus = 'sending' | 'mailbox' | 'delivered';
 
+/** How an operation in our device group names a chat: a direct chat by the
+ * device it is with, which it keeps when its contact request is accepted. */
+export type ChatRef =
+	| { type: 'Direct'; payload: DeviceId }
+	| { type: 'Group'; payload: ChatId };
+
 export interface ReadMessagesPayload {
-	chat_id: ChatId;
+	chat: ChatRef;
 	messages: OpReference[];
 }
 
 export interface DeleteForMePayload {
-	chat_id: ChatId;
+	chat: ChatRef;
 	/** The original message being deleted. Its edit chain (present and future)
 	 * is tombstoned transitively by the backend, so only the root is named
 	 * here — unlike `DeleteMessagePayload`, which lists the whole chain. */
@@ -298,7 +304,7 @@ export type SystemEvent =
 	| {
 			type: 'Tombstones';
 			payload: {
-				topic: TopicId;
+				chat: ChatRef;
 				hashes: Hash[];
 				reason: TombstoneReason;
 			};
@@ -306,7 +312,7 @@ export type SystemEvent =
 	| {
 			type: 'MessageAcks';
 			payload: {
-				topic: TopicId;
+				chat: ChatRef;
 				/** Only the entries that changed, pre-filtered to ackers of a
 				 * different agent than the author; fold with max seq per author. */
 				acks: Record<DeviceId, AckedOp>;
@@ -324,7 +330,11 @@ export type DeviceGroupPayload =
 	| { type: 'SetProfile'; payload: Profile }
 	| {
 			type: 'AddContact';
-			payload: { agent_id: AgentId; direct_chat_topic_id: ChatId };
+			payload: {
+				agent_id: AgentId;
+				direct_chat_topic_id: ChatId;
+				device_pubkey: DeviceId;
+			};
 	  }
 	| {
 			type: 'PendingContactRequest';
@@ -354,9 +364,6 @@ export type InboxPayload = {
 		profile: Profile;
 		agent_id: AgentId;
 		reply_topic: TopicId;
-		/** The id the chat goes by while the request is pending. The backend
-		 * adds it to a request someone sent us; the request does not carry it. */
-		direct_chat_id: ChatId;
 		expires_at: number;
 	};
 };

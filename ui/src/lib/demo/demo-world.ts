@@ -1,11 +1,5 @@
-import {
-	type Me,
-	MockBackend,
-	type Person,
-	chatIdForDevices,
-	minutesAgo,
-} from 'dash-chat-mock';
-import type { ChatId } from 'dash-chat-stores';
+import { type Me, MockBackend, type Person, minutesAgo } from 'dash-chat-mock';
+import { type ChatId, directChatIdOf } from 'dash-chat-stores';
 
 export const ME: Me = {
 	agentId: 'aa'.repeat(32),
@@ -60,7 +54,7 @@ export const EVE = {
 export const GROUP_CHAT_ID: ChatId = 'ee'.repeat(32);
 
 export function directChatId(contact: Person): ChatId {
-	return chatIdForDevices(ME.deviceId, contact.deviceId);
+	return directChatIdOf(contact.deviceId);
 }
 
 /** My device, nobody having set it up yet. */
@@ -153,7 +147,6 @@ export function demoBackend(): MockBackend {
 				payload: {
 					agent_id: EVE.agentId,
 					reply_topic: ME.inboxTopic,
-					direct_chat_id: chatIdForDevices(ME.deviceId, EVE.deviceId),
 					expires_at: (Date.now() + 7 * 24 * 60 * 60_000) * 1000,
 					profile: {
 						name: EVE.name,

@@ -141,6 +141,7 @@ impl crate::Node {
             if let Ok(Payload::DeviceGroup(DeviceGroupPayload::AddContact {
                 agent_id,
                 direct_chat_topic_id,
+                ..
             })) = Payload::try_from_body(&body)
             {
                 contacts.insert(agent_id, direct_chat_topic_id);

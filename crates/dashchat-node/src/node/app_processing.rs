@@ -79,7 +79,7 @@ pub enum SystemNotification {
     },
     /// A new tombstone has been created.
     Tombstones {
-        topic: TopicId,
+        chat: ChatRef,
         hashes: BTreeSet<Hash>,
         reason: TombstoneReason,
     },
@@ -91,7 +91,7 @@ pub enum SystemNotification {
     /// different agent than the author, so consumers can fold it into their
     /// delivered state (max seq per author) without re-querying.
     MessageAcks {
-        topic: TopicId,
+        chat: ChatRef,
         acks: BTreeMap<DeviceId, AckedOp>,
     },
 }
@@ -734,7 +734,10 @@ impl Node {
                 // other chat participants, so their copies are untouched. We fall
                 // through to `notify_payload` below so the frontend re-reads the
                 // tombstone set and drops the message from its chat view.
-                let chat_id = self.projection.current_chat_id(delete.chat_id).await?;
+                let chat_id = self
+                    .projection
+                    .chat_id_of_ref(self.device_id(), delete.chat)
+                    .await?;
                 let chat_topic: TopicId = chat_id.into();
                 let valid_ops = self.valid_chat_ops(chat_id).await?;
                 let roots = self

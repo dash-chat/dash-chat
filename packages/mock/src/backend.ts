@@ -24,6 +24,9 @@ import {
 	type SystemEvent,
 	type Tombstones,
 	type TopicId,
+	chatIdOf,
+	chatRefOf,
+	directChatIdOf,
 	mailboxLogKey,
 } from 'dash-chat-stores';
 import type { WifiNetwork } from 'tauri-plugin-wifi-api';
@@ -167,10 +170,6 @@ function individual(person: Person): AuthGroupMember {
 	return { Individual: person.deviceId };
 }
 
-export function chatIdForDevices(deviceA: string, deviceB: string): string {
-	return `mock-chat:${[deviceA, deviceB].sort().join(':')}`;
-}
-
 /** A stand-in for the app's backend, at the boundary the app reaches it
  * through: it answers the commands the app invokes, feeds the streams it
  * subscribes to, and emits the events it listens for. Everything is held in
@@ -220,7 +219,7 @@ export class MockBackend {
 			for (const topic of this.logs.keys()) {
 				this.emit({
 					type: 'MessageAcks',
-					payload: { topic, acks: changes.messageAcks },
+					payload: { chat: chatRefOf(topic), acks: changes.messageAcks },
 				});
 			}
 		}
@@ -372,10 +371,8 @@ export class MockBackend {
 				type: 'AddContact',
 				payload: {
 					agent_id: person.agentId,
-					direct_chat_topic_id: chatIdForDevices(
-						this.me.deviceId,
-						person.deviceId,
-					),
+					direct_chat_topic_id: directChatIdOf(person.deviceId),
+					device_pubkey: person.deviceId,
 				},
 			},
 			timestamp,
@@ -612,7 +609,7 @@ export class MockBackend {
 					String.fromCharCode(...crypto.getRandomValues(new Uint8Array(45))),
 				);
 			case 'add_contact':
-				return { kind: 'NewRequest', chatId: chatIdForDevices(me, me) };
+				return { kind: 'NewRequest', chatId: directChatIdOf(me) };
 			case 'accept_contact': {
 				const agentId = args.agentId as AgentId;
 				const peer = this.deviceOf(agentId);
@@ -623,10 +620,11 @@ export class MockBackend {
 					type: 'AddContact',
 					payload: {
 						agent_id: agentId,
-						direct_chat_topic_id: chatIdForDevices(me, peer),
+						direct_chat_topic_id: directChatIdOf(peer),
+						device_pubkey: peer,
 					},
 				});
-				return chatIdForDevices(me, peer);
+				return directChatIdOf(peer);
 			}
 			case 'block_contact':
 				this.deviceGroupOperation({
@@ -711,7 +709,10 @@ export class MockBackend {
 				).at(-1) as Hash;
 				return this.deviceGroupOperation({
 					type: 'DeleteForMe',
-					payload: { chat_id: chatId, message: mockOpReference(messageHash) },
+					payload: {
+						chat: chatRefOf(chatId),
+						message: mockOpReference(messageHash),
+					},
 				});
 			}
 			case 'get_tombstones':
@@ -811,7 +812,7 @@ export class MockBackend {
 			if (
 				body?.type === 'DeviceGroupPayload' &&
 				body.payload.type === 'DeleteForMe' &&
-				body.payload.payload.chat_id === chatId
+				chatIdOf(body.payload.payload.chat) === chatId
 			) {
 				for (const deleted of this.editsOf(
 					chatId,
@@ -829,7 +830,7 @@ export class MockBackend {
 			this.emit({
 				type: 'Tombstones',
 				payload: {
-					topic: header.topic_id,
+					chat: chatRefOf(header.topic_id),
 					hashes: body.payload.payload.targets.map(hashOfMockOpReference),
 					reason: 'DeletedForEveryone',
 				},
@@ -839,12 +840,13 @@ export class MockBackend {
 			body?.type === 'DeviceGroupPayload' &&
 			body.payload.type === 'DeleteForMe'
 		) {
-			const { chat_id, message } = body.payload.payload;
+			const { chat, message } = body.payload.payload;
+			const chatId = chatIdOf(chat);
 			this.emit({
 				type: 'Tombstones',
 				payload: {
-					topic: chat_id,
-					hashes: this.editsOf(chat_id, hashOfMockOpReference(message)),
+					chat,
+					hashes: this.editsOf(chatId, hashOfMockOpReference(message)),
 					reason: 'DeletedForMe',
 				},
 			});

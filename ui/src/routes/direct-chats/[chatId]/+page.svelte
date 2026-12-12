@@ -8,11 +8,9 @@
 		useReactiveValue,
 	} from '$lib/stores/use-signal';
 	import { getContext, setContext, onMount, tick } from 'svelte';
-	import type { SvelteMap } from 'svelte/reactivity';
 	import { goto } from '$app/navigation';
 	import {
 		fullName,
-		type ChatId,
 		type ChatsStore,
 		type ContactRequest,
 		type ContactsStore,
@@ -89,20 +87,6 @@
 	setContext('messages-store', store.messages);
 
 	const blocked = useReactivePromise(store.isBlocked);
-
-	const openedAs: SvelteMap<ChatId, ChatId> = getContext('settled-chats');
-	const settledChatId = useReactiveValue(store.settledChatId);
-	const currentChatId = $derived($settledChatId ?? chatId);
-	$effect(() => {
-		if (currentChatId !== page.params.chatId) {
-			openedAs.set(currentChatId, chatId);
-			goto(`/direct-chats/${currentChatId}`, {
-				replaceState: true,
-				keepFocus: true,
-				noScroll: true,
-			});
-		}
-	});
 
 	const peerAgentId = useReactiveValue(store.peerAgentId);
 
@@ -358,7 +342,7 @@
 								{#snippet title()}
 									<Link
 										class="flex w-full min-w-0 items-center justify-start ps-0"
-										href={`/direct-chats/${currentChatId}/chat-settings`}
+										href={`/direct-chats/${chatId}/chat-settings`}
 										data-testid="direct-chat-settings-link"
 									>
 										{#if profile}
@@ -369,9 +353,7 @@
 													nameTestId="direct-chat-peer-name"
 												>
 													{#snippet subtitle()}
-														{#key currentChatId}
-															<PeerActiveOverP2p chatId={currentChatId} />
-														{/key}
+														<PeerActiveOverP2p {chatId} />
 													{/snippet}
 												</AvatarWithName>
 											{/await}

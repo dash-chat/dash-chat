@@ -1,5 +1,5 @@
 use dashchat_node::stores::Undecryptable;
-use dashchat_node::{ChatId, DeviceId, Node, OpReference, Payload, SeqNum, TopicId};
+use dashchat_node::{DeviceId, Node, OpReference, Payload, SeqNum, TopicId};
 use p2panda::operation::Header;
 use p2panda::{Hash, VerifyingKey};
 use p2panda_auth::group::GroupAction;
@@ -9,7 +9,7 @@ use p2panda_spaces::SpacesArgs;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use tauri::State;
 
-use crate::node::AppNodeManager;
+use crate::node::{AppNodeManager, FrontendTopic};
 
 /// Serialize a `Timestamp` (microseconds) as milliseconds since the UNIX epoch
 /// so JS can pass it straight to `new Date(ms)`.
@@ -69,7 +69,7 @@ pub struct SimplifiedHeader {
     /// author has been observed yet.
     previous: Vec<Hash>,
 
-    topic_id: TopicId,
+    topic_id: FrontendTopic,
 
     /// The log this operation belongs to, which is what mailbox sync state is keyed by.
     log_id: dashchat_node::LogId,
@@ -110,7 +110,7 @@ impl SimplifiedHeader {
     ///
     /// As a p2panda::Header does not contain the raw topic (only the hashed representation in the
     /// form of a LogId) we need to pass this in as a separate argument.
-    pub fn from_header(topic: TopicId, header: Header) -> Self {
+    pub fn from_header(topic: FrontendTopic, header: Header) -> Self {
         let spaces_args = header.extensions.spaces_args(None);
         let auth = spaces_args.as_ref().and_then(AuthData::from_spaces_args);
         let previous = spaces_args
@@ -204,7 +204,7 @@ pub fn simplify(
     let operation = SimplifiedOperation {
         hash,
         undecryptable: has_payload && body.is_none(),
-        header: SimplifiedHeader::from_header(topic, header),
+        header: SimplifiedHeader::from_header(topic.into(), header),
         body,
         reference,
     };
@@ -212,13 +212,31 @@ pub fn simplify(
     Ok(operation)
 }
 
+impl SimplifiedOperation {
+    /// The operation as one of the topic the frontend names `topic`.
+    pub fn in_topic(mut self, topic: FrontendTopic) -> Self {
+        self.header.topic_id = topic;
+        self
+    }
+}
+
+/// Where the operations of what the frontend named as `topic` live.
+async fn topic_of(node: &Node, topic: FrontendTopic) -> Result<TopicId, String> {
+    topic
+        .topic(node)
+        .await
+        .map_err(|err| format!("Failed to resolve the topic: {err:?}"))
+}
+
 #[tauri::command]
 pub async fn get_log(
-    topic_id: TopicId,
+    topic_id: FrontendTopic,
     author: DeviceId,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<Vec<SimplifiedOperation>, String> {
     let node = app_node_manager.get().await?;
+    let named_topic_id = topic_id;
+    let topic_id = topic_of(&node, topic_id).await?;
     let log_id = node
         .app_message_log_id(topic_id)
         .await
@@ -234,21 +252,20 @@ pub async fn get_log(
         .await
         .map_err(|err| format!("{err:?}"))?;
 
-    let simplified_log = log
-        .into_iter()
-        .map(|op| {
-            let reference = references.remove(&op.hash);
-            simplify(
-                Some(&node),
-                topic_id,
-                op.hash,
-                op.header,
-                op.body,
-                reference,
-            )
-        })
-        .collect::<anyhow::Result<Vec<SimplifiedOperation>>>()
+    let mut simplified_log = Vec::with_capacity(log.len());
+    for op in log {
+        let reference = references.remove(&op.hash);
+        let simplified = simplify(
+            Some(&node),
+            topic_id,
+            op.hash,
+            op.header,
+            op.body,
+            reference,
+        )
         .map_err(|err| format!("{err:?}"))?;
+        simplified_log.push(simplified.in_topic(named_topic_id));
+    }
 
     Ok(simplified_log)
 }
@@ -258,12 +275,13 @@ pub async fn get_log(
 /// an inbox, so `get_log` does not serve them. A deleted one has no body.
 #[tauri::command]
 pub async fn get_preaccept_ops(
-    chat_id: ChatId,
+    chat_id: FrontendTopic,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<Vec<SimplifiedOperation>, String> {
     let node = app_node_manager.get().await?;
+    let named_chat_id = chat_id;
     let chat_id = node
-        .current_chat_id(chat_id)
+        .chat_id_of(chat_id.0)
         .await
         .map_err(|err| format!("{err:?}"))?;
     let ops = node
@@ -284,7 +302,7 @@ pub async fn get_preaccept_ops(
             .map_err(|err| format!("{err:?}"))?;
         simplified_ops.push(SimplifiedOperation {
             hash,
-            header: SimplifiedHeader::from_header(chat_id.into(), header),
+            header: SimplifiedHeader::from_header(named_chat_id, header),
             body,
             reference,
             undecryptable: false,
@@ -296,10 +314,11 @@ pub async fn get_preaccept_ops(
 
 #[tauri::command]
 pub async fn get_authors(
-    topic_id: TopicId,
+    topic_id: FrontendTopic,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<std::collections::HashSet<DeviceId>, String> {
     let node = app_node_manager.get().await?;
+    let topic_id = topic_of(&node, topic_id).await?;
     let log_id = node
         .app_message_log_id(topic_id)
         .await
@@ -339,7 +358,7 @@ mod tests {
             Extensions::builder(LogId::from_topic(topic)).build_space(args.into()),
         );
 
-        let simplified = SimplifiedHeader::from_header(topic, header);
+        let simplified = SimplifiedHeader::from_header(topic.into(), header);
         let json = serde_json::to_value(&simplified).unwrap();
 
         assert_eq!(json["previous"], serde_json::json!([dependency]));
@@ -365,7 +384,8 @@ mod tests {
             Extensions::builder(LogId::from_topic(topic)).build(),
         );
 
-        let json = serde_json::to_value(SimplifiedHeader::from_header(topic, header)).unwrap();
+        let json =
+            serde_json::to_value(SimplifiedHeader::from_header(topic.into(), header)).unwrap();
 
         assert_eq!(json["previous"], serde_json::json!([]));
         assert!(json.get("auth").is_none());

@@ -2,15 +2,16 @@ use std::path::PathBuf;
 #[cfg(mobile)]
 use std::sync::Arc;
 
-use dashchat_node::{Node, Notification, OpNotification, SystemNotification};
+use dashchat_node::{Node, Notification, OpNotification, SystemNotification, TopicId};
 use p2panda_core::{cbor::encode_cbor, Body};
 use sqlite_gate::SqliteGate;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
-use crate::commands::logs::simplify;
+use crate::commands::logs::{simplify, SimplifiedOperation};
 use crate::node::node_context::{NodeContext, NodeRole};
 use crate::node::node_slot;
+use crate::node::FrontendTopic;
 use crate::notifications::NotifiedOperationsStore;
 
 /// The app's handle onto the process-wide [`Node`] in [`node_slot`].
@@ -145,6 +146,33 @@ impl AppNodeManager {
     }
 }
 
+/// How the frontend names `topic`. Without a node, which only happens while
+/// it is torn down or rebuilt, that is `topic` as it is.
+async fn frontend_topic(node: Option<&Node>, topic: TopicId) -> anyhow::Result<FrontendTopic> {
+    match node {
+        Some(node) => FrontendTopic::of(node, topic).await,
+        None => Ok(topic.into()),
+    }
+}
+
+/// The operation as the frontend is told of it: in the topic as the frontend
+/// names it.
+async fn frontend_operation(
+    node: Option<&Node>,
+    notification: &OpNotification,
+    body: Option<Body>,
+) -> anyhow::Result<SimplifiedOperation> {
+    let operation = simplify(
+        node,
+        notification.topic.into(),
+        notification.header.hash(),
+        notification.header.clone(),
+        Ok(body),
+        notification.reference.clone(),
+    )?;
+    Ok(operation.in_topic(frontend_topic(node, notification.topic.into()).await?))
+}
+
 /// Forward node notifications to the webview (`p2panda://new-operation`) and show
 /// system notifications. App-lifetime (tied to the notification channel), so it is
 /// spawned once (detached) rather than tracked in a node's task set.
@@ -170,14 +198,8 @@ async fn notification_loop(
                 // While the node is torn down or rebuilt there is none to open an
                 // inbox message with; every other operation is forwarded as is.
                 let app_node = node_slot::current_node().await;
-                let simplified_operation = match simplify(
-                    app_node.as_ref().map(|app_node| &app_node.node),
-                    n.topic.into(),
-                    n.header.hash(),
-                    n.header.clone(),
-                    Ok(body),
-                    n.reference.clone(),
-                ) {
+                let node = app_node.as_ref().map(|app_node| &app_node.node);
+                let simplified_operation = match frontend_operation(node, &n, body).await {
                     Ok(o) => o,
                     Err(err) => {
                         log::error!("Failed to simplify operation: {err:?}");

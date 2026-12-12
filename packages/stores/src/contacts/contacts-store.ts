@@ -1,5 +1,6 @@
 import { type ReactivePromise, reactive, relay } from 'signalium';
 
+import { directChatIdOf } from '../chats/chat-ref';
 import { DevicesStore } from '../devices/devices-store';
 import { LogsStore } from '../p2panda/logs-store';
 import { SimplifiedOperation } from '../p2panda/simplified-types';
@@ -127,10 +128,10 @@ export class ContactsStore {
 		for (const [_, ops] of Object.entries(myDeviceGroupTopic)) {
 			for (const op of ops) {
 				if (op.body?.payload?.type === 'AddContact') {
-					const { agent_id, direct_chat_topic_id } = op.body.payload.payload;
+					const { agent_id, device_pubkey } = op.body.payload.payload;
 					contacts[agent_id] = {
 						agentId: agent_id,
-						chatId: direct_chat_topic_id,
+						chatId: directChatIdOf(device_pubkey),
 						addedTimestamp: op.header.timestamp,
 					};
 				}
@@ -244,8 +245,7 @@ export class ContactsStore {
 		for (const [_, ops] of Object.entries(myDeviceGroupTopic)) {
 			for (const op of ops) {
 				if (op.body?.payload?.type !== 'PendingContactRequest') continue;
-				const { device_pubkey, profile_name, direct_chat_topic_id } =
-					op.body.payload.payload;
+				const { device_pubkey, profile_name } = op.body.payload.payload;
 				const existing = latestByDevice[device_pubkey];
 				if (
 					existing === undefined ||
@@ -253,7 +253,7 @@ export class ContactsStore {
 				) {
 					latestByDevice[device_pubkey] = {
 						devicePubkey: device_pubkey,
-						chatId: direct_chat_topic_id,
+						chatId: directChatIdOf(device_pubkey),
 						timestamp: op.header.timestamp,
 						profileName: profile_name ?? '',
 					};
@@ -312,8 +312,7 @@ export class ContactsStore {
 				for (const operation of operations) {
 					if (operation.body?.type !== 'Inbox') continue;
 					if (operation.body.payload.type !== 'ContactRequest') continue;
-					const { profile, agent_id, direct_chat_id } =
-						operation.body.payload.payload;
+					const { profile, agent_id } = operation.body.payload.payload;
 					if (!agent_id) continue;
 					const agentId = agent_id;
 
@@ -344,7 +343,7 @@ export class ContactsStore {
 						profile,
 						agentId,
 						devicePubkey: operation.header.verifying_key,
-						chatId: direct_chat_id,
+						chatId: directChatIdOf(operation.header.verifying_key),
 						topicId,
 						timestamp: operation.header.timestamp,
 					};
@@ -354,27 +353,6 @@ export class ContactsStore {
 
 		return Object.values(latestByAgent);
 	});
-
-	/** The agent whose contact request named `chatId` as its direct chat,
-	 * whether or not we accepted that request since. */
-	contactRequester = reactive(
-		async (chatId: ChatId): Promise<AgentId | undefined> => {
-			const activeInboxTopics = await this.activeInboxTopics();
-			const allLogs = await Promise.all(
-				activeInboxTopics.map(topicId =>
-					this.logsStore.logsForAllAuthors(topicId),
-				),
-			);
-			const operations = allLogs.flatMap(log => Object.values(log).flat());
-			for (const operation of operations) {
-				if (operation.body?.type !== 'Inbox') continue;
-				if (operation.body.payload.type !== 'ContactRequest') continue;
-				const { agent_id, direct_chat_id } = operation.body.payload.payload;
-				if (direct_chat_id === chatId && agent_id) return agent_id;
-			}
-			return undefined;
-		},
-	);
 
 	/** Get a profile from inbox contact requests for a given agent, regardless of acceptance status. */
 	private inboxProfile = reactive(async (agentId: AgentId) => {

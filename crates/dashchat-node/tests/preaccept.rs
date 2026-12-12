@@ -341,6 +341,58 @@ async fn accepting_moves_both_sides_to_the_owners_space() {
     assert_ne!(wait_for_accepted_chat(&alice, &bobbi).await, chat);
 }
 
+/// Checks that each of `alice` and `bobbi` names the chat at `chat` by the
+/// other's device, and that this name leads back to `chat`.
+async fn assert_named_by_peer(alice: &TestNode, bobbi: &TestNode, chat: ChatId) {
+    for (node, peer) in [(alice, bobbi), (bobbi, alice)] {
+        let named = ChatRef::Direct(peer.device_id());
+        assert_eq!(node.chat_ref(chat.into()).await.unwrap(), named);
+        assert_eq!(node.chat_id_of(named).await.unwrap(), chat);
+    }
+}
+
+/// A direct chat is named by its peer when the request is made, when the
+/// acceptance is reduced and once both are contacts. Only where that name
+/// leads changes: to the space, once there is one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_is_named_by_its_peer_through_its_acceptance() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let chat = request_contact(&bobbi, &alice).await;
+    wait_for_messages(&alice, chat, &[]).await;
+    wait_for_request_from(&alice, &bobbi).await;
+    assert_named_by_peer(&alice, &bobbi, chat).await;
+
+    alice.behavior().accept_next_contact().await.unwrap();
+    let space = wait_for_accepted_chat(&alice, &bobbi).await;
+
+    assert_named_by_peer(&alice, &bobbi, space).await;
+    assert_contacts_through_one_accept(&alice, &bobbi).await;
+    assert_named_by_peer(&alice, &bobbi, space).await;
+}
+
+/// Two requests that cross lead to one chat, which each side names by the
+/// other's device from its own request on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chat_is_named_by_its_peer_through_crossed_requests() {
+    let mailbox = Mailbox::new();
+    let config = NodeConfig::testing().no_p2p().no_blob_sync();
+    let alice = TestNode::new(config.clone(), "alice").await;
+    let bobbi = TestNode::new(config, "bobbi").await;
+    let chat = request_contact(&alice, &bobbi).await;
+    assert_eq!(request_contact(&bobbi, &alice).await, chat);
+    assert_named_by_peer(&alice, &bobbi, chat).await;
+
+    alice.add_mailbox_client(mailbox.client()).await;
+    bobbi.add_mailbox_client(mailbox.client()).await;
+    let space = wait_for_accepted_chat(&alice, &bobbi).await;
+
+    assert_named_by_peer(&alice, &bobbi, space).await;
+    assert_contacts_through_one_accept(&alice, &bobbi).await;
+    assert_named_by_peer(&alice, &bobbi, space).await;
+}
+
 /// Neither taps accept. One of the two answers the other's request with a
 /// `ContactRequestAccept` on its own, and both end up in the one space that
 /// it creates.
@@ -717,11 +769,10 @@ async fn a_preaccept_message_can_be_acted_on_under_the_placeholder_id_after_acce
         .unwrap();
 }
 
-/// A delete for me written while the request was pending names the
-/// placeholder id. Processed after the chat settled, it still finds its
-/// message in the space.
+/// A delete for me names the chat by its peer. Processed after the chat
+/// settled, it finds its message in the space.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_delete_for_me_naming_the_placeholder_id_applies_after_accepting() {
+async fn a_delete_for_me_applies_after_accepting() {
     let mailbox = Mailbox::new();
     let alice = node(&mailbox, "alice").await;
     let bobbi = node(&mailbox, "bobbi").await;
@@ -736,7 +787,7 @@ async fn a_delete_for_me_naming_the_placeholder_id_applies_after_accepting() {
 
     bobbi
         .publish_device_group_raw(DeviceGroupPayload::DeleteForMe(DeleteForMePayload {
-            chat_id: chat,
+            chat: ChatRef::Direct(alice.device_id()),
             message,
         }))
         .await

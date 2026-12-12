@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use dashchat_node::{
-    stores::TombstoneReason, AckedOp, AgentId, ChatId, DeviceId, GroupInfo, OutgoingMedia,
+    stores::TombstoneReason, AckedOp, AgentId, ChatId, DeviceId, GroupInfo, Node, OutgoingMedia,
     RemoveGroupMemberError,
 };
 use p2panda_auth::{Access, AccessLevel};
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 
 use crate::commands::logs::{simplify, SimplifiedOperation};
-use crate::node::AppNodeManager;
+use crate::node::{AppNodeManager, FrontendTopic};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -18,6 +18,13 @@ pub struct GroupMember {
     pub agent_id: AgentId,
     pub device_ids: Vec<DeviceId>,
     pub is_admin: bool,
+}
+
+/// The id the operations of the chat the frontend named live under now.
+async fn chat_id_of(node: &Node, chat_id: FrontendTopic) -> Result<ChatId, String> {
+    node.chat_id_of(chat_id.0)
+        .await
+        .map_err(|err| format!("Failed to resolve the chat: {err:?}"))
 }
 
 #[tauri::command]
@@ -74,13 +81,14 @@ pub async fn add_group_member(
 
 #[tauri::command]
 pub async fn send_message(
-    chat_id: ChatId,
+    chat_id: FrontendTopic,
     message: String,
     media: Option<OutgoingMedia>,
     reply: Option<Hash>,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<Hash, String> {
     let node = app_node_manager.get().await?;
+    let chat_id = chat_id_of(&node, chat_id).await?;
     let header = node
         .send_message(chat_id, message, media, reply)
         .await
@@ -90,12 +98,13 @@ pub async fn send_message(
 
 #[tauri::command]
 pub async fn edit_message(
-    chat_id: ChatId,
+    chat_id: FrontendTopic,
     edit_hash: Hash,
     message: String,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<Hash, String> {
     let node = app_node_manager.get().await?;
+    let chat_id = chat_id_of(&node, chat_id).await?;
     let header = node
         .edit_message(chat_id, edit_hash, message)
         .await
@@ -105,11 +114,12 @@ pub async fn edit_message(
 
 #[tauri::command]
 pub async fn delete_message(
-    chat_id: ChatId,
+    chat_id: FrontendTopic,
     target_hash: Hash,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<Hash, String> {
     let node = app_node_manager.get().await?;
+    let chat_id = chat_id_of(&node, chat_id).await?;
     let header = node
         .delete_message_for_everyone(chat_id, target_hash)
         .await
@@ -119,11 +129,12 @@ pub async fn delete_message(
 
 #[tauri::command]
 pub async fn delete_message_for_me(
-    chat_id: ChatId,
+    chat_id: FrontendTopic,
     target_hash: Hash,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<Hash, String> {
     let node = app_node_manager.get().await?;
+    let chat_id = chat_id_of(&node, chat_id).await?;
     let header = node
         .delete_message_for_me(chat_id, target_hash)
         .await
@@ -133,10 +144,11 @@ pub async fn delete_message_for_me(
 
 #[tauri::command]
 pub async fn get_tombstones(
-    chat_id: ChatId,
+    chat_id: FrontendTopic,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<HashMap<Hash, TombstoneReason>, String> {
     let node = app_node_manager.get().await?;
+    let chat_id = chat_id_of(&node, chat_id).await?;
     node.chat_tombstones(chat_id)
         .await
         .map_err(|err| format!("{err:?}"))
@@ -144,10 +156,11 @@ pub async fn get_tombstones(
 
 #[tauri::command]
 pub async fn get_message_acks(
-    chat_id: ChatId,
+    chat_id: FrontendTopic,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<BTreeMap<DeviceId, AckedOp>, String> {
     let node = app_node_manager.get().await?;
+    let chat_id = chat_id_of(&node, chat_id).await?;
     node.projection
         .delivered_acks(chat_id.into())
         .await
@@ -156,12 +169,13 @@ pub async fn get_message_acks(
 
 #[tauri::command]
 pub async fn send_reaction(
-    chat_id: ChatId,
+    chat_id: FrontendTopic,
     target: Hash,
     emoji: Option<String>,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<(), String> {
     let node = app_node_manager.get().await?;
+    let chat_id = chat_id_of(&node, chat_id).await?;
     node.add_reaction(chat_id, target, emoji)
         .await
         .map_err(|err| format!("{err:?}"))?;
@@ -170,11 +184,12 @@ pub async fn send_reaction(
 
 #[tauri::command]
 pub async fn mark_messages_read(
-    chat_id: ChatId,
+    chat_id: FrontendTopic,
     message_hashes: Vec<Hash>,
     app_node_manager: State<'_, AppNodeManager>,
 ) -> Result<(), String> {
     let node = app_node_manager.get().await?;
+    let chat_id = chat_id_of(&node, chat_id).await?;
     node.mark_messages_read(chat_id, message_hashes)
         .await
         .map_err(|e| format!("Failed to mark messages as read: {e:?}"))
