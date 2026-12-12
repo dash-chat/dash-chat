@@ -1,11 +1,11 @@
 use mailbox_client::{
     FetchRequest, FetchResponse, MailboxClient, MailboxId, PublishResponse,
     backends::mem::{MemMailbox, MemMailboxClient},
-    backends::toy::ToyMailboxClient,
+    backends::toy::{ToyMailboxClient, fetch_mailbox_health},
 };
 use std::sync::{Arc, Mutex as StdMutex};
 
-use crate::mailbox::{MailboxOperation, fetch_mailbox_health};
+use crate::mailbox::MailboxOperation;
 
 /// A mailbox for tests, built by [`TestMailbox::from_env`]: an in-memory
 /// mailbox by default, a standalone in-process mailbox server when
@@ -85,9 +85,6 @@ impl TestMailbox {
             if let Err(e) = mailbox_server::spawn_server(
                 db_path,
                 listener,
-                None,
-                None,
-                None,
                 *dashchat_utils::NETWORK_ID,
                 None,
                 signal,
@@ -109,10 +106,16 @@ impl TestMailbox {
     /// The mailbox's id: the in-memory id, or a served mailbox's canonical id
     /// resolved from its `/health` endpoint.
     pub async fn id(&self) -> MailboxId {
+        let http = dashchat_utils::http_client().unwrap();
         match self {
             Self::Mem(mb) => mb.client().id(),
-            Self::Cloud { url } => fetch_mailbox_health(url).await.unwrap().mailbox_id,
-            Self::Local(local) => fetch_mailbox_health(&local.url).await.unwrap().mailbox_id,
+            Self::Cloud { url } => fetch_mailbox_health(&http, url).await.unwrap().mailbox_id,
+            Self::Local(local) => {
+                fetch_mailbox_health(&http, &local.url)
+                    .await
+                    .unwrap()
+                    .mailbox_id
+            }
         }
     }
 
@@ -146,8 +149,9 @@ impl TestMailbox {
 /// server is listening before test setup tries to use it.
 pub async fn wait_for_mailbox_health(url: &str) {
     let health = format!("{url}/health");
+    let http = dashchat_utils::http_client().unwrap();
     for _ in 0..100 {
-        if let Ok(resp) = mailbox_client::HTTP_CLIENT.get(&health).send().await {
+        if let Ok(resp) = http.get(&health).send().await {
             if resp.status().is_success() {
                 return;
             }
@@ -158,18 +162,22 @@ pub async fn wait_for_mailbox_health(url: &str) {
 }
 
 async fn inspection_client(url: &str) -> ToyMailboxClient<MailboxOperation> {
-    let health = fetch_mailbox_health(url).await.unwrap();
+    let http = Arc::new(dashchat_utils::http_client().unwrap());
+    let health = fetch_mailbox_health(&http, url).await.unwrap();
     ToyMailboxClient::new(
         health.mailbox_id,
         url,
         iroh::SecretKey::generate().public(),
         Arc::new(mailbox_client::NoopUnfetchedBlobTracker),
         mailbox_client::testing::noop_upload_lifecycle(),
+        http,
     )
 }
 
 async fn register_served_mailbox(node: &crate::Node, url: &str) {
-    let health = fetch_mailbox_health(url).await.unwrap();
+    let health = fetch_mailbox_health(&node.http_client(), url)
+        .await
+        .unwrap();
     node.insert_peer_addr(health.endpoint_addr.clone())
         .await
         .unwrap();
@@ -181,6 +189,7 @@ async fn register_served_mailbox(node: &crate::Node, url: &str) {
                 node.endpoint_id(),
                 node.unfetched_blob_tracker(),
                 node.mailboxes.upload_tracker(),
+                node.http_client(),
             )
             .with_blob_reader(node.blob_reader())
             .with_blob_pusher(node.blob_pusher().await),

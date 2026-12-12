@@ -1,17 +1,17 @@
 import blakejs from 'blakejs';
 import type { Hash, MediaMetadata } from 'dash-chat-stores';
 
-/** The blobs the mock serves are never encrypted, so every piece of media
- * names the same space secret: a 32-byte secret id and a 24-byte nonce, as
- * hex. */
-const GROUP_SECRET_ID = '00'.repeat(32);
-const NONCE = '00'.repeat(24);
-
 /** The hash of a blob made of nothing but what describes it: each piece of
  * media gets one of its own. */
 function hashOf(description: unknown): Hash {
 	return blakejs.blake2bHex(JSON.stringify(description), undefined, 32);
 }
+
+// The backend decrypts media before the app sees it, so nothing reads these.
+const MOCK_ENCRYPTION = {
+	group_secret_id: '00'.repeat(32),
+	nonce: '00'.repeat(24),
+};
 
 export function photo(name: string): MediaMetadata {
 	return {
@@ -22,8 +22,7 @@ export function photo(name: string): MediaMetadata {
 		width: 1200,
 		height: 900,
 		hash: hashOf(['Photo', name]),
-		group_secret_id: GROUP_SECRET_ID,
-		nonce: NONCE,
+		...MOCK_ENCRYPTION,
 	};
 }
 
@@ -38,8 +37,7 @@ export function file(
 		mime_type: mimeType,
 		size,
 		hash: hashOf(['File', name, mimeType, size]),
-		group_secret_id: GROUP_SECRET_ID,
-		nonce: NONCE,
+		...MOCK_ENCRYPTION,
 	};
 }
 
@@ -51,7 +49,6 @@ export function voiceNote(durationMs: number): MediaMetadata {
 		duration_ms: durationMs,
 		waveform: new Uint8Array(48).fill(90),
 		hash: hashOf(['VoiceNote', durationMs]),
-		group_secret_id: GROUP_SECRET_ID,
-		nonce: NONCE,
+		...MOCK_ENCRYPTION,
 	};
 }

@@ -326,7 +326,7 @@ impl TopicStreams {
 
     fn ensure_node(&self) -> Result<(), StreamsError> {
         if self.shut_down.load(Ordering::Acquire) {
-            return Err(StreamsError::ShutDown);
+            Err(StreamsError::ShutDown)
         } else {
             Ok(())
         }

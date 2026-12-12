@@ -225,6 +225,22 @@
         "type": "github"
       }
     },
+    "nixpkgs-chromedriver-159": {
+      "locked": {
+        "lastModified": 1796878850,
+        "narHash": "sha256-TlmpqH6o1ciXoNPdBIHY8RT2AiH9EOpE5wBr7PCz4eI=",
+        "owner": "nixos",
+        "repo": "nixpkgs",
+        "rev": "aa994752b26810444f71141fd14eb427c0748824",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nixos",
+        "repo": "nixpkgs",
+        "rev": "aa994752b26810444f71141fd14eb427c0748824",
+        "type": "github"
+      }
+    },
     "nixpkgs-lib": {
       "locked": {
         "lastModified": 1790477367,
@@ -272,6 +288,7 @@
         "nixpkgs-chromedriver-156": "nixpkgs-chromedriver-156",
         "nixpkgs-chromedriver-157": "nixpkgs-chromedriver-157",
         "nixpkgs-chromedriver-158": "nixpkgs-chromedriver-158",
+        "nixpkgs-chromedriver-159": "nixpkgs-chromedriver-159",
         "rust-overlay": "rust-overlay"
       }
     },

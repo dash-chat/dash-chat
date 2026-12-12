@@ -39,3 +39,24 @@ pub static RELAY_URL: std::sync::LazyLock<iroh::RelayUrl> = std::sync::LazyLock:
 /// covers the connect too.
 pub const HTTP_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 pub const HTTP_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+pub use netwatch_http_client::Client as HttpClient;
+
+pub fn http_client() -> Result<HttpClient, reqwest::Error> {
+    HttpClient::new(configure_http_client)
+}
+
+fn configure_http_client() -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder()
+        .connect_timeout(HTTP_CONNECT_TIMEOUT)
+        .timeout(HTTP_REQUEST_TIMEOUT);
+    // The e2e mailbox serves TLS so that a degraded link slows the handshake,
+    // which the connect timeout covers, as a real network does. DER because
+    // native-tls only parses PEM on macOS and panics on iOS.
+    #[cfg(feature = "e2e-test-ca")]
+    let builder = builder.add_root_certificate(
+        reqwest::Certificate::from_der(include_bytes!("../e2e-test-ca/ca.der"))
+            .expect("e2e test CA is valid DER"),
+    );
+    builder
+}

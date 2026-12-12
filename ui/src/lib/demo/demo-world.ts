@@ -66,14 +66,14 @@ export function emptyBackend(): MockBackend {
  * contact request. */
 export function demoBackend(): MockBackend {
 	const backend = emptyBackend();
-	backend.setProfileOf(ME, {
+	backend.setProfile(ME, {
 		name: 'You',
 		surname: undefined,
 		avatar: undefined,
 		about: 'Testing preview mode',
 	});
 	for (const contact of CONTACTS) {
-		backend.setProfileOf(contact, {
+		backend.setProfile(contact, {
 			name: contact.name,
 			surname: contact.surname,
 			avatar: undefined,
@@ -165,7 +165,7 @@ export function demoBackend(): MockBackend {
 /** My device with nothing but my own profile, as right after onboarding. */
 export function backendWithOnlyMyProfile(): MockBackend {
 	const backend = emptyBackend();
-	backend.setProfileOf(ME, {
+	backend.setProfile(ME, {
 		name: 'You',
 		surname: undefined,
 		avatar: undefined,

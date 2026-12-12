@@ -1,0 +1,21 @@
+[package]
+name = "patchbay-tests"
+version = "0.1.0"
+description = "The app on virtual networks built with patchbay"
+edition = "2024"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+anyhow = "1"
+ctor = "1"
+dashchat-node = { path = "../dashchat-node", features = ["testing"] }
+dash-chat = { path = "../../src-tauri" }
+dashchat-utils = { workspace = true }
+mailbox-client = { workspace = true }
+mailbox-server = { path = "../mailbox-server", features = ["test_utils"] }
+p2panda = { workspace = true }
+patchbay = "0.7"
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "net", "process", "rt", "time"] }
+
+[lints]
+workspace = true
