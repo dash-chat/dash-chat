@@ -53,13 +53,17 @@ export class DirectChatStore {
 
 	private preacceptOps = reactive(() =>
 		relay<SimplifiedOperation<Payload>[]>(state => {
+			// An operation republished into the chat drops out of the preaccept
+			// logs before its copy reaches the chat's log here, so it is kept:
+			// `withPreacceptOps` leaves it out once the copy is there.
+			const seen = new Map<Hash, SimplifiedOperation<Payload>>();
 			const fetchOps = async () => {
 				try {
 					const ops = await this.messagesClient.getPreacceptOps(this.chatId);
-					// The preaccept logs only change in two ways: an operation is
-					// added, or one drops out because the chat itself now holds it.
-					// Either way the length changes.
-					if (state.value?.length !== ops.length) state.value = ops;
+					for (const op of ops) seen.set(op.hash, op);
+					if (state.value?.length !== seen.size) {
+						state.value = Array.from(seen.values());
+					}
 				} catch (error) {
 					state.setError(error);
 				}

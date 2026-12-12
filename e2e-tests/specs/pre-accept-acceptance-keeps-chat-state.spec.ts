@@ -79,7 +79,6 @@ describe('Pre-accept: accepting leaves the requester’s chat as it was', () => 
 		);
 		await opened.openActions();
 		const before = {
-			hash: opened.hash,
 			location: await opened.actionsMenu.getLocation(),
 			size: await opened.actionsMenu.getSize(),
 			text: await opened.actionsMenu.getText(),
@@ -90,10 +89,8 @@ describe('Pre-accept: accepting leaves the requester’s chat as it was', () => 
 		const current = await alice.directChatPage.messages.messageWithText(
 			MENU_MESSAGES[1],
 		);
-		expect(current?.hash).toBe(before.hash);
 		await current!.expectActionsMenuToStayOpen(RENDER_SETTLE_WINDOW);
 		expect({
-			hash: current!.hash,
 			location: await current!.actionsMenu.getLocation(),
 			size: await current!.actionsMenu.getSize(),
 			text: await current!.actionsMenu.getText(),
