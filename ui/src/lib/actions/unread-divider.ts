@@ -1,4 +1,9 @@
-import type { DeviceId, Hash } from 'dash-chat-stores';
+import {
+	type DeviceId,
+	type Hash,
+	type OpReference,
+	opReferenceKey,
+} from 'dash-chat-stores';
 
 export interface UnreadDividerInfo {
 	hash: Hash | null;
@@ -7,11 +12,21 @@ export interface UnreadDividerInfo {
 
 interface DividerEvent {
 	kind: string;
-	message?: { author: DeviceId; timestamp: number };
+	message?: { author: DeviceId; timestamp: number; reference?: OpReference };
 }
 
 interface DividerDay {
 	eventsGroups: ReadonlyArray<ReadonlyArray<readonly [Hash, DividerEvent]>>;
+}
+
+type DividerEntry = readonly [Hash, DividerEvent];
+
+/** Names an entry across the republication of its message on acceptance,
+ * which changes its hash. */
+function entryKey([hash, item]: DividerEntry): string {
+	return item.message?.reference === undefined
+		? hash
+		: opReferenceKey(item.message.reference);
 }
 
 /** Tracks the "N unread messages" divider of a chat page.
@@ -25,7 +40,7 @@ interface DividerDay {
  * entry timestamp is what distinguishes backlog from live arrivals. */
 export function createUnreadDividerTracker() {
 	const enteredAt = Date.now();
-	let capturedUnreadHash: Hash | null = null;
+	let capturedUnreadKey: string | null = null;
 
 	function compute(
 		days: readonly DividerDay[] | undefined,
@@ -38,36 +53,38 @@ export function createUnreadDividerTracker() {
 		}
 
 		const entries = days.flatMap(day => day.eventsGroups).flat();
-		const isPeerMessage = ([, item]: readonly [Hash, DividerEvent]) =>
+		const isPeerMessage = ([, item]: DividerEntry) =>
 			item.kind === 'message' &&
 			item.message !== undefined &&
 			item.message.author !== deviceId;
 
-		if (capturedUnreadHash === null) {
+		if (capturedUnreadKey === null) {
 			// The first unread decides: anything after it is even newer.
 			const first = entries.find(
 				entry => isPeerMessage(entry) && !readHashes.has(entry[0]),
 			);
 			if (first && (first[1].message!.timestamp <= enteredAt || !isAtBottom)) {
-				capturedUnreadHash = first[0];
+				capturedUnreadKey = entryKey(first);
 			}
 		}
 
-		if (capturedUnreadHash === null) return { hash: null, count: 0 };
+		if (capturedUnreadKey === null) return { hash: null, count: 0 };
 
 		// Count all peer messages from the divider position onwards. This is
 		// stable when messages are marked as read (count doesn't drop) and
 		// increases when new messages arrive.
-		const start = entries.findIndex(([hash]) => hash === capturedUnreadHash);
-		const count =
-			start === -1 ? 0 : entries.slice(start).filter(isPeerMessage).length;
+		const start = entries.findIndex(
+			entry => entryKey(entry) === capturedUnreadKey,
+		);
+		if (start === -1) return { hash: null, count: 0 };
+		const count = entries.slice(start).filter(isPeerMessage).length;
 
-		return { hash: capturedUnreadHash, count };
+		return { hash: entries[start][0], count };
 	}
 
 	/** Forget the captured divider (e.g. after the user sends a message). */
 	function reset() {
-		capturedUnreadHash = null;
+		capturedUnreadKey = null;
 	}
 
 	return { compute, reset };
