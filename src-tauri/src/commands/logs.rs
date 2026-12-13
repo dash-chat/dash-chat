@@ -254,7 +254,12 @@ pub async fn get_log(
 
     let mut simplified_log = Vec::with_capacity(log.len());
     for op in log {
-        let reference = references.remove(&op.hash);
+        // Only processing records a reference, and the frontend keeps the copy
+        // of an operation it was served first, even one served before then.
+        let reference = references.remove(&op.hash).or_else(|| match &op.body {
+            Ok(Some(body)) => Some(OpReference::of_op(&op.header, &body.to_bytes())),
+            Ok(None) | Err(_) => None,
+        });
         let simplified = simplify(
             Some(&node),
             topic_id,
@@ -290,14 +295,18 @@ pub async fn get_preaccept_ops(
         .map_err(|e| format!("Failed to get preaccept operations: {e:?}"))?;
 
     let mut simplified_ops = Vec::with_capacity(ops.len());
-    for (header, payload) in ops {
+    for (header, op) in ops {
         let hash = header.hash();
-        let reference = node
+        let recorded = node
             .recorded_op_reference(chat_id.into(), hash)
             .await
             .map_err(|err| format!("{err:?}"))?;
-        let body = payload
-            .map(|payload| serde_json::to_value(Payload::Chat(payload)))
+        let reference = recorded.or_else(|| {
+            op.as_ref()
+                .map(|op| OpReference::of_op(&header, &op.plaintext))
+        });
+        let body = op
+            .map(|op| serde_json::to_value(Payload::Chat(op.payload)))
             .transpose()
             .map_err(|err| format!("{err:?}"))?;
         simplified_ops.push(SimplifiedOperation {

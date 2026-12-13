@@ -1,6 +1,8 @@
 use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 
+use p2panda::operation::Header;
+
 use crate::DeviceId;
 
 /// Identifies the function that produced the digest of an [`OpReference`].
@@ -72,6 +74,16 @@ impl OpReference {
             hash_fn: HashFnId::ContentV1,
             digest: hasher.finalize().as_bytes().to_vec(),
         }
+    }
+
+    /// The reference of the operation with `header` whose payload, exactly
+    /// as its author encoded it before any encryption, is `plaintext`.
+    pub fn of_op(header: &Header, plaintext: &[u8]) -> Self {
+        Self::content_v1(
+            DeviceId::from(header.verifying_key),
+            header.extensions.timestamp().into(),
+            plaintext,
+        )
     }
 }
 

@@ -5,7 +5,7 @@ use crate::stores::PreacceptLog;
 use super::*;
 
 /// A chat operation read from a preaccept log.
-pub(crate) struct PreacceptOp {
+pub struct PreacceptOp {
     /// The id the direct chat goes by until its request is accepted.
     pub chat_id: ChatId,
     /// The other party of the direct chat.
@@ -128,12 +128,11 @@ impl Node {
     /// What was written into the direct chat `chat_id` before its contact
     /// request was accepted, by either side, in no particular order. If any
     /// pre-accept operations were also replayed into the chat space, those
-    /// are omitted. An operation whose payload was deleted comes with `None`
-    /// for payload.
+    /// are omitted. An operation whose payload was deleted comes with `None`.
     pub async fn preaccept_chat_ops(
         &self,
         chat_id: ChatId,
-    ) -> anyhow::Result<Vec<(Header, Option<ChatPayload>)>> {
+    ) -> anyhow::Result<Vec<(Header, Option<PreacceptOp>)>> {
         let Some(peer) = self.projection.direct_chat_peer(chat_id).await? else {
             return Ok(vec![]);
         };
@@ -158,7 +157,7 @@ impl Node {
                     None => false,
                 };
                 if !replayed {
-                    ops.push((header, Some(op.payload)));
+                    ops.push((header, Some(op)));
                 }
             }
         }
@@ -205,12 +204,9 @@ impl Node {
         header: &Header,
         op: &PreacceptOp,
     ) -> anyhow::Result<bool> {
-        let reference = OpReference::content_v1(
-            DeviceId::from(header.verifying_key),
-            header.extensions.timestamp().into(),
-            &op.plaintext,
-        );
-        self.projection.is_in_space(space, &reference).await
+        self.projection
+            .is_in_space(space, &OpReference::of_op(header, &op.plaintext))
+            .await
     }
 
     /// Run [`Self::replay_preaccept`] in the background. It can't run inline

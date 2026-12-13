@@ -132,7 +132,12 @@ async fn a_message_can_be_edited_and_deleted_before_accepting() {
         .wait_for(|| async {
             let ops = alice.preaccept_chat_ops(chat).await.unwrap();
             ops.iter()
-                .any(|(_, payload)| matches!(payload, Some(ChatPayload::EditMessage { .. })))
+                .any(|(_, op)| {
+                    matches!(
+                        op.as_ref().map(|op| &op.payload),
+                        Some(ChatPayload::EditMessage { .. })
+                    )
+                })
                 .then_some(())
                 .ok_or(format!("alice holds {} ops, none an edit", ops.len()))
         })
@@ -181,7 +186,7 @@ async fn wait_for_replayed(node: &TestNode, chat: ChatId) {
     PollConfig::seconds(20)
         .wait_for(|| async {
             let ops = node.preaccept_chat_ops(chat).await.unwrap();
-            let left = ops.iter().filter(|(_, payload)| payload.is_some()).count();
+            let left = ops.iter().filter(|(_, op)| op.is_some()).count();
             (left == 0).then_some(()).ok_or(format!(
                 "{left} operations are still read from preaccept logs"
             ))
@@ -238,6 +243,47 @@ async fn messages_from_before_accepting_are_replayed_into_the_space() {
             reference
         );
     }
+}
+
+/// The frontend is served operations that are stored but not processed yet,
+/// with a reference computed from what the store holds. That must be the one
+/// processing records, both for a preaccept message and for its copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reference_computed_from_the_store_is_the_recorded_one() {
+    let mailbox = Mailbox::new();
+    let alice = node(&mailbox, "alice").await;
+    let bobbi = node(&mailbox, "bobbi").await;
+    let chat = request_contact(&bobbi, &alice).await;
+    let first = bobbi.send_message_raw(chat, "first".into()).await.unwrap();
+    wait_for_messages(&alice, chat, &["first"]).await;
+    let recorded = alice.op_reference(chat, first.hash()).await.unwrap();
+
+    let (header, op) = alice
+        .preaccept_chat_ops(chat)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|(header, _)| header.hash() == first.hash())
+        .unwrap();
+    assert_eq!(
+        OpReference::of_op(&header, &op.unwrap().plaintext),
+        recorded
+    );
+
+    alice.accept_contact(bobbi.agent_id()).await.unwrap();
+    let space = wait_for_accepted_chat(&alice, &bobbi).await;
+    wait_for_replayed(&alice, space).await;
+    let log = alice
+        .op_store
+        .get_log(&bobbi.device_id(), &application_log_id(space.into()), None)
+        .await
+        .unwrap();
+    let copy = log
+        .iter()
+        .find(|op| op.header.extensions.timestamp() == first.extensions.timestamp())
+        .unwrap();
+    let body = copy.body.as_ref().unwrap().as_ref().unwrap();
+    assert_eq!(OpReference::of_op(&copy.header, &body.to_bytes()), recorded);
 }
 
 /// An edit made before accepting is replayed after the message it edits, and

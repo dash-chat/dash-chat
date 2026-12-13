@@ -1588,11 +1588,7 @@ impl OpProjection {
         plaintext: &[u8],
         preaccept: bool,
     ) -> anyhow::Result<OpReference> {
-        let reference = OpReference::content_v1(
-            DeviceId::from(operation.author()),
-            operation_timestamp(operation),
-            plaintext,
-        );
+        let reference = OpReference::of_op(operation.processed().header(), plaintext);
         self.add_op_reference(
             topic,
             operation.id(),
