@@ -67,7 +67,7 @@ use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
 use tracing::error;
 
 pub use app_processing::{Notification, OpNotification, SystemNotification};
-pub(crate) use preaccept::PreacceptOp;
+pub use preaccept::PreacceptOp;
 
 #[derive(Clone, Debug)]
 pub struct NodeConfig {
@@ -1567,8 +1567,8 @@ impl Node {
                 messages.push(crate::chat::testing::ChatMessage::new(message, &header));
             }
         }
-        for (header, payload) in self.preaccept_chat_ops(chat_id).await? {
-            if let Some(ChatPayload::Message(message)) = payload {
+        for (header, op) in self.preaccept_chat_ops(chat_id).await? {
+            if let Some(ChatPayload::Message(message)) = op.map(|op| op.payload) {
                 messages.push(crate::chat::testing::ChatMessage::new(message, &header));
             }
         }
@@ -1949,11 +1949,11 @@ impl Node {
                 }
             }
         }
-        for (header, chat) in self.preaccept_chat_ops(topic).await? {
-            let Some(chat) = chat else {
+        for (header, op) in self.preaccept_chat_ops(topic).await? {
+            let Some(op) = op else {
                 continue;
             };
-            if let Some(chat_op) = chat_op(&referenced, &header, chat) {
+            if let Some(chat_op) = chat_op(&referenced, &header, op.payload) {
                 ops.insert(header.hash(), chat_op);
             }
         }
