@@ -334,13 +334,25 @@ async fn contact_is_online_only_once_the_request_is_accepted() {
 
     let qr = alice.create_add_contact_qr_code().await.unwrap();
     bobbi.add_contact(qr).await.unwrap();
-    let direct_chat = bobbi.direct_chat_with(&alice).await;
+    let pending_chat = bobbi.direct_chat_with(&alice).await;
     tokio::join!(
-        stays_offline(&alice, direct_chat.into(), Duration::from_secs(8)),
-        stays_offline(&bobbi, direct_chat.into(), Duration::from_secs(8)),
+        stays_offline(&alice, pending_chat.into(), Duration::from_secs(8)),
+        stays_offline(&bobbi, pending_chat.into(), Duration::from_secs(8)),
     );
 
     alice.behavior().accept_next_contact().await.unwrap();
+    PollConfig::seconds(30)
+        .wait_for(|| async {
+            anyhow::ensure!(
+                bobbi.direct_chat_with(&alice).await != pending_chat,
+                "bobbi's chat is still pending"
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let direct_chat = bobbi.direct_chat_with(&alice).await;
+    assert_eq!(alice.direct_chat_with(&bobbi).await, direct_chat);
     let (alice_device, bobbi_device) = (alice.device_id(), bobbi.device_id());
     PollConfig::seconds(30)
         .wait_for(|| async {
