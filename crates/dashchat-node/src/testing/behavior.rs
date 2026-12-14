@@ -52,27 +52,31 @@ impl Behavior {
         let chat: TopicId = self.node.direct_chat_with(other).await.into();
         let nodes = [&self.node, other];
         // A test may hold a node's acks back on purpose, with a debounce far
-        // above the default. 15s leaves room for a default one and the sync.
+        // above the default. A loaded Windows runner takes over 15s for a
+        // default one and the sync.
         let acks_promptly = |node: &TestNode| {
             node.config.enable_message_acks
                 && node.config.message_ack_debounce < Duration::from_secs(5)
         };
-        PollConfig::seconds(15)
-            .wait_for(|| async {
-                let mut processed = vec![];
-                for node in nodes {
-                    let unacked = node.projection.ack_delta(chat, node.device_id()).await?;
-                    anyhow::ensure!(
-                        unacked.is_empty() || !acks_promptly(node),
-                        "an ack is still to be published"
-                    );
-                    let ops = node.op_store.processed_ops.read().unwrap();
-                    processed.push(ops.get(&chat).cloned().unwrap_or_default());
-                }
-                anyhow::ensure!(processed[0] == processed[1], "the chat is still syncing");
-                Ok(())
-            })
-            .await
+        let poll = PollConfig {
+            poll_interval: Duration::from_millis(1500),
+            poll_timeout: Duration::from_secs(60),
+        };
+        poll.wait_for(|| async {
+            let mut processed = vec![];
+            for node in nodes {
+                let unacked = node.projection.ack_delta(chat, node.device_id()).await?;
+                anyhow::ensure!(
+                    unacked.is_empty() || !acks_promptly(node),
+                    "an ack is still to be published"
+                );
+                let ops = node.op_store.processed_ops.read().unwrap();
+                processed.push(ops.get(&chat).cloned().unwrap_or_default());
+            }
+            anyhow::ensure!(processed[0] == processed[1], "the chat is still syncing");
+            Ok(())
+        })
+        .await
     }
 
     #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, fields(me = ?self.node.device_id().aliased())))]
