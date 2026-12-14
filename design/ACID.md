@@ -157,3 +157,60 @@ and keep the result when its length differs. A stale, shorter fetch that
 resolves last replaces a longer one, and later operations are appended by
 sequence number without a refetch. The replay burst into a space just joined
 has exactly this shape.
+
+## Open: TODOs from the review of PR 718
+
+These come from the review comments on the p2panda spaces refactor
+(dash-chat/dash-chat#718) and were checked against the code after the
+pre-accept stack landed. They are not about pre-accept, but they break the
+same properties.
+
+### 13. TODO: an operation the push extension recorded is forgotten while its secret is missing
+
+`Node::import_extension_processed_operations` imports a recorded operation
+only when its body reads. `OpStore::get_operation` gives `None` for
+`Unreadable::SecretMissing` as it does for an operation that can never be
+read, and the record is then deleted with
+`forget_extension_processed_operation`. The import runs right after the
+spaces are initialised, when a secret may simply not have arrived yet, so the
+operation is never handed to the app layer. Not resumable: keep the record
+when the secret is missing and only forget what is permanently unreadable.
+
+### 14. TODO: a device-group operation is judged by today's membership
+
+`OpProjection::reduce` rejects a `Payload::DeviceGroup` operation as invalid
+unless its author is in `Node::space_members` of the device group right now.
+`space_members` is also empty while p2panda does not hold the group yet. An
+`AddContact`, `BlockAgent` or `SetProfile` from one of my devices that is
+reduced before the group is materialised, or after that device was removed,
+is acknowledged as invalid and lost. Not rebuildable: the result depends on
+when the operation is reduced, not on its place in the log. Tell "no group
+yet" (retry) from "not a member" (invalid), and check membership as of the
+operation.
+
+### 15. TODO: `IntroduceAgents` marks a group chat without checking who says so
+
+The `ChatPayload::IntroduceAgents` arm calls `mark_group_as_group_chat` and
+`save_agent_mapping` for any author on any topic, so a direct chat peer can
+have our direct chat projected as a group. This is the missing half of item
+9: whichever of the two claims is reduced first wins. The arm also runs on
+every member addition (`add_group_member` introduces agents too), so
+`GroupChatAdded` is emitted again each time, against the comment above it.
+
+### 16. TODO: a dropped frontend notification is never made up for
+
+`notify` in `app_processing.rs` uses `try_send` and logs when the channel is
+full. The frontend stores fetch a log once and then only append from the
+notifications (see item 12), so a dropped one leaves the UI stale until
+restart. The frontend's state is derived state with no way to rebuild: on a
+drop, remember it and emit one "refetch" event when the channel drains.
+
+### 17. TODO: a failed space join is remembered until restart
+
+`Space::pending` in `node/streams.rs` keeps `joined` as a `Shared` future
+that turns an error into `None`. After one failed `PendingSpace::joined()`
+every later `Space::run` on that topic returns `SpaceNotJoined`: publishing,
+membership changes and blob encryption all fail until the process restarts,
+and nothing tries the join again. A timeout does not have this effect, only
+the error. Not resumable: do not cache the failure, or drop the publisher so
+the next call opens the space again.
