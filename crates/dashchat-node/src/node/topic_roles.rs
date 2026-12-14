@@ -8,16 +8,14 @@ impl Node {
         topic: TopicId,
         payload: &Payload,
     ) -> anyhow::Result<bool> {
-        let Some(role) = self.local_store.space_role(topic).await? else {
-            // A space subscribed before roles were recorded takes anything, as it did then.
-            return Ok(
-                matches!(payload, Payload::Inbox(_)) || self.local_store.is_space(topic).await?
-            );
+        let Some(role) = self.local_store.topic_role(topic).await? else {
+            return Ok(false);
         };
-        Ok(match payload {
-            Payload::Inbox(_) => false,
-            Payload::DeviceGroup(_) => role == SpaceRole::DeviceGroup,
-            Payload::Chat(payload) => chat_payload_fits(role, payload),
+        Ok(match (role, payload) {
+            (TopicRole::Inbox(_), payload) => matches!(payload, Payload::Inbox(_)),
+            (TopicRole::Space(_), Payload::Inbox(_)) => false,
+            (TopicRole::Space(role), Payload::DeviceGroup(_)) => role == SpaceRole::DeviceGroup,
+            (TopicRole::Space(role), Payload::Chat(payload)) => chat_payload_fits(role, payload),
         })
     }
 }
@@ -39,7 +37,7 @@ fn chat_payload_fits(role: SpaceRole, payload: &ChatPayload) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use crate::stores::SpaceRole;
+    use crate::stores::{SpaceRole, TopicRole};
     use crate::testing::*;
     use crate::topic::kind;
     use crate::*;
@@ -189,14 +187,29 @@ mod tests {
             .unwrap();
         assert_eq!(bobbi.get_groups().await.unwrap(), vec![group]);
         assert_eq!(
-            bobbi.local_store.space_role(group.into()).await.unwrap(),
-            Some(SpaceRole::GroupChat)
+            bobbi.local_store.topic_role(group.into()).await.unwrap(),
+            Some(TopicRole::Space(SpaceRole::GroupChat))
         );
         let direct = bobbi.direct_chat_with(&alice).await;
         assert_eq!(
-            bobbi.local_store.space_role(direct.into()).await.unwrap(),
-            Some(SpaceRole::DirectChat)
+            bobbi.local_store.topic_role(direct.into()).await.unwrap(),
+            Some(TopicRole::Space(SpaceRole::DirectChat))
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nothing_written_to_a_topic_held_with_no_role_is_taken_in() {
+        let alice = node().await;
+        let inbox = Topic::inbox();
+        alice.initialize_stream(*inbox).await.unwrap();
+        let (device, agent) = stranger();
+
+        alice
+            .publish(inbox, introduce(device, agent), None)
+            .await
+            .unwrap();
+
+        assert_eq!(alice.lookup_contact(device).await.unwrap(), None);
     }
 
     /// The role a space was first subscribed with stands: an invitation that
@@ -212,8 +225,8 @@ mod tests {
         alice.join_chat_group(chat).await.unwrap();
 
         assert_eq!(
-            alice.local_store.space_role(chat.into()).await.unwrap(),
-            Some(SpaceRole::DirectChat)
+            alice.local_store.topic_role(chat.into()).await.unwrap(),
+            Some(TopicRole::Space(SpaceRole::DirectChat))
         );
     }
 }

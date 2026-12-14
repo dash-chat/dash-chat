@@ -55,7 +55,9 @@ use crate::chat::{
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
 use crate::payload::{ChatPayload, InboxPlaintext, Payload};
-use crate::stores::{LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation, SpaceRole};
+use crate::stores::{
+    LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation, SpaceRole, TopicRole,
+};
 use crate::topic::{Topic, TopicId, kind};
 use crate::{
     AgentId, AsBody, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupId,
@@ -664,13 +666,13 @@ impl Node {
             &self.device_id(),
             Utc::now() + self.config.contact_code_expiry,
         );
-        self.initialize_stream(*inbox_topic.topic)
-            .await
-            .map_err(|err| crate::Error::InitializeTopic(format!("{err}")))?;
         self.local_store
             .add_active_inbox_topic(inbox_topic.clone())
             .await
             .map_err(|err| crate::Error::AddActiveInbox(format!("{err}")))?;
+        self.initialize_stream(*inbox_topic.topic)
+            .await
+            .map_err(|err| crate::Error::InitializeTopic(format!("{err}")))?;
 
         let profile_name = self
             .my_profile()
@@ -2309,6 +2311,17 @@ impl Node {
         // // XXX: need sleep a little more for all the messages to be processed
         // tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
 
+        // Our request lives only on this (possibly shared) inbox, so we keep
+        // serving it across restarts — but only until the owner accepts or the
+        // first restart after the code expires, not for good like the owner does.
+        // TODO: make this more private. Rejoining the inbox's gossip overlay
+        // shows us to (and syncs us the requests of) everyone else who scanned
+        // the same QR; sync the topic only with its owner's node instead, and
+        // drop the other scanners' requests we synced meanwhile.
+        self.local_store
+            .add_requested_inbox_topic(inbox_topic.clone(), contact.device_pubkey)
+            .await
+            .map_err(|e| Error::AddActiveInbox(format!("{e}")))?;
         self.initialize_stream(*inbox_topic.topic)
             .await
             .map_err(|e| Error::InitializeTopic(e.to_string()))?;
@@ -2325,14 +2338,13 @@ impl Node {
             expires_at: Utc::now() + self.config.contact_code_expiry,
         };
 
-        self.initialize_stream(*reply_inbox.topic)
-            .await
-            .map_err(|e| Error::InitializeTopic(e.to_string()))?;
-
         self.local_store
             .add_reply_inbox_topic(reply_inbox.clone(), contact.device_pubkey)
             .await
             .map_err(|e| Error::AddActiveInbox(format!("{e}")))?;
+        self.initialize_stream(*reply_inbox.topic)
+            .await
+            .map_err(|e| Error::InitializeTopic(e.to_string()))?;
         let Some(profile) = self
             .my_profile()
             .await
@@ -2371,18 +2383,6 @@ impl Node {
         self.publish_contact_exchange(inbox_topic.topic, request)
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-
-        // Our request lives only on this (possibly shared) inbox, so we keep
-        // serving it across restarts — but only until the owner accepts or the
-        // first restart after the code expires, not for good like the owner does.
-        // TODO: make this more private. Rejoining the inbox's gossip overlay
-        // shows us to (and syncs us the requests of) everyone else who scanned
-        // the same QR; sync the topic only with its owner's node instead, and
-        // drop the other scanners' requests we synced meanwhile.
-        self.local_store
-            .add_requested_inbox_topic(inbox_topic.clone(), contact.device_pubkey)
-            .await
-            .map_err(|e| Error::AddActiveInbox(format!("{e}")))?;
 
         // Record a pending request in our own device group so the UI can show a
         // placeholder chat until the owner's ack arrives. Keyed on the owner's
@@ -2611,7 +2611,7 @@ impl Node {
                     && latest
                         .as_ref()
                         .is_none_or(|(ts, _)| op.header.extensions.timestamp() > *ts)
-                    && !self.local_store.is_known_inbox_topic(*reply_topic).await?
+                    && self.local_store.is_free_to_answer_on(*reply_topic).await?
                 {
                     latest = Some((op.header.extensions.timestamp(), reply_topic));
                 }
@@ -2638,6 +2638,14 @@ impl Node {
         else {
             return Ok(());
         };
+        let reply_inbox = InboxTopic {
+            topic: reply_topic,
+            expires_at: Utc::now() + self.config.contact_code_expiry,
+        };
+        self.local_store
+            .add_answering_inbox_topic(reply_inbox.clone(), requester)
+            .await
+            .map_err(|e| Error::AddActiveInbox(format!("{e}")))?;
         self.initialize_stream(*reply_topic)
             .await
             .map_err(|e| Error::InitializeTopic(e.to_string()))?;
@@ -2664,13 +2672,7 @@ impl Node {
         // saving it first would leave a retry after a failed publish silent.
         if let Err(err) = self
             .local_store
-            .add_accepted_inbox_topic(
-                InboxTopic {
-                    topic: reply_topic,
-                    expires_at: Utc::now() + self.config.contact_code_expiry,
-                },
-                requester,
-            )
+            .add_accepted_inbox_topic(reply_inbox, requester)
             .await
         {
             tracing::warn!(
