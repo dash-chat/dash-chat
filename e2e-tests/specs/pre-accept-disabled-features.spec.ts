@@ -89,11 +89,14 @@ describe('Pre-accept disabled features', () => {
 		await agent2.directChatPage.messages.waitForMessage(ACCEPTED_MESSAGE);
 		// Alice republishes the request message into the settled chat, which
 		// gives Bob's row a new hash, before or after her next message arrives.
-		await agent2.waitUntil(async () => {
-			const republished =
-				await agent2.directChatPage.messages.messageWithText(REQUEST_MESSAGE);
-			return republished !== null && republished.hash !== requestMessageHash;
-		});
+		await agent2.waitUntil(
+			async () => {
+				const republished =
+					await agent2.directChatPage.messages.messageWithText(REQUEST_MESSAGE);
+				return republished !== null && republished.hash !== requestMessageHash;
+			},
+			{ timeoutMsg: 'the request message kept the hash it had before accepting' },
+		);
 		const message =
 			await agent2.directChatPage.messages.waitForMessage(REQUEST_MESSAGE);
 

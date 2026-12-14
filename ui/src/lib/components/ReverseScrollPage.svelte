@@ -214,21 +214,13 @@
 
 		updateIsAtBottom();
 
-		// When the user is scrolled up reading older messages, content changing
-		// height below what they read (a new message arriving, a status footer
-		// appearing or going) moves it on screen: the inner div's bottom is
-		// anchored to the container and scrollTop stays fixed (overflow-anchor:
-		// none disables the browser's own anchoring). A change above what they
-		// read moves nothing. So compensation follows an anchor: the element in
-		// the middle of the view, by how far its top is from the content's
-		// bottom. Only a change below the anchor moves that distance, and
-		// scrollTop moves by the same amount to keep the anchor where it was.
-		//
-		// The anchor's ancestors are kept too, since a re-render can replace
-		// the element itself. Measuring from the inner div's own bottom keeps
-		// the distance independent of the scroll position and of the transform
-		// that glides the content with the keyboard. Rects are fractional, so
-		// the correction stays in lock-step with the subpixel layout.
+		// When the user is scrolled up, a height change below what they read
+		// moves it on screen and one above it does not (the inner div's bottom
+		// is pinned and overflow-anchor is off). So compensation follows the
+		// element in the middle of the view, by how far its top is from the
+		// content's bottom, which the keyboard's glide transform leaves alone.
+		// Its ancestors that fit in the view stand in when a re-render replaces
+		// it; a taller one starts above the view and would count changes there.
 		interface ScrollAnchor {
 			element: Element;
 			fromBottom: number;
@@ -239,24 +231,32 @@
 			element.getBoundingClientRect().top;
 		const captureAnchors = () => {
 			const view = node.getBoundingClientRect();
-			const captured: ScrollAnchor[] = [];
+			const innerBottom = inner.getBoundingClientRect().bottom;
 			let element = document.elementFromPoint(
 				view.left + view.width / 2,
 				view.top + view.height / 2,
 			);
-			while (element && element !== inner && inner.contains(element)) {
-				captured.push({ element, fromBottom: distanceFromBottom(element) });
+			// An overlay outside the content hides it from the lookup: the
+			// anchors from before it opened still hold.
+			if (!element || element === inner || !inner.contains(element)) return;
+			let captured: ScrollAnchor[] = [];
+			while (element && element !== inner) {
+				const rect = element.getBoundingClientRect();
+				if (getComputedStyle(element).position === 'fixed') {
+					// A message's popover and what is in it stay put on screen.
+					captured = [];
+				} else if (rect.height <= view.height) {
+					captured.push({ element, fromBottom: innerBottom - rect.top });
+				}
 				element = element.parentElement;
 			}
-			// An overlay in the middle of the view hides the content from the
-			// lookup: the anchors from before it opened still hold.
-			if (captured.length > 0) anchors = captured;
+			anchors = captured;
 		};
 		// Compensates before taking new anchors: they would drop a shift the
 		// observers below never saw, such as a row settling its height.
 		let anchorFrame = 0;
 		const scheduleReanchor = () => {
-			if (anchorFrame) return;
+			if (anchorFrame !== 0) return;
 			anchorFrame = requestAnimationFrame(() => {
 				anchorFrame = 0;
 				compensateScroll();
@@ -296,7 +296,9 @@
 				// in place, that distance changes by `delta` in whichever sign
 				// convention applies — the threshold check above guarantees
 				// scrollTop is non-zero here, so Math.sign returns ±1.
-				desiredScrollTop += Math.sign(desiredScrollTop) * delta;
+				desiredScrollTop =
+					Math.sign(desiredScrollTop) *
+					Math.max(Math.abs(desiredScrollTop) + delta, 0);
 				node.scrollTop = desiredScrollTop;
 			}
 			captureAnchors();
@@ -359,7 +361,7 @@
 		return () => {
 			unsubscribeInset();
 			if (frame) cancelAnimationFrame(frame);
-			if (anchorFrame) cancelAnimationFrame(anchorFrame);
+			if (anchorFrame !== 0) cancelAnimationFrame(anchorFrame);
 			innerObserver.disconnect();
 			pageObserver.disconnect();
 			navbarResizeObserver.disconnect();
