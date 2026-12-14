@@ -14,6 +14,7 @@ const ACCEPTED_MESSAGE = 'Hello after accept!';
 describe('Pre-accept disabled features', () => {
 	let agent1: Agent;
 	let agent2: Agent;
+	let requestMessageHash: string;
 
 	before(async function () {
 		[agent1, agent2] = await setupAgents(this, [
@@ -59,6 +60,7 @@ describe('Pre-accept disabled features', () => {
 		await agent2.directChatPage.toggleRequestMessages();
 		const message =
 			await agent2.directChatPage.messages.waitForMessage(REQUEST_MESSAGE);
+		requestMessageHash = message.hash;
 
 		await message.openActions();
 		expect(await message.hoverReactButton.isExisting()).toBe(false);
@@ -85,6 +87,13 @@ describe('Pre-accept disabled features', () => {
 		// shows he has arrived before the request message is looked up again.
 		await agent1.directChatPage.composer.sendMessage(ACCEPTED_MESSAGE);
 		await agent2.directChatPage.messages.waitForMessage(ACCEPTED_MESSAGE);
+		// Alice republishes the request message into the settled chat, which
+		// gives Bob's row a new hash, before or after her next message arrives.
+		await agent2.waitUntil(async () => {
+			const republished =
+				await agent2.directChatPage.messages.messageWithText(REQUEST_MESSAGE);
+			return republished !== null && republished.hash !== requestMessageHash;
+		});
 		const message =
 			await agent2.directChatPage.messages.waitForMessage(REQUEST_MESSAGE);
 
