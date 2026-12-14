@@ -28,6 +28,10 @@ export interface IMailboxTrackerStore {
 		author: DeviceId,
 		logId: LogId,
 	): ReactivePromise<Record<MailboxId, number>>;
+	topicOfLog(
+		author: DeviceId,
+		logId: LogId,
+	): ReactivePromise<TopicId | undefined>;
 	syncedMailboxesForOp(
 		topicId: TopicId,
 		author: DeviceId,
@@ -110,6 +114,23 @@ export class MailboxTrackerStore implements IMailboxTrackerStore {
 				}
 			}
 			return out;
+		},
+	);
+
+	/// The topic mailboxes file a log under, for a log read outside of its
+	/// topic. `undefined` until a mailbox has synced any of it.
+	topicOfLog = reactive(
+		async (author: DeviceId, logId: LogId): Promise<TopicId | undefined> => {
+			const logKey = mailboxLogKey(author, logId);
+			const ids = await this.allMailboxIds();
+			for (const id of ids) {
+				const sync = await this.syncState(id);
+				const topicId = Object.keys(sync).find(
+					topicId => sync[topicId][logKey] !== undefined,
+				);
+				if (topicId !== undefined) return topicId;
+			}
+			return undefined;
 		},
 	);
 

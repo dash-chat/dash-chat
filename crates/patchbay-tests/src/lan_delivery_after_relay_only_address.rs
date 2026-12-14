@@ -28,7 +28,7 @@ async fn message_reaches_a_contact_on_the_lan_whose_relay_address_was_recorded_f
         .behavior()
         .initiate_and_establish_contact(&bobbi)
         .await?;
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
 
     for phone in [&alice_phone, &bobbi_phone] {
         allow_multicast(phone).await?;

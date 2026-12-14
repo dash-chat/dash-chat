@@ -48,6 +48,36 @@ export class MessageAckStore {
 			const acks = await this.acks(topic);
 			const acked = acks[author];
 			if (acked !== undefined && acked.seq >= seq) return 'delivered';
+			return await this.mailboxStatus(topic, author, logId, seq);
+		},
+	);
+
+	/** The delivery status of the operation at `seq` of the author's preaccept
+	 * log. It only shows whether it was delivered to a mailbox or not, which
+	 * also keeps a pending request from revealing that the peer received it.
+	 * Once the request is accepted the operation is republished into the chat,
+	 * and its copy there is the one acks cover. */
+	preacceptDeliveryStatus = reactive(
+		async (
+			author: DeviceId,
+			logId: LogId,
+			seq: number,
+		): Promise<MessageDeliveryStatus> => {
+			const topic = await this.mailboxTracker.topicOfLog(author, logId);
+			if (topic === undefined) return 'sending';
+			return await this.mailboxStatus(topic, author, logId, seq);
+		},
+	);
+
+	/** Whether any mailbox holds the operation yet. A `reactive`, so that the
+	 * tracker's subscriptions are awaited while tracked. */
+	private mailboxStatus = reactive(
+		async (
+			topic: TopicId,
+			author: DeviceId,
+			logId: LogId,
+			seq: number,
+		): Promise<MessageDeliveryStatus> => {
 			const sync = await this.mailboxTracker.syncStatusForOp(
 				topic,
 				author,

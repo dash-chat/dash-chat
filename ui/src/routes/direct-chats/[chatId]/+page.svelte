@@ -19,6 +19,7 @@
 		type Hash,
 		type Message,
 		type Profile,
+		opReferenceKey,
 	} from 'dash-chat-stores';
 	import { createReadMessagesTracker } from '$lib/actions/track-read-messages';
 	import type { AddContactError } from 'dash-chat-stores';
@@ -76,7 +77,6 @@
 	import Divider from '$lib/components/Divider.svelte';
 	import SearchNavBar from '$lib/components/direct-chats/bottom-bar/SearchNavBar.svelte';
 	import ContactRequestBar from '$lib/components/direct-chats/bottom-bar/ContactRequestBar.svelte';
-	import AwaitingAcceptanceBar from '$lib/components/direct-chats/bottom-bar/AwaitingAcceptanceBar.svelte';
 	import RequestMessagesDisclosure from '$lib/components/direct-chats/RequestMessagesDisclosure.svelte';
 	import { renderAboveKeyboard } from '$lib/utils/virtual-keyboard/render-above-keyboard';
 	let chatId = page.params.chatId!;
@@ -98,8 +98,7 @@
 	const peerProfile = useReactivePromise(store.peerProfile);
 	const peerName = useReactivePromise(store.peerName);
 	const contactRequest = useReactivePromise(store.contactRequest);
-	// TODO: pre-accept: remove with the AwaitingAcceptanceBar.
-	const pendingOutgoingRequest = useReactiveValue(store.pendingOutgoingRequest);
+	const awaitingAcceptance = useReactiveValue(store.awaitingAcceptance);
 	const messageListData = useReactivePromises(() => [
 		store.groupedEvents(),
 		store.messages.readOnly(),
@@ -148,6 +147,14 @@
 	let isAtBottom = $state(true);
 
 	const unreadDividerTracker = createUnreadDividerTracker();
+
+	/** A message's row outlives the republication of its operation into the
+	 * chat's space on acceptance, which changes its hash. */
+	function rowKey(hash: Hash, event: DirectChatEvent): string {
+		return event.kind === 'message' && event.message.reference !== undefined
+			? opReferenceKey(event.message.reference)
+			: hash;
+	}
 
 	function countMessages(
 		days: Array<{ eventsGroups: Array<Array<[Hash, DirectChatEvent]>> }>,
@@ -517,7 +524,7 @@
 										</div>
 
 										<div class="column">
-											{#each groupedEvents(messageGroupsInDay.eventsGroups) as { hash, item, group: messageGroup, indexInGroup: i } (hash)}
+											{#each groupedEvents(messageGroupsInDay.eventsGroups) as { hash, item, group: messageGroup, indexInGroup: i } (rowKey(hash, item))}
 												<div
 													class="column"
 													class:pt-[1.5px]={i > 0 && isMobile}
@@ -708,16 +715,14 @@
 					<div bind:clientHeight={bottomBarHeight}>
 						{#await $blocked then isBlocked}
 							{@const showComposer =
-								!searchMode &&
-								!isBlocked &&
-								!contactRequest &&
-								!$pendingOutgoingRequest}
+								!searchMode && !isBlocked && !contactRequest}
 							{#if showComposer}
 								<div class={theme === 'ios' ? 'pb-safe' : ''}>
 									<MessageComposer
 										bind:this={composer}
 										store={store.messages}
 										destinationName={profile ? fullName(profile) : undefined}
+										attachmentsDisabled={$awaitingAcceptance === true}
 										onSent={onMessageSent}
 									/>
 								</div>
@@ -749,10 +754,6 @@
 											onBlock={() => (showBlockDialog = true)}
 											onReport={() => (showReportDialog = true)}
 											onAccept={() => (showAcceptDialog = true)}
-										/>
-									{:else if $pendingOutgoingRequest}
-										<AwaitingAcceptanceBar
-											name={$pendingOutgoingRequest.profileName}
 										/>
 									{/if}
 								</div>

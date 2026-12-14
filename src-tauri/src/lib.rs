@@ -153,6 +153,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             device_info::display::log_webview_info,
             commands::logs::get_log,
+            commands::logs::get_preaccept_ops,
             commands::logs::get_authors,
             commands::profile::set_profile,
             commands::profile::get_profile,
@@ -168,7 +169,6 @@ pub fn run() {
             commands::contacts::block_contact,
             commands::contacts::unblock_contact,
             commands::contacts::report_contact,
-            commands::direct_chats::direct_chat_id,
             commands::chats::send_message,
             commands::chats::edit_message,
             commands::chats::delete_message,

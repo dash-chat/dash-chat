@@ -1,5 +1,6 @@
 import { UnsubscribeFunction } from 'emittery';
 
+import { chatIdOf } from '../chats/chat-ref';
 import { Hash } from '../p2panda/types';
 import { ChatId, Tombstone, TombstoneReason } from '../types';
 import { invokeAfterSetup } from '../utils/invoke-after-setup';
@@ -23,7 +24,7 @@ export class TombstoneClient implements ITombstoneClient {
 		handler: (tombstone: Tombstone) => void,
 	): UnsubscribeFunction {
 		return onSystemEvent('Tombstones', event => {
-			if (event.payload.topic !== chatId) return;
+			if (chatIdOf(event.payload.chat) !== chatId) return;
 			event.payload.hashes.forEach(hash => {
 				handler({ hash, reason: event.payload.reason });
 			});

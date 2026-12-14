@@ -24,9 +24,14 @@ import {
 	type SystemEvent,
 	type Tombstones,
 	type TopicId,
+	chatIdOf,
+	chatRefOf,
+	directChatIdOf,
 	mailboxLogKey,
 } from 'dash-chat-stores';
 import type { WifiNetwork } from 'tauri-plugin-wifi-api';
+
+import { hashOfMockOpReference, mockOpReference } from './op-reference';
 
 export interface Person {
 	agentId: AgentId;
@@ -149,10 +154,12 @@ function append(
 		log_id: logId,
 		auth: written.auth,
 	};
+	const headerHash = hash(header);
 	const operation: Operation = {
 		body: written.body,
-		hash: hash(header),
+		hash: headerHash,
 		header,
+		reference: mockOpReference(headerHash),
 		undecryptable: written.undecryptable,
 	};
 	log.push(operation);
@@ -161,10 +168,6 @@ function append(
 
 function individual(person: Person): AuthGroupMember {
 	return { Individual: person.deviceId };
-}
-
-export function chatIdForDevices(deviceA: string, deviceB: string): string {
-	return `mock-chat:${[deviceA, deviceB].sort().join(':')}`;
 }
 
 /** A stand-in for the app's backend, at the boundary the app reaches it
@@ -216,7 +219,7 @@ export class MockBackend {
 			for (const topic of this.logs.keys()) {
 				this.emit({
 					type: 'MessageAcks',
-					payload: { topic, acks: changes.messageAcks },
+					payload: { chat: chatRefOf(topic), acks: changes.messageAcks },
 				});
 			}
 		}
@@ -279,7 +282,14 @@ export class MockBackend {
 		return this.chatOperation(
 			author.deviceId,
 			chatId,
-			{ type: 'Message', payload: { message, media, reply } },
+			{
+				type: 'Message',
+				payload: {
+					message,
+					media,
+					reply: reply ? mockOpReference(reply) : undefined,
+				},
+			},
 			timestamp,
 		);
 	}
@@ -294,7 +304,7 @@ export class MockBackend {
 		return this.chatOperation(
 			author.deviceId,
 			chatId,
-			{ type: 'Reaction', payload: { emoji, target } },
+			{ type: 'Reaction', payload: { emoji, target: mockOpReference(target) } },
 			timestamp,
 		);
 	}
@@ -310,7 +320,10 @@ export class MockBackend {
 		return this.chatOperation(
 			author.deviceId,
 			chatId,
-			{ type: 'EditMessage', payload: { message, edit_hash: target } },
+			{
+				type: 'EditMessage',
+				payload: { message, target: mockOpReference(target) },
+			},
 			timestamp,
 		);
 	}
@@ -325,7 +338,10 @@ export class MockBackend {
 		return this.chatOperation(
 			author.deviceId,
 			chatId,
-			{ type: 'DeleteMessage', payload: { hashes } },
+			{
+				type: 'DeleteMessage',
+				payload: { targets: hashes.map(mockOpReference) },
+			},
 			timestamp,
 		);
 	}
@@ -355,10 +371,8 @@ export class MockBackend {
 				type: 'AddContact',
 				payload: {
 					agent_id: person.agentId,
-					direct_chat_topic_id: chatIdForDevices(
-						this.me.deviceId,
-						person.deviceId,
-					),
+					direct_chat_topic_id: directChatIdOf(person.deviceId),
+					device_pubkey: person.deviceId,
 				},
 			},
 			timestamp,
@@ -572,6 +586,8 @@ export class MockBackend {
 				return this.logOf(args.topicId as TopicId, args.author as DeviceId);
 			case 'get_authors':
 				return [...(this.logs.get(args.topicId as TopicId)?.keys() ?? [])];
+			case 'get_preaccept_ops':
+				return [];
 
 			case 'my_agent_id':
 				return this.me.agentId;
@@ -583,8 +599,6 @@ export class MockBackend {
 				return [this.me.inboxTopic];
 			case 'agent_for_device':
 				return this.agentFor(args.devicePubkey as DeviceId) ?? null;
-			case 'direct_chat_id':
-				return chatIdForDevices(me, args.peer as DeviceId);
 			case 'get_profile':
 				return this.profiles.get(args.agentId as AgentId) ?? null;
 			case 'set_profile':
@@ -595,7 +609,7 @@ export class MockBackend {
 					String.fromCharCode(...crypto.getRandomValues(new Uint8Array(45))),
 				);
 			case 'add_contact':
-				return { kind: 'NewRequest', chatId: chatIdForDevices(me, me) };
+				return { kind: 'NewRequest', chatId: directChatIdOf(me) };
 			case 'accept_contact': {
 				const agentId = args.agentId as AgentId;
 				const peer = this.deviceOf(agentId);
@@ -606,10 +620,11 @@ export class MockBackend {
 					type: 'AddContact',
 					payload: {
 						agent_id: agentId,
-						direct_chat_topic_id: chatIdForDevices(me, peer),
+						direct_chat_topic_id: directChatIdOf(peer),
+						device_pubkey: peer,
 					},
 				});
-				return undefined;
+				return directChatIdOf(peer);
 			}
 			case 'block_contact':
 				this.deviceGroupOperation({
@@ -654,16 +669,16 @@ export class MockBackend {
 					payload: {
 						message: args.message as string,
 						media: null,
-						reply: (args.reply as Hash | null) ?? undefined,
+						reply: args.reply ? mockOpReference(args.reply as Hash) : undefined,
 					},
 				});
 			case 'send_reaction':
 				this.writeToChat(args.chatId as ChatId, {
 					type: 'Reaction',
-					payload: args.content as Extract<
-						ChatPayload,
-						{ type: 'Reaction' }
-					>['payload'],
+					payload: {
+						emoji: args.emoji as string | null,
+						target: mockOpReference(args.target as Hash),
+					},
 				});
 				return undefined;
 			case 'edit_message':
@@ -671,17 +686,17 @@ export class MockBackend {
 					type: 'EditMessage',
 					payload: {
 						message: args.message as string,
-						edit_hash: args.editHash as Hash,
+						target: mockOpReference(args.editHash as Hash),
 					},
 				});
 			case 'delete_message':
 				return this.writeToChat(args.chatId as ChatId, {
 					type: 'DeleteMessage',
 					payload: {
-						hashes: this.myEditChain(
+						targets: this.myEditChain(
 							args.chatId as ChatId,
 							args.targetHash as Hash,
-						),
+						).map(mockOpReference),
 					},
 				});
 			case 'delete_message_for_me': {
@@ -694,7 +709,10 @@ export class MockBackend {
 				).at(-1) as Hash;
 				return this.deviceGroupOperation({
 					type: 'DeleteForMe',
-					payload: { chat_id: chatId, message_hash: messageHash },
+					payload: {
+						chat: chatRefOf(chatId),
+						message: mockOpReference(messageHash),
+					},
 				});
 			}
 			case 'get_tombstones':
@@ -761,7 +779,7 @@ export class MockBackend {
 			if (body?.type !== 'Chat' || body.payload.type !== 'EditMessage') {
 				return chain;
 			}
-			chain.push(body.payload.payload.edit_hash);
+			chain.push(hashOfMockOpReference(body.payload.payload.target));
 		}
 	}
 
@@ -773,7 +791,7 @@ export class MockBackend {
 			if (
 				body?.type === 'Chat' &&
 				body.payload.type === 'EditMessage' &&
-				closure.includes(body.payload.payload.edit_hash)
+				closure.includes(hashOfMockOpReference(body.payload.payload.target))
 			) {
 				closure.push(operation.hash);
 			}
@@ -785,8 +803,8 @@ export class MockBackend {
 		const tombstones: Tombstones = {};
 		for (const { body } of this.operationsOf(chatId)) {
 			if (body?.type === 'Chat' && body.payload.type === 'DeleteMessage') {
-				for (const deleted of body.payload.payload.hashes) {
-					tombstones[deleted] = 'DeletedForEveryone';
+				for (const deleted of body.payload.payload.targets) {
+					tombstones[hashOfMockOpReference(deleted)] = 'DeletedForEveryone';
 				}
 			}
 		}
@@ -794,11 +812,11 @@ export class MockBackend {
 			if (
 				body?.type === 'DeviceGroupPayload' &&
 				body.payload.type === 'DeleteForMe' &&
-				body.payload.payload.chat_id === chatId
+				chatIdOf(body.payload.payload.chat) === chatId
 			) {
 				for (const deleted of this.editsOf(
 					chatId,
-					body.payload.payload.message_hash,
+					hashOfMockOpReference(body.payload.payload.message),
 				)) {
 					tombstones[deleted] = 'DeletedForMe';
 				}
@@ -812,8 +830,8 @@ export class MockBackend {
 			this.emit({
 				type: 'Tombstones',
 				payload: {
-					topic: header.topic_id,
-					hashes: body.payload.payload.hashes,
+					chat: chatRefOf(header.topic_id),
+					hashes: body.payload.payload.targets.map(hashOfMockOpReference),
 					reason: 'DeletedForEveryone',
 				},
 			});
@@ -822,12 +840,13 @@ export class MockBackend {
 			body?.type === 'DeviceGroupPayload' &&
 			body.payload.type === 'DeleteForMe'
 		) {
-			const { chat_id, message_hash } = body.payload.payload;
+			const { chat, message } = body.payload.payload;
+			const chatId = chatIdOf(chat);
 			this.emit({
 				type: 'Tombstones',
 				payload: {
-					topic: chat_id,
-					hashes: this.editsOf(chat_id, message_hash),
+					chat,
+					hashes: this.editsOf(chatId, hashOfMockOpReference(message)),
 					reason: 'DeletedForMe',
 				},
 			});

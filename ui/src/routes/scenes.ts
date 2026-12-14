@@ -17,12 +17,11 @@ import {
 	MOCK_MAILBOX_UP,
 	type MockBackend,
 	NO_WIFI_NETWORK,
-	chatIdForDevices,
 	minutesAgo,
 	photo,
 	voiceNote,
 } from 'dash-chat-mock';
-import type { LanBlocked } from 'dash-chat-stores';
+import { type LanBlocked, directChatIdOf } from 'dash-chat-stores';
 
 function connectingBackend(): MockBackend {
 	const backend = demoBackend();
@@ -147,10 +146,7 @@ scene('home-chat-summaries', {
 				payload: {
 					device_pubkey: STRANGER.deviceId,
 					profile_name: 'Frank Moore',
-					direct_chat_topic_id: chatIdForDevices(
-						ME.deviceId,
-						STRANGER.deviceId,
-					),
+					direct_chat_topic_id: directChatIdOf(STRANGER.deviceId),
 				},
 			},
 			minutesAgo(1),

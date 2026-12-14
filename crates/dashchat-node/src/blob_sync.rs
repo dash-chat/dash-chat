@@ -1048,7 +1048,7 @@ mod tests {
             .initiate_and_establish_contact(&bobbi)
             .await
             .unwrap();
-        let chat = bobbi.direct_chat_with(&alice);
+        let chat = bobbi.direct_chat_with(&alice).await;
 
         let content = b"local-inject";
         let hash = iroh_blobs::Hash::new(content.as_slice());
@@ -1116,7 +1116,7 @@ mod tests {
             .initiate_and_establish_contact(&bobbi)
             .await
             .unwrap();
-        let chat = bobbi.direct_chat_with(&alice);
+        let chat = bobbi.direct_chat_with(&alice).await;
 
         let content = b"mailboxed-blob";
         let hash = iroh_blobs::Hash::new(content.as_slice());
@@ -1200,7 +1200,7 @@ mod tests {
             .initiate_and_establish_contact(&bobbi)
             .await
             .unwrap();
-        let chat = bobbi.direct_chat_with(&alice);
+        let chat = bobbi.direct_chat_with(&alice).await;
 
         let content = b"mailboxed-blob";
         let hash = iroh_blobs::Hash::new(content.as_slice());

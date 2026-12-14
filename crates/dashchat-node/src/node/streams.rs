@@ -11,13 +11,14 @@ use futures::future::{BoxFuture, Shared, join};
 use futures::{FutureExt, Stream, StreamExt};
 use p2panda::network::NetworkError;
 use p2panda::node::{CreateSpaceError, CreateStreamError, SubscribeSpaceError};
-use p2panda::operation::{Extensions, Header, LogId, Operation};
+use p2panda::operation::{Header, Operation};
 use p2panda::spaces::{PendingSpace, PublishSpaceError, SpaceSubscription};
 use p2panda::streams::{
     EphemeralStreamPublisher, EphemeralStreamSubscription, ImportError, ProcessedOperation,
     PublishError, Source, StreamEvent, StreamFrom, StreamPublisher, StreamSubscription,
 };
 use p2panda::{Hash, NodeId, RelayUrl, Topic};
+use p2panda_core::Timestamp;
 use p2panda_core::traits::Digest;
 use p2panda_encryption::crypto::xchacha20::XAeadNonce;
 use p2panda_encryption::data_scheme::GroupSecretId;
@@ -81,6 +82,14 @@ impl Space {
         &self.tx
     }
 
+    /// Wait, for as long as it takes, until p2panda reports us joined.
+    pub async fn joined(&self) -> Result<(), StreamsError> {
+        match self.joined.clone().await {
+            Some(_) => Ok(()),
+            None => Err(StreamsError::SpaceNotJoined(self.topic)),
+        }
+    }
+
     /// Run a Space function on its own task and await it.
     ///
     /// p2panda's state futures are deep and can easily overflow the stack.
@@ -102,8 +111,6 @@ impl Space {
         Ok(tokio::spawn(async move { f(space).await }).await?)
     }
 }
-
-type Event = p2panda::processor::Event<LogId, Extensions, Topic>;
 
 /// The ciphertext of a message published into a space.
 pub(crate) struct EncryptedMessage {
@@ -237,7 +244,6 @@ impl Stream for Subscriber {
 
 #[derive(Clone)]
 enum StreamIntent {
-    CreateSpace,
     JoinSpace,
     SubscribeStream,
     ExistingOnly,
@@ -339,15 +345,6 @@ impl TopicStreams {
         }
 
         let (publisher, subscriber) = match space {
-            StreamIntent::CreateSpace => {
-                let (space, subscriber) = self
-                    .with_node(async |node| node.create_space_with_id(topic).await)
-                    .await??;
-                (
-                    Publisher::Space(Space::created(topic, space)),
-                    Subscriber::Space(subscriber),
-                )
-            }
             StreamIntent::JoinSpace => {
                 let cursor_name = self.cursor_name(topic);
                 let (space, subscriber) = self
@@ -379,30 +376,50 @@ impl TopicStreams {
             .map_err(|_| StreamsError::DrainClosed)
     }
 
-    #[tracing::instrument(skip(self), fields(topic = ?topic.aliased()))]
-    pub(crate) async fn create_space(&self, topic: Topic) -> Result<Space, StreamsError> {
-        tracing::info!(topic = ?topic.aliased(), "create_space");
-        let (publisher, created) = self.publisher(topic, StreamIntent::CreateSpace).await?;
-        if !created {
-            return Err(StreamsError::SpaceAlreadyExists(topic));
+    /// Create a space with only us in it, at an id p2panda generates.
+    pub(crate) async fn create_space<K: crate::topic::TopicKind>(
+        &self,
+    ) -> Result<(crate::Topic<K>, Space), StreamsError> {
+        let mut pubs = self.publishers.lock().await;
+        if self.shut_down.load(Ordering::Acquire) {
+            return Err(StreamsError::ShutDown);
         }
-        match publisher {
-            Publisher::Space(space) => Ok(space),
-            Publisher::Stream(_) => {
-                unreachable!("we created the space, so this is a space publisher")
-            }
-        }
+        let (space, subscriber) = self
+            .with_node(async |node| node.create_space().await)
+            .await??;
+        let (topic, space) = self.track_created_space(&mut pubs, space, subscriber)?;
+        Ok((crate::Topic::new(*topic.as_bytes()), space))
     }
 
-    /// Whether p2panda has materialized this space locally, because we created it or
-    /// because its control messages have been processed. Joining alone does not count.
-    pub(crate) async fn has_space(&self, topic: Topic) -> Result<bool, StreamsError> {
-        #[allow(deprecated)]
-        let has_space = self
-            .with_node(async |node| node.spaces_manager().has_space(topic).await)
-            .await?
-            .map_err(SubscribeSpaceError::from)?;
-        Ok(has_space)
+    /// Create a space at an id of our choosing, as someone publishing their own
+    /// create for an id that is already taken would.
+    #[cfg(feature = "testing")]
+    pub(crate) async fn create_space_at(
+        &self,
+        topic: Topic,
+    ) -> Result<(Topic, Space), StreamsError> {
+        let mut pubs = self.publishers.lock().await;
+        let (space, subscriber) = self
+            .with_node(async |node| node.create_space_with_id(topic).await)
+            .await??;
+        self.track_created_space(&mut pubs, space, subscriber)
+    }
+
+    fn track_created_space(
+        &self,
+        pubs: &mut HashMap<Topic, Publisher>,
+        space: p2panda::spaces::Space<Payload>,
+        subscriber: SpaceSubscription<Payload>,
+    ) -> Result<(Topic, Space), StreamsError> {
+        let topic = Topic::from(space.id());
+        tracing::info!(topic = ?topic.aliased(), "create_space");
+        let space = Space::created(topic, space);
+        pubs.insert(topic, Publisher::Space(space.clone()));
+        self.send_to_drain(DrainCommand::Subscribe(
+            topic,
+            Subscriber::Space(subscriber),
+        ))?;
+        Ok((topic, space))
     }
 
     pub(crate) async fn join_space(&self, topic: Topic) -> Result<Space, StreamsError> {
@@ -490,9 +507,41 @@ impl TopicStreams {
     ) -> Result<ProcessFuture, StreamsError> {
         let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
         let process_fut = match publisher {
-            Publisher::Stream(tx) => self.publish_plain(&tx, payload).await?,
-            Publisher::Space(space) => self.publish_encrypted(&space, payload).await?,
+            Publisher::Stream(tx) => self.publish_plain(&tx, "", payload).await?,
+            Publisher::Space(space) => self.publish_encrypted(&space, payload, None).await?,
         };
+        process_fut.hash().alias_numbered();
+        Ok(process_fut)
+    }
+
+    /// Publish into a space a payload its author first wrote elsewhere, dated `timestamp`.
+    pub(crate) async fn republish(
+        &self,
+        topic: Topic,
+        payload: Payload,
+        timestamp: Timestamp,
+    ) -> Result<ProcessFuture, StreamsError> {
+        let space = self.space(topic).await?;
+        let process_fut = self
+            .publish_encrypted(&space, payload, Some(timestamp))
+            .await?;
+        process_fut.hash().alias_numbered();
+        Ok(process_fut)
+    }
+
+    /// Publish a payload into the sub-log at `path` of a subscribed topic instead of the
+    /// topic's default log. A space keeps its own logs, so only a plain topic takes a path.
+    pub(crate) async fn publish_to_path(
+        &self,
+        topic: Topic,
+        path: &str,
+        payload: Payload,
+    ) -> Result<ProcessFuture, StreamsError> {
+        let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
+        let Publisher::Stream(tx) = publisher else {
+            return Err(StreamsError::NotAPlainTopic(topic));
+        };
+        let process_fut = self.publish_plain(&tx, path, payload).await?;
         process_fut.hash().alias_numbered();
         Ok(process_fut)
     }
@@ -500,6 +549,7 @@ impl TopicStreams {
     async fn publish_plain(
         &self,
         tx: &StreamPublisher<Payload>,
+        path: &str,
         payload: Payload,
     ) -> Result<ProcessFuture, StreamsError> {
         let (processed_tx, processed_rx) = oneshot::channel();
@@ -507,7 +557,7 @@ impl TopicStreams {
         // `publish_with` calls back before the operation enters the pipeline, so the entry
         // is in place before the drain can see the operation.
         let published = tx
-            .publish_with(payload, |hash| {
+            .publish_to_path_with(path, payload, |hash| {
                 self.in_process.lock().unwrap().insert(hash, processed_tx);
                 registered = Some(hash);
             })
@@ -532,19 +582,22 @@ impl TopicStreams {
         &self,
         space: &Space,
         payload: Payload,
+        timestamp: Option<Timestamp>,
     ) -> Result<ProcessFuture, StreamsError> {
         let (processed_tx, processed_rx) = oneshot::channel();
         let in_process = self.in_process.clone();
         let published = space
             .run(move |space| async move {
                 let mut registered = None;
-                space
-                    .publish_with(payload, |hash| {
-                        in_process.lock().unwrap().insert(hash, processed_tx);
-                        registered = Some(hash);
-                    })
-                    .await
-                    .map_err(|err| (err, registered))
+                let before_send = |hash| {
+                    in_process.lock().unwrap().insert(hash, processed_tx);
+                    registered = Some(hash);
+                };
+                let published = match timestamp {
+                    Some(timestamp) => space.publish_at_with(payload, timestamp, before_send).await,
+                    None => space.publish_with(payload, before_send).await,
+                };
+                published.map_err(|err| (err, registered))
             })
             .await?;
 
@@ -831,11 +884,11 @@ pub enum StreamsError {
     #[error(transparent)]
     PublishSpace(#[from] Box<PublishSpaceError>),
 
-    #[error("can't create a space that already exists")]
-    SpaceAlreadyExists(Topic),
-
     #[error("topic is already subscribed to as a normal stream, not a space")]
     NotASpace(Topic),
+
+    #[error("topic is a space, which keeps its own logs")]
+    NotAPlainTopic(Topic),
 
     #[error("topic must be subscribed to first")]
     NotSubscribed(p2panda::Topic),
@@ -883,6 +936,7 @@ mod tests {
     use std::sync::Arc;
 
     use futures::future::join_all;
+    use p2panda::operation::LogId;
     use p2panda::{Node, Topic};
 
     use crate::node::streams::{ProcessError, ProcessorEvent, StreamsError, TopicDrain};
@@ -1026,6 +1080,38 @@ mod tests {
             assert_eq!(pair[1].backlink, Some(pair[0].hash()));
         }
         assert_eq!(headers.len(), 10);
+        drain_task.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn publish_to_path_keeps_its_own_log_in_the_topic() {
+        let topic = Topic::random();
+        let other_log = LogId::from_topic_and_path(topic, "/other");
+        let node = Node::builder().offline().spawn().await.unwrap();
+        let (streams, drain) = TopicStreams::new(node, None);
+        let drain_task = spawn_acking_drain(drain);
+        streams.subscribe(topic).await.unwrap();
+
+        let mut published = Vec::new();
+        for path in [None, Some("/other"), Some("/other"), None] {
+            let process_fut = match path {
+                Some(path) => streams.publish_to_path(topic, path, chat("hi")).await,
+                None => streams.publish(topic, chat("hi")).await,
+            };
+            let header = process_fut.unwrap().await.unwrap();
+            published.push((header.extensions.log_id(), header.seq_num));
+        }
+
+        let default_log = LogId::from_topic(topic);
+        assert_eq!(
+            published,
+            vec![
+                (default_log, 0),
+                (other_log, 0),
+                (other_log, 1),
+                (default_log, 1)
+            ]
+        );
         drain_task.abort();
     }
 

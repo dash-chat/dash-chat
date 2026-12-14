@@ -1,5 +1,6 @@
 import { Bodyless, Message } from './chats/messages-store';
 import { Profile } from './contacts/contacts-client';
+import { OpReference } from './p2panda/simplified-types';
 import {
 	AgentId,
 	DeviceId,
@@ -21,8 +22,8 @@ export interface ChatReaction {
 	/// The emoji to react with.
 	/// Use None to "remove" the prior reaction.
 	emoji: string | null;
-	/// The hash of the header of the message being reacted to.
-	target: Hash;
+	/// The message being reacted to.
+	target: OpReference;
 }
 
 /**
@@ -199,10 +200,10 @@ export type MessageContentV1 = {
 	 * fetched lazily via `irohblob://`). Consumers derive the photos/file/voice
 	 * grouping from this list at render time. */
 	media: MediaBundle | null;
-	/** Hash of the operation this message replies to (a `Message` or
+	/** The operation this message replies to (a `Message` or
 	 * `EditMessage` in the same chat, any author's log). Absent on the wire
 	 * for non-replies. */
-	reply?: Hash;
+	reply?: OpReference;
 	/** Lamport counter assigned by the sender's node; the primary display
 	 * ordering criterion (timestamp and author tie-break). Absent on messages
 	 * from clients that predate the field. */
@@ -219,14 +220,14 @@ export interface GroupInfo {
 export interface EditMessagePayload {
 	/** The corrected text. Media cannot be edited. */
 	message: string;
-	/** Hash of the message (or prior edit) being edited; edits chain linearly. */
-	edit_hash: Hash;
+	/** The message (or prior edit) being edited; edits chain linearly. */
+	target: OpReference;
 }
 
 export interface DeleteMessagePayload {
 	/** The complete edit chain being deleted: the original message plus every
-	 * edit (a single hash when the message was never edited). */
-	hashes: Hash[];
+	 * edit (a single reference when the message was never edited). */
+	targets: OpReference[];
 }
 
 export type ChatPayload =
@@ -247,7 +248,7 @@ export type ChatPayload =
  * acker has processed. Covers everything at or below `seq` in that author's
  * log. */
 export interface AckedOp {
-	hash: Hash;
+	reference: OpReference;
 	seq: number;
 }
 
@@ -266,17 +267,23 @@ export type MessageAcks = Record<DeviceId, AckedOp>;
  * arrived at a mailbox, or received by a device of another group member. */
 export type MessageDeliveryStatus = 'sending' | 'mailbox' | 'delivered';
 
+/** How an operation in our device group names a chat: a direct chat by the
+ * device it is with, which it keeps when its contact request is accepted. */
+export type ChatRef =
+	| { type: 'Direct'; payload: DeviceId }
+	| { type: 'Group'; payload: ChatId };
+
 export interface ReadMessagesPayload {
-	chat_id: ChatId;
-	message_hashes: Hash[];
+	chat: ChatRef;
+	messages: OpReference[];
 }
 
 export interface DeleteForMePayload {
-	chat_id: ChatId;
+	chat: ChatRef;
 	/** The original message being deleted. Its edit chain (present and future)
 	 * is tombstoned transitively by the backend, so only the root is named
 	 * here — unlike `DeleteMessagePayload`, which lists the whole chain. */
-	message_hash: Hash;
+	message: OpReference;
 }
 
 /** Why an operation was tombstoned, mirroring the backend `TombstoneReason`. A
@@ -287,6 +294,7 @@ export type TombstoneReason = 'DeletedForEveryone' | 'DeletedForMe';
 export type SystemEvent =
 	| { type: 'GroupChatAdded'; payload: { chat_id: ChatId } }
 	| { type: 'GroupMembersChanged'; payload: { chat_id: ChatId } }
+	| { type: 'DirectChatAccepted'; payload: { peer: DeviceId; chat_id: ChatId } }
 	| { type: 'AgentsIntroduced'; payload: { agents: Record<DeviceId, AgentId> } }
 	| {
 			type: 'ProfileChanged';
@@ -296,7 +304,7 @@ export type SystemEvent =
 	| {
 			type: 'Tombstones';
 			payload: {
-				topic: TopicId;
+				chat: ChatRef;
 				hashes: Hash[];
 				reason: TombstoneReason;
 			};
@@ -304,7 +312,7 @@ export type SystemEvent =
 	| {
 			type: 'MessageAcks';
 			payload: {
-				topic: TopicId;
+				chat: ChatRef;
 				/** Only the entries that changed, pre-filtered to ackers of a
 				 * different agent than the author; fold with max seq per author. */
 				acks: Record<DeviceId, AckedOp>;
@@ -322,7 +330,11 @@ export type DeviceGroupPayload =
 	| { type: 'SetProfile'; payload: Profile }
 	| {
 			type: 'AddContact';
-			payload: { agent_id: AgentId; direct_chat_topic_id: ChatId };
+			payload: {
+				agent_id: AgentId;
+				direct_chat_topic_id: ChatId;
+				device_pubkey: DeviceId;
+			};
 	  }
 	| {
 			type: 'PendingContactRequest';
@@ -352,6 +364,7 @@ export type InboxPayload = {
 		profile: Profile;
 		agent_id: AgentId;
 		reply_topic: TopicId;
+		expires_at: number;
 	};
 };
 

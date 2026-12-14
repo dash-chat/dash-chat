@@ -30,6 +30,15 @@ export class ReverseScrollPage extends TestHelper {
 		);
 	}
 
+	/** How far the container is scrolled from its bottom, in pixels. */
+	scrollOffset(): Promise<number> {
+		return this.agent.execute((sel: string) => {
+			const el = document.querySelector(sel) as HTMLElement | null;
+			if (!el) throw new Error('scrollOffset: scroll container not found');
+			return Math.abs(el.scrollTop);
+		}, this.scrollSelector);
+	}
+
 	overflow(): Promise<number> {
 		return this.agent.execute((sel: string) => {
 			const el = document.querySelector(sel) as HTMLElement | null;

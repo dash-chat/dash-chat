@@ -147,7 +147,9 @@
 					<div class="relative z-10 flex justify-end -mt-1.5 mb-0.5 px-1">
 						<Reactions
 							{reactions}
-							onToggleReaction={emoji => toggleReaction(store, message, emoji)}
+							onToggleReaction={emoji => {
+								if (!readOnly) toggleReaction(store, message, emoji);
+							}}
 							onSheetOpen={() => (reactionsOpened = false)}
 						/>
 					</div>

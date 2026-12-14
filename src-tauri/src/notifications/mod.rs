@@ -7,16 +7,15 @@ pub mod push_notifications;
 pub(crate) use notified_operations_store::NotifiedOperationsStore;
 
 use anyhow::Context;
-#[cfg(mobile)]
-use dashchat_node::ChatId;
 use dashchat_node::{
-    AgentId, DeviceId, FakeAgentId, MediaBundle, MediaMetadata, Node, Payload, Topic, TopicId,
+    AgentId, ChatId, DeviceId, MediaBundle, MediaMetadata, Node, Payload, TopicId,
 };
 use p2panda::operation::Header;
 use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::{NotificationData, NotificationExt, PermissionState};
 
 use crate::node::AppNodeManager;
+use crate::node::FrontendTopic;
 
 /// Run a notification plugin call on the blocking pool. On mobile each call
 /// parks its thread until the native side answers, which can take seconds
@@ -179,9 +178,17 @@ pub async fn build_notification_data(
 
     match payload {
         Payload::Chat(dashchat_node::ChatPayload::Message(content)) => {
+            if is_copy_of_held_operation(node, topic, header).await {
+                return None;
+            }
             chat_message_notification(node, topic, sender_device_id, content, id).await
         }
-        Payload::Inbox(dashchat_node::InboxPayload::ContactRequest { profile, .. }) => {
+        Payload::Inbox(sealed) => {
+            let Ok(dashchat_node::InboxPlaintext::ContactRequest { profile, .. }) =
+                node.open_sealed_payload(topic, sender_device_id, sealed)
+            else {
+                return None;
+            };
             // Entering someone's link publishes into the inbox their QR code
             // advertises, which subscribes us to it — so the requests other
             // people send them arrive on our device too. Only the inbox's
@@ -219,19 +226,53 @@ pub async fn build_notification_data(
                     return None;
                 }
             }
-            let chat_topic =
-                Topic::direct_chat([node.fake_agent_id(), FakeAgentId::from(sender_device_id)]);
+            let chat_topic = match node.direct_chat_id(sender_device_id).await {
+                Ok(Some(chat_topic)) => chat_topic,
+                Ok(None) => return None,
+                Err(err) => {
+                    log::error!("Failed to look up the direct chat of a contact request: {err:?}");
+                    return None;
+                }
+            };
             Some(NotificationData {
                 id,
                 title: Some(sonix_i18n::t!("newContactRequest")),
                 body: Some(profile.name.clone()),
                 icon: Some("ic_stat_icon".to_string()),
                 group: Some(topic.to_hex()),
-                route: Some(format!("/direct-chats/{}", chat_topic.to_hex())),
+                route: Some(format!(
+                    "/direct-chats/{}",
+                    frontend_topic(node, chat_topic.into()).await
+                )),
                 ..Default::default()
             })
         }
         _ => None,
+    }
+}
+
+/// Whether the operation `header` heads is a copy of one the chat `topic`
+/// already holds. The messages a contact request carried are published again
+/// into the chat's space once it is accepted, each copy under a hash of its
+/// own, and the recipient has had the original in front of them.
+async fn is_copy_of_held_operation(node: &Node, topic: TopicId, header: &Header) -> bool {
+    let hash = header.hash();
+    let held = async {
+        let Some(reference) = node.recorded_op_reference(topic, hash).await? else {
+            return Ok(false);
+        };
+        let copies = node
+            .projection
+            .resolve_op_reference(topic, &reference)
+            .await?;
+        anyhow::Ok(copies.iter().any(|copy| *copy != hash))
+    };
+    match held.await {
+        Ok(held) => held,
+        Err(err) => {
+            log::error!("Failed to look up the copies of {hash}: {err:?}");
+            false
+        }
     }
 }
 
@@ -250,8 +291,7 @@ async fn chat_message_notification(
         }
     };
 
-    let is_direct_chat =
-        *Topic::direct_chat([node.fake_agent_id(), FakeAgentId::from(sender_device_id)]) == topic;
+    let is_direct_chat = is_direct_chat_with(node, topic, sender_device_id).await;
     let mut qr_code_name = None;
     if is_direct_chat {
         let accepted = match sender_agent_id {
@@ -290,10 +330,11 @@ async fn chat_message_notification(
     let (sender_avatar, sender_letter_tile) =
         notification_avatar::notification_avatar(sender_profile);
 
+    let frontend_topic = frontend_topic(node, topic).await;
     let chat_route = if is_direct_chat {
-        format!("/direct-chats/{}", topic)
+        format!("/direct-chats/{}", frontend_topic)
     } else {
-        format!("/group-chat/{}", topic)
+        format!("/group-chat/{}", frontend_topic)
     };
 
     let message_text: &str = content.message();
@@ -319,13 +360,14 @@ async fn chat_message_notification(
         icon: Some("ic_stat_icon".to_string()),
         large_icon_bytes: sender_avatar,
         large_icon_letter_tile: sender_letter_tile,
-        group: Some(topic.to_hex()),
+        group: Some(frontend_topic.to_string()),
         route: Some(chat_route),
         ..Default::default()
     };
 
     #[cfg(mobile)]
-    let data = in_conversation_thread(node, topic, is_direct_chat, sender_id, data).await;
+    let data =
+        in_conversation_thread(node, topic, frontend_topic, is_direct_chat, sender_id, data).await;
 
     Some(data)
 }
@@ -345,11 +387,13 @@ fn conversation_sender_id(
 
 /// `data` as an entry of `topic`'s conversation thread: an Android
 /// MessagingStyle thread, an iOS Communication Notification. A group's thread
-/// carries its name, size and avatar.
+/// carries its name, size and avatar. The thread is told apart by `named`,
+/// which a direct chat keeps when its contact request is accepted.
 #[cfg(mobile)]
 async fn in_conversation_thread(
     node: &Node,
     topic: TopicId,
+    named: FrontendTopic,
     is_direct_chat: bool,
     sender_id: Option<String>,
     data: NotificationData,
@@ -385,12 +429,39 @@ async fn in_conversation_thread(
         return data;
     }
     NotificationData {
-        id: stable_notification_id(topic.as_bytes()).unwrap_or_else(|err| {
+        id: stable_notification_id(named.as_bytes()).unwrap_or_else(|err| {
             log::error!("Failed to derive Android MessagingStyle id from topic: {err:?}");
             data.id
         }),
         group: Some("dashchat.chats".to_string()),
         ..data
+    }
+}
+
+/// How the frontend names the chat at `topic`. A notification's route and
+/// thread are made from it, so they stay the same for a direct chat once its
+/// contact request is accepted.
+async fn frontend_topic(node: &Node, topic: TopicId) -> FrontendTopic {
+    match FrontendTopic::of(node, topic).await {
+        Ok(named) => named,
+        Err(err) => {
+            log::error!("Failed to look up how the frontend names {topic}: {err:?}");
+            topic.into()
+        }
+    }
+}
+
+async fn is_direct_chat_with(node: &Node, topic: TopicId, peer: DeviceId) -> bool {
+    match node
+        .projection
+        .direct_chat_peer(ChatId::from_topic_id(topic))
+        .await
+    {
+        Ok(known_peer) => known_peer == Some(peer),
+        Err(err) => {
+            log::error!("Failed to look up whether {topic} is a direct chat: {err:?}");
+            false
+        }
     }
 }
 
@@ -481,7 +552,7 @@ async fn group_avatar(node: &Node, topic_id: TopicId) -> String {
 /// How many people besides us are in the group, if that can be told.
 #[cfg(mobile)]
 async fn group_recipient_count(node: &Node, topic: TopicId) -> Option<u32> {
-    let chat_id = ChatId::from_topic_id(topic).ok()?;
+    let chat_id = ChatId::from_topic_id(topic);
     match node.get_group_members(chat_id).await {
         Ok(members) => Some(members.len().saturating_sub(1) as u32),
         Err(err) => {
@@ -497,7 +568,7 @@ async fn group_recipient_count(node: &Node, topic: TopicId) -> Option<u32> {
 /// title) and in auth-control notifications (as the title for group
 /// invites/adds). Mobile-only: desktop notifications use neither MessagingStyle
 /// nor the auth-control variant.
-#[cfg(any(mobile, test))]
+#[cfg(mobile)]
 async fn group_title(node: &Node, topic_id: TopicId) -> String {
     match node.get_group_info(topic_id).await {
         Ok(Some(info)) if !info.name.is_empty() => info.name,
@@ -540,10 +611,9 @@ async fn auth_control_op_notification(
         )
     };
 
-    // The acceptor authors the direct-chat space and admits the requester to
-    // it; neither is a group invite. The deterministic direct-chat topic with
-    // the sender tells a chat from a group.
-    if *Topic::direct_chat([node.fake_agent_id(), FakeAgentId::from(sender_device_id)]) == topic {
+    // Whoever accepts our contact request admits us to the direct chat space
+    // they created, which is not a group at all.
+    if is_direct_chat_with(node, topic, sender_device_id).await {
         return None;
     }
 
@@ -595,7 +665,7 @@ async fn auth_control_op_notification(
         ..Default::default()
     };
     #[cfg(mobile)]
-    let data = in_conversation_thread(node, topic, false, sender_id, data).await;
+    let data = in_conversation_thread(node, topic, topic.into(), false, sender_id, data).await;
 
     Some(data)
 }
@@ -641,10 +711,37 @@ mod tests {
             .await
             .unwrap()
             .into_iter()
-            .find(|op| op.hash == header.hash())
-            .unwrap();
-        let payload = Payload::try_from_body(&op.body.unwrap().unwrap()).unwrap();
+            .find(|op| op.hash == header.hash());
+        let payload = match op {
+            Some(op) => Payload::try_from_body(&op.body.unwrap().unwrap()).unwrap(),
+            None => preaccept_payload(node, chat, &header).await,
+        };
         (header, payload)
+    }
+
+    /// The payload of an operation `node` wrote before its request was
+    /// accepted, which the sync loop hands over unwrapped.
+    async fn preaccept_payload(node: &TestNode, chat: ChatId, header: &Header) -> Payload {
+        let ops = node.preaccept_chat_ops(chat).await.unwrap();
+        let (_, payload) = ops
+            .into_iter()
+            .find(|(op, _)| op.hash() == header.hash())
+            .unwrap();
+        Payload::Chat(payload.unwrap())
+    }
+
+    async fn wait_until_member(node: &TestNode, chat: ChatId) {
+        PollConfig::seconds(20)
+            .wait_for(|| async {
+                let members = node.space_members(chat.into()).await.unwrap();
+                members
+                    .iter()
+                    .any(|(member, _)| *member == node.device_id())
+                    .then_some(())
+                    .ok_or("not admitted to the chat yet")
+            })
+            .await
+            .unwrap();
     }
 
     /// Someone whose code we scanned writes to us before their acceptance
@@ -653,8 +750,15 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "TODO: pre-accept: the requester cannot publish into the direct chat space before the acceptor creates it"]
     async fn announces_a_message_from_someone_we_scanned() {
-        let alice = TestNode::new(NodeConfig::testing(), "alice").await;
-        let bob = TestNode::new(NodeConfig::testing(), "bob").await;
+        let mailbox = TestMailbox::from_env();
+        let alice = TestNode::new(NodeConfig::testing(), "alice")
+            .await
+            .add_mailbox(&mailbox)
+            .await;
+        let bob = TestNode::new(NodeConfig::testing(), "bob")
+            .await
+            .add_mailbox(&mailbox)
+            .await;
         bob.set_profile(Profile {
             name: "Bob".to_string(),
             surname: None,
@@ -664,18 +768,13 @@ mod tests {
         .await
         .unwrap();
 
-        // Each scans the other's code. Nothing travels between the two nodes,
-        // so neither acceptance ever arrives.
-        let alice_code = alice.create_add_contact_qr_code().await.unwrap();
+        // Bob never accepts, so no acceptance ever arrives. Alice admits him
+        // to the chat she created all the same, and from then on he can write.
         let bob_code = bob.create_add_contact_qr_code().await.unwrap();
         let AddContactResult::NewRequest(chat) = alice.add_contact(bob_code).await.unwrap() else {
             panic!("alice had already asked bob");
         };
-        let AddContactResult::NewRequest(bobs_chat) = bob.add_contact(alice_code).await.unwrap()
-        else {
-            panic!("bob had already asked alice");
-        };
-        assert_eq!(chat, bobs_chat);
+        wait_until_member(&bob, chat).await;
 
         let (header, payload) = message_op(&bob, chat, "are you there?").await;
         let data = build_notification_data(&alice, chat.into(), &header, Some(&payload))
@@ -777,7 +876,7 @@ mod tests {
             .await
             .unwrap();
 
-        let direct_chat = alice.direct_chat_with(&bob);
+        let direct_chat = alice.direct_chat_with(&bob).await;
         let header = alice
             .get_group_control_ops(direct_chat)
             .await
@@ -802,20 +901,76 @@ mod tests {
     /// Someone who scanned our code, and whom we have not accepted, writes to
     /// us. Their request is theirs to make, so nothing is announced.
     #[tokio::test(flavor = "multi_thread")]
-    #[ignore = "TODO: pre-accept: the requester cannot publish into the direct chat space before the acceptor creates it"]
     async fn stays_silent_for_someone_who_scanned_us() {
-        let alice = TestNode::new(NodeConfig::testing(), "alice").await;
-        let carol = TestNode::new(NodeConfig::testing(), "carol").await;
+        let mailbox = TestMailbox::from_env();
+        let alice = TestNode::new(NodeConfig::testing(), "alice")
+            .await
+            .add_mailbox(&mailbox)
+            .await;
+        let carol = TestNode::new(NodeConfig::testing(), "carol")
+            .await
+            .add_mailbox(&mailbox)
+            .await;
 
         let alice_code = alice.create_add_contact_qr_code().await.unwrap();
         let AddContactResult::NewRequest(chat) = carol.add_contact(alice_code).await.unwrap()
         else {
             panic!("carol had already asked alice");
         };
+        PollConfig::seconds(20)
+            .wait_for(|| async {
+                match alice.direct_chat_id(carol.device_id()).await.unwrap() {
+                    Some(known) if known == chat => Ok(()),
+                    _ => Err("carol's request has not reached alice yet"),
+                }
+            })
+            .await
+            .unwrap();
 
         let (header, payload) = message_op(&carol, chat, "hello?").await;
         let data = build_notification_data(&alice, chat.into(), &header, Some(&payload)).await;
         assert!(data.is_none(), "announced: {data:?}");
+    }
+
+    /// Carol scans our code, we accept her, and she writes. Her request and
+    /// her message are announced under one route and one thread, although
+    /// the chat's operations moved to a space in between.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_direct_chat_is_announced_under_one_route_through_its_acceptance() {
+        crate::i18n::init_i18n();
+        let mailbox = TestMailbox::from_env();
+        let alice = TestNode::new(NodeConfig::testing().no_p2p().no_blob_sync(), "alice")
+            .await
+            .add_mailbox(&mailbox)
+            .await;
+        let carol = TestNode::new(NodeConfig::testing().no_p2p().no_blob_sync(), "carol")
+            .await
+            .add_mailbox(&mailbox)
+            .await;
+        let alice_code = alice.create_add_contact_qr_code().await.unwrap();
+        let inbox = alice.local_store.get_advertised_inbox_topics().await;
+        let inbox = *inbox.unwrap().first().unwrap().topic;
+        let AddContactResult::NewRequest(chat) = carol.add_contact(alice_code).await.unwrap()
+        else {
+            panic!("carol had already asked alice");
+        };
+        let (header, payload) = inbox_op(&alice, carol.device_id(), inbox, 0).await;
+        let request = build_notification_data(&alice, inbox, &header, Some(&payload))
+            .await
+            .expect("carol's request is announced");
+
+        let space = alice.accept_contact(carol.agent_id()).await.unwrap();
+        assert_ne!(space, chat);
+        wait_until_member(&carol, space).await;
+        let (header, payload) = message_op(&carol, space, "hello!").await;
+        let message = build_notification_data(&alice, space.into(), &header, Some(&payload))
+            .await
+            .expect("carol's message is announced");
+
+        let named = format!("direct:{}", carol.device_id().to_hex());
+        assert_eq!(request.route, Some(format!("/direct-chats/{named}")));
+        assert_eq!(message.route, request.route);
+        assert_eq!(message.group, Some(named));
     }
 
     /// The `index`th operation `author` wrote into `inbox`, once it has
@@ -826,7 +981,7 @@ mod tests {
         inbox: TopicId,
         index: usize,
     ) -> (Header, Payload) {
-        let log_id = LogId::from_topic(inbox);
+        let log_id = dashchat_node::topic::contact_requests_log_id(inbox);
         PollConfig::seconds(30)
             .wait_for(|| async {
                 let log = node.op_store.get_log(&author, &log_id, None).await.unwrap();

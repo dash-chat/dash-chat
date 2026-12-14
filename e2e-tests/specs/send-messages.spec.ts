@@ -1,10 +1,6 @@
 import { createProfiles } from '../helpers/flows/create-profiles';
 import { navigateToAddContact } from '../helpers/flows/exchange-contacts';
-import {
-	PRE_ACCEPT_MESSAGING,
-	itPreAccept,
-} from '../helpers/pre-accept-messaging';
-import { SYNC_TIMEOUT } from '../helpers/timeouts';
+import { itPreAccept } from '../helpers/pre-accept-messaging';
 import { type Agent, setupAgents } from '../setup/setup-agents';
 
 describe('Full messaging flow', () => {
@@ -37,14 +33,6 @@ describe('Full messaging flow', () => {
 		);
 		await agent1.homePage.openChat('Bob');
 		await agent1.directChatPage.ready();
-		// TODO: pre-accept: until Bob accepts, the chat has no space to publish
-		// into, so Alice gets a waiting bar instead of the composer.
-		if (!PRE_ACCEPT_MESSAGING) {
-			await agent1.directChatPage.awaitingAcceptBar.waitForExist();
-			expect(
-				await agent1.directChatPage.composer.messageInput.isExisting(),
-			).toBe(false);
-		}
 	});
 
 	itPreAccept(
@@ -114,12 +102,6 @@ describe('Full messaging flow', () => {
 		await agent2.directChatPage.acceptConfirm.click();
 		await agent2.directChatPage.composer.messageInput.waitForExist();
 		await agent2.directChatPage.acceptButton.waitForExist({ reverse: true });
-		// TODO: pre-accept: Alice gets her composer back with the acceptance.
-		if (!PRE_ACCEPT_MESSAGING) {
-			await agent1.directChatPage.composer.messageInput.waitForExist({
-				timeout: SYNC_TIMEOUT,
-			});
-		}
 	});
 
 	itPreAccept(
