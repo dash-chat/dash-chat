@@ -203,7 +203,14 @@
 		const onScroll = () => {
 			// If the actual scrollTop diverged from our tracked float by more
 			// than the rounding margin, treat it as a user scroll and re-sync.
-			if (Math.abs(node.scrollTop - desiredScrollTop) > 1) {
+			// Content that shrinks under an offset at the top makes the browser
+			// pull the offset in. That is no user scroll: compensateScroll takes
+			// the same shrink off the offset it tracked.
+			const maxScroll = node.scrollHeight - node.clientHeight;
+			const pulledIn =
+				Math.abs(desiredScrollTop) > maxScroll + 1 &&
+				Math.abs(node.scrollTop) >= maxScroll - 1;
+			if (!pulledIn && Math.abs(node.scrollTop - desiredScrollTop) > 1) {
 				desiredScrollTop = node.scrollTop;
 			}
 			updateIsAtBottom();
@@ -242,10 +249,12 @@
 			let captured: ScrollAnchor[] = [];
 			while (element && element !== inner) {
 				const rect = element.getBoundingClientRect();
-				if (getComputedStyle(element).position === 'fixed') {
+				const { position, display } = getComputedStyle(element);
+				if (position === 'fixed') {
 					// A message's popover and what is in it stay put on screen.
 					captured = [];
-				} else if (rect.height <= view.height) {
+				} else if (display !== 'contents' && rect.height <= view.height) {
+					// A `display: contents` wrapper has no box that could move.
 					captured.push({ element, fromBottom: innerBottom - rect.top });
 				}
 				element = element.parentElement;

@@ -95,7 +95,9 @@ describe('Pre-accept disabled features', () => {
 					await agent2.directChatPage.messages.messageWithText(REQUEST_MESSAGE);
 				return republished !== null && republished.hash !== requestMessageHash;
 			},
-			{ timeoutMsg: 'the request message kept the hash it had before accepting' },
+			{
+				timeoutMsg: 'the request message kept the hash it had before accepting',
+			},
 		);
 		const message =
 			await agent2.directChatPage.messages.waitForMessage(REQUEST_MESSAGE);
