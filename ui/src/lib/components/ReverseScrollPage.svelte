@@ -275,8 +275,9 @@
 			const growth = newInnerHeight - prevInnerHeight;
 			prevInnerHeight = newInnerHeight;
 			const anchor = anchors.find(({ element }) => element.isConnected);
-			// With no anchor left, any growth is taken as a new message below.
-			if (!anchor) return Math.max(growth, 0);
+			// With no anchor left, the whole change is taken as one below the
+			// view, so that a height that comes and goes cancels out.
+			if (!anchor) return growth;
 			return distanceFromBottom(anchor.element) - anchor.fromBottom;
 		};
 		const compensateScroll = () => {
