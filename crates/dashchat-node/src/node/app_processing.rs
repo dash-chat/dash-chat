@@ -109,35 +109,43 @@ impl Node {
     pub(crate) async fn register_and_join_space<K: AutoRegisteredTopic>(
         &self,
         topic: Topic<K>,
+        role: SpaceRole,
     ) -> anyhow::Result<()> {
-        self.local_store.register_space_as_subscribed(topic).await?;
+        self.local_store
+            .register_space_as_subscribed(topic, role)
+            .await?;
         self.initialize_space(*topic).await?;
         Ok(())
     }
 
     /// Create a space we own, persist it for restart, and import its mailbox stream.
-    pub(crate) async fn create_and_register_space(&self) -> anyhow::Result<(ChatId, Space)> {
+    pub(crate) async fn create_and_register_space(
+        &self,
+        role: SpaceRole,
+    ) -> anyhow::Result<(ChatId, Space)> {
         let (chat_id, space) = self.streams.create_space().await?;
-        self.register_created_space(chat_id, space).await
+        self.register_created_space(chat_id, space, role).await
     }
 
     #[cfg(feature = "testing")]
     pub(crate) async fn create_and_register_space_at(
         &self,
         chat_id: ChatId,
+        role: SpaceRole,
     ) -> anyhow::Result<(ChatId, Space)> {
         let (_, space) = self.streams.create_space_at(*chat_id).await?;
-        self.register_created_space(chat_id, space).await
+        self.register_created_space(chat_id, space, role).await
     }
 
     async fn register_created_space(
         &self,
         chat_id: ChatId,
         space: Space,
+        role: SpaceRole,
     ) -> anyhow::Result<(ChatId, Space)> {
         let topic: TopicId = chat_id.into();
         self.local_store
-            .register_space_as_subscribed(chat_id)
+            .register_space_as_subscribed(chat_id, role)
             .await?;
         self.import_mailbox_stream(topic).await?;
         self.notify_topic_subscribed(topic).await;
@@ -529,6 +537,14 @@ impl Node {
     ) -> anyhow::Result<()> {
         self.register_bootstrap(operation, source).await?;
         let header = operation.processed().header();
+
+        if !self
+            .fits_topic(operation.topic(), operation.message())
+            .await?
+        {
+            tracing::info!(op = ?operation.id().aliased(), "operation does not fit its topic");
+            return Ok(());
+        }
 
         // If an operation is invalidated by the projection layer, we don't process it,
         // but still allow it to be acknowledged as processed.

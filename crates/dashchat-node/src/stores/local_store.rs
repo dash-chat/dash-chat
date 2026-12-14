@@ -72,6 +72,17 @@ enum InboxRole {
     Requested = 3,
 }
 
+/// What a space we subscribed to is for. Recorded with the subscription, from
+/// what we were doing when we subscribed, and never from what is written into
+/// the space: it decides which operations written there we act on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[repr(i64)]
+pub enum SpaceRole {
+    DeviceGroup = 0,
+    DirectChat = 1,
+    GroupChat = 2,
+}
+
 const MIGRATIONS: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS identity (
         key TEXT PRIMARY KEY,
@@ -79,6 +90,10 @@ const MIGRATIONS: &[&str] = &[
     )",
     "CREATE TABLE IF NOT EXISTS subscribed_spaces (
         topic_id BLOB PRIMARY KEY
+    )",
+    "CREATE TABLE IF NOT EXISTS space_roles (
+        topic_id BLOB PRIMARY KEY,
+        role INTEGER NOT NULL
     )",
     "CREATE TABLE IF NOT EXISTS active_inboxes (
         topic_id BLOB NOT NULL PRIMARY KEY,
@@ -213,15 +228,38 @@ impl LocalStore {
     /// spans both. A join (`Node::register_and_join_space`) writes the row first and is
     /// safe to repeat after a failure at any step. A create
     /// (`Node::create_and_register_space`) writes it after p2panda made the space.
+    ///
+    /// The role is written with the row, and the one a space was first
+    /// subscribed with stands.
     pub async fn register_space_as_subscribed<K: AutoRegisteredTopic>(
         &self,
         topic: Topic<K>,
+        role: SpaceRole,
     ) -> anyhow::Result<()> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query("INSERT OR IGNORE INTO subscribed_spaces (topic_id) VALUES (?)")
             .bind(topic.to_vec())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        sqlx::query("INSERT OR IGNORE INTO space_roles (topic_id, role) VALUES (?, ?)")
+            .bind(topic.to_vec())
+            .bind(role)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(())
+    }
+
+    /// The role we subscribed to the space `topic` with. `None` for a topic
+    /// that is not a space, and for a space subscribed before roles were
+    /// recorded.
+    pub async fn space_role(&self, topic: TopicId) -> anyhow::Result<Option<SpaceRole>> {
+        let row: Option<(SpaceRole,)> =
+            sqlx::query_as("SELECT role FROM space_roles WHERE topic_id = ?")
+                .bind(topic.as_bytes().to_vec())
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|(role,)| role))
     }
 
     /// Reads pick a topic's message log by its row (`Node::app_message_log_id`), so
@@ -230,10 +268,16 @@ impl LocalStore {
         &self,
         topic: Topic<K>,
     ) -> anyhow::Result<()> {
+        let mut tx = self.pool.begin().await?;
         sqlx::query("DELETE FROM subscribed_spaces WHERE topic_id = ?")
             .bind(topic.to_vec())
-            .execute(&self.pool)
+            .execute(&mut *tx)
             .await?;
+        sqlx::query("DELETE FROM space_roles WHERE topic_id = ?")
+            .bind(topic.to_vec())
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
         Ok(())
     }
 
