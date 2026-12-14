@@ -9,6 +9,7 @@ mod network_change_notifier;
 pub mod node;
 mod payload;
 mod sealed;
+mod secret;
 pub mod stores;
 mod sync;
 pub mod topic;
@@ -46,6 +47,7 @@ pub use p2panda::SigningKey;
 pub use p2panda_spaces::ActorId;
 pub use payload::*;
 pub use sealed::{SealContext, SealError, Sealed};
+pub use secret::Secret;
 pub use topic::{Topic, TopicId};
 
 pub trait Cbor: serde::Serialize + serde::de::DeserializeOwned {
