@@ -208,7 +208,7 @@
 			}
 			updateIsAtBottom();
 			updateNavbar();
-			scheduleAnchorCapture();
+			scheduleReanchor();
 		};
 		node.addEventListener('scroll', onScroll);
 
@@ -252,12 +252,14 @@
 			// lookup: the anchors from before it opened still hold.
 			if (captured.length > 0) anchors = captured;
 		};
+		// Compensates before taking new anchors: they would drop a shift the
+		// observers below never saw, such as a row settling its height.
 		let anchorFrame = 0;
-		const scheduleAnchorCapture = () => {
+		const scheduleReanchor = () => {
 			if (anchorFrame) return;
 			anchorFrame = requestAnimationFrame(() => {
 				anchorFrame = 0;
-				captureAnchors();
+				compensateScroll();
 			});
 		};
 		captureAnchors();
