@@ -1665,7 +1665,7 @@ impl Node {
     ) -> anyhow::Result<Header> {
         let topic = self.current_chat_id(topic.into()).await?;
         let reaction = ChatReaction {
-            emoji: emoji.map(Secret::new),
+            emoji: Secret::new(emoji),
             target: self.op_reference(topic, target).await?,
         };
         let header = self

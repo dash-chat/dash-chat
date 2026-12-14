@@ -288,7 +288,7 @@ impl From<&str> for ChatMessageContent {
 pub struct ChatReaction {
     /// The emoji to react with.
     /// Use None to "remove" the prior reaction.
-    pub emoji: Option<Secret<String>>,
+    pub emoji: Secret<Option<String>>,
     /// The message being reacted to.
     pub target: OpReference,
 }
