@@ -80,7 +80,7 @@ pub type MediaBundle = Vec<MediaMetadata>;
 #[serde(tag = "kind")]
 pub enum MediaMetadata {
     Photo {
-        name: String,
+        name: Secret<String>,
         mime_type: String,
         size: u64,
         width: u32,
@@ -99,7 +99,7 @@ pub enum MediaMetadata {
         nonce: XAeadNonce,
     },
     File {
-        name: String,
+        name: Secret<String>,
         mime_type: String,
         size: u64,
         #[serde(with = "hash_bytes")]
@@ -288,7 +288,7 @@ impl From<&str> for ChatMessageContent {
 pub struct ChatReaction {
     /// The emoji to react with.
     /// Use None to "remove" the prior reaction.
-    pub emoji: Option<String>,
+    pub emoji: Option<Secret<String>>,
     /// The message being reacted to.
     pub target: OpReference,
 }

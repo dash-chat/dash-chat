@@ -68,7 +68,7 @@ impl TestNode {
         .unwrap();
         if config.create_profile {
             node.set_profile(Profile {
-                name: name.to_string(),
+                name: name.to_string().into(),
                 surname: None,
                 avatar: None,
                 about: None,

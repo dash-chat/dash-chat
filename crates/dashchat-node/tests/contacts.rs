@@ -210,7 +210,7 @@ async fn test_inbox_two_way_flow() {
         .await
         .expect("Bobbi should receive Alice's contact request acceptance");
 
-    assert_eq!(acked_profile.name, "alice");
+    assert_eq!(*acked_profile.name, "alice");
 }
 
 /// Adding your own contact code must be rejected.
