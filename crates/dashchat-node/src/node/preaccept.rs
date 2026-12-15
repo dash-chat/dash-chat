@@ -1,4 +1,5 @@
 use p2panda::streams::ProcessedOperation;
+use p2panda_core::cbor::{decode_cbor, encode_cbor};
 
 use crate::stores::PreacceptLog;
 
@@ -11,7 +12,7 @@ pub(crate) struct PreacceptOp {
     /// The other party of the direct chat.
     pub peer: DeviceId,
     pub payload: ChatPayload,
-    /// `payload` as its author encoded it, wrapped in [`Payload::Chat`].
+    /// `payload` as its author encoded it, as a [`DirectChatAction`].
     pub plaintext: Vec<u8>,
 }
 
@@ -66,7 +67,7 @@ impl Node {
             sender: self.device_id(),
         };
         let plaintext = InboxPlaintext::Preaccept {
-            payload: Payload::Chat(payload).as_bytes()?,
+            payload: encode_cbor(&DirectChatAction::try_from(payload)?)?,
         };
         let sealed = self.sealed_payload(inbox, peer, &plaintext)?;
         self.publish_to_path(inbox, &log.path(), sealed).await
@@ -76,9 +77,10 @@ impl Node {
     /// between us and someone else.
     pub(crate) async fn preaccept_op(
         &self,
-        operation: &ProcessedOperation<Payload>,
+        operation: &ProcessedOperation<WireBody>,
+        payload: &Payload,
     ) -> anyhow::Result<Option<PreacceptOp>> {
-        let Payload::Inbox(sealed) = operation.message() else {
+        let Payload::Inbox(sealed) = payload else {
             return Ok(None);
         };
         let header = operation.processed().header();
@@ -110,9 +112,10 @@ impl Node {
         else {
             return Ok(None);
         };
-        let Ok(Payload::Chat(payload)) = Payload::from_bytes(&plaintext) else {
+        let Ok(action) = decode_cbor::<DirectChatAction, _>(plaintext.as_slice()) else {
             return Ok(None);
         };
+        let payload = ChatPayload::from(action);
         if !payload.allowed_before_accept() {
             return Ok(None);
         }
@@ -186,7 +189,8 @@ impl Node {
                 ops.push((op.header, None));
                 continue;
             };
-            let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(body) else {
+            let Ok(sealed) = decode_cbor::<crate::InboxPayload, _>(body.to_bytes().as_slice())
+            else {
                 continue;
             };
             let opened = self
@@ -291,14 +295,14 @@ impl Node {
         header: &Header,
         op: PreacceptOp,
     ) -> anyhow::Result<bool> {
-        let payload = Payload::Chat(op.payload);
-        if payload.as_bytes()? != op.plaintext {
+        let body = WireBody::from_bytes(&op.plaintext)?;
+        if encode_cbor(&body)? != op.plaintext {
             tracing::warn!(op = ?header.hash().aliased(), "preaccept operation no longer encodes as written, not replaying it");
             return Ok(false);
         }
         let process_fut = Box::pin(self.streams.republish(
             space.into(),
-            payload,
+            body,
             header.extensions.timestamp(),
         ))
         .await?;

@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::{anyhow, Context};
 use dashchat_node::topic::{application_log_id, contact_requests_log_id};
-use dashchat_node::{AsBody, ChatPayload, Payload, SeqNum, TopicId};
+use dashchat_node::{ChatPayload, Payload, SeqNum, TopicId};
 #[cfg(target_os = "android")]
 use jni::objects::JClass;
 #[cfg(target_os = "android")]
@@ -356,7 +356,8 @@ async fn wait_for_pushed_operation_notification(
 
     let payload = match &operation.body {
         Ok(Some(body)) => Some(
-            Payload::try_from_body(body)
+            node.decode_payload(topic_id, body)
+                .await
                 .map_err(|err| anyhow!("failed to decode payload: {err:?}"))?,
         ),
         Ok(None) => None,

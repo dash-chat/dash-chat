@@ -284,7 +284,7 @@ impl Node {
     /// it if processing succeeded so that a failed operation is replayed another time.
     async fn process_operation(
         &self,
-        operation: ProcessedOperation<Payload>,
+        operation: ProcessedOperation<WireBody>,
         source: Source,
         processed_tx: Option<ProcessedTx>,
     ) {
@@ -327,7 +327,7 @@ impl Node {
     /// processing it, so the record outlives the extension being killed
     /// mid-way; returns whether to go on processing, since acknowledging an
     /// unrecorded operation would hide it from the app for good.
-    async fn recorded_for_app(&self, operation: &ProcessedOperation<Payload>) -> bool {
+    async fn recorded_for_app(&self, operation: &ProcessedOperation<WireBody>) -> bool {
         if !self.config.record_processed_operations {
             return true;
         }
@@ -362,7 +362,7 @@ impl Node {
         }
     }
 
-    async fn ack_operation(&self, operation: &ProcessedOperation<Payload>) -> anyhow::Result<()> {
+    async fn ack_operation(&self, operation: &ProcessedOperation<WireBody>) -> anyhow::Result<()> {
         // Mark the operation as processed so it can be awaited by
         // [`crate::testing::PollConfig::consistency`]
         #[cfg(feature = "testing")]
@@ -468,14 +468,6 @@ impl Node {
         Ok(())
     }
 
-    /// Filter out operations whose payloads are not able to be deleted.
-    pub(crate) fn is_tombstoneable(payload: &Payload) -> bool {
-        matches!(
-            payload,
-            Payload::Chat(ChatPayload::Message(_) | ChatPayload::EditMessage { .. })
-        )
-    }
-
     /// Undo the effects of processing an app-layer operation,
     /// reverting to a state as if the operation were never processed.
     /// This is done when an operation payload is deleted.
@@ -485,72 +477,63 @@ impl Node {
         let Ok(Some(body)) = &operation.body else {
             return Ok(());
         };
-        let payload = Payload::try_from_body(body)?;
-        if Self::is_tombstoneable(&payload) {
-            match payload {
-                Payload::Chat(ChatPayload::Message(m)) => {
-                    let author = operation.header.verifying_key;
-                    let log_id = operation.header.extensions.log_id();
-                    let topic = crate::topic::resolve_application_topic(
-                        &self.op_store.store,
-                        &author,
-                        &log_id,
-                    )
-                    .await?
-                    .ok_or_else(|| {
-                        anyhow!(
-                            "failed to resolve topic for operation. this is a bug. author: {:?}, log: {:?}",
-                            author.aliased(),
-                            log_id.aliased()
-                        )
-                    })?;
+        let Some(m) = crate::wire::chat_message(&body.to_bytes()) else {
+            return Ok(());
+        };
+        let author = operation.header.verifying_key;
+        let log_id = operation.header.extensions.log_id();
+        let topic = crate::topic::resolve_application_topic(&self.op_store.store, &author, &log_id)
+            .await?
+            .ok_or_else(|| {
+                anyhow!(
+                    "failed to resolve topic for operation. this is a bug. author: {:?}, log: {:?}",
+                    author.aliased(),
+                    log_id.aliased()
+                )
+            })?;
 
-                    if let (Some(media), Some(blob_sync)) = (m.media(), &self.blob_sync) {
-                        let hashes: Vec<_> = media.iter().map(|item| item.hash()).collect();
-                        self.blob_decrypt_index.remove(&hashes);
-                        let is_own = DeviceId::from(author) == self.device_id();
-                        if let Err(err) = self
-                            .mailboxes
-                            .blob_tracker()
-                            .remove_all_mailboxes(&hashes)
-                            .await
-                        {
-                            tracing::warn!(?err, "failed to clear unfetched blob rows on delete");
-                        }
-                        blob_sync
-                            .delete_blobs(topic, author.into(), operation.hash, hashes, is_own)
-                            .await;
-                    }
-                }
-                _ => {
-                    return Ok(());
-                }
+        if let (Some(media), Some(blob_sync)) = (m.media(), &self.blob_sync) {
+            let hashes: Vec<_> = media.iter().map(|item| item.hash()).collect();
+            self.blob_decrypt_index.remove(&hashes);
+            let is_own = DeviceId::from(author) == self.device_id();
+            if let Err(err) = self
+                .mailboxes
+                .blob_tracker()
+                .remove_all_mailboxes(&hashes)
+                .await
+            {
+                tracing::warn!(?err, "failed to clear unfetched blob rows on delete");
             }
+            blob_sync
+                .delete_blobs(topic, author.into(), operation.hash, hashes, is_own)
+                .await;
         }
         Ok(())
     }
 
     async fn process_app(
         &self,
-        operation: &ProcessedOperation<Payload>,
+        operation: &ProcessedOperation<WireBody>,
         source: &Source,
     ) -> anyhow::Result<()> {
         self.register_bootstrap(operation, source).await?;
         let header = operation.processed().header();
 
-        if !self
-            .fits_topic(operation.topic(), operation.message())
-            .await?
-        {
+        let Some(payload) = self.payload_in_scope(operation).await? else {
             tracing::info!(op = ?operation.id().aliased(), "operation does not fit its topic");
             return Ok(());
-        }
+        };
 
         // If an operation is invalidated by the projection layer, we don't process it,
         // but still allow it to be acknowledged as processed.
         match self
             .projection
-            .reduce(self.agent_id(), operation, BadUseOfNode::from(self.clone()))
+            .reduce(
+                self.agent_id(),
+                operation,
+                &payload,
+                BadUseOfNode::from(self.clone()),
+            )
             .await
         {
             // Continue processing.
@@ -577,7 +560,7 @@ impl Node {
 
         // A preaccept operation is processed as the chat operation it carries,
         // in the direct chat it was written for.
-        let preaccept = self.preaccept_op(operation).await?;
+        let preaccept = self.preaccept_op(operation, &payload).await?;
         let topic = match &preaccept {
             Some(op) => self.projection.current_chat_id(op.chat_id).await?.into(),
             None => operation.topic(),
@@ -596,7 +579,7 @@ impl Node {
 
         let hash = operation.id();
         let author = DeviceId::from(operation.author());
-        let payload = preaccept_payload.as_ref().unwrap_or(operation.message());
+        let payload = preaccept_payload.as_ref().unwrap_or(&payload);
 
         match &payload {
             Payload::Chat(ChatPayload::JoinGroup { chat_id, .. }) => {
@@ -812,7 +795,7 @@ impl Node {
 
     async fn register_bootstrap(
         &self,
-        operation: &ProcessedOperation<Payload>,
+        operation: &ProcessedOperation<WireBody>,
         source: &Source,
     ) -> anyhow::Result<()> {
         // Dash Chat relies on mailbox servers for discovering bootstrap

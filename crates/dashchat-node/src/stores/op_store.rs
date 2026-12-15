@@ -16,6 +16,8 @@ use p2panda_store::logs::LogStore;
 use p2panda_store::topics::TopicStore;
 
 use crate::node::streams::{EncryptedMessage, TopicStreams, Unreadable};
+#[cfg(any(test, feature = "testing"))]
+use crate::stores::TopicRole;
 use crate::{mailbox::MailboxOperation, topic::TopicId, *};
 
 /// The payload of an encrypted operation does not decrypt with the secret it names: the
@@ -297,6 +299,7 @@ impl OpStore {
     pub async fn get_interleaved_logs(
         &self,
         log_id: LogId,
+        role: TopicRole,
         authors: Vec<DeviceId>,
     ) -> anyhow::Result<Vec<(Header, Option<Payload>)>> {
         let mut logs = Vec::new();
@@ -304,7 +307,7 @@ impl OpStore {
             for op in self.get_log(&author, &log_id, None).await? {
                 match op.body {
                     Ok(Some(body)) => {
-                        if let Ok(payload) = Payload::try_from_body(&body) {
+                        if let Ok(payload) = Payload::from_wire_bytes(role, &body.to_bytes()) {
                             logs.push((op.header, Some(payload)));
                         } else {
                             tracing::error!("Failed to decode payload: {body:?}");
@@ -487,7 +490,7 @@ mod tests {
         backlink: Option<Hash>,
         payload: &Payload,
     ) -> Operation {
-        let payload = payload.as_bytes().unwrap();
+        let payload = p2panda_core::cbor::encode_cbor(payload).unwrap();
         // Timestamps track seq_num so the tests' expected ordering is deterministic.
         let extensions = Extensions::builder(log_id)
             .timestamp(Timestamp::new(seq_num.into()))

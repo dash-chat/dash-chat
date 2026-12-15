@@ -59,8 +59,9 @@ use crate::stores::{
     InboxRole, LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation, SpaceRole, TopicRole,
 };
 use crate::topic::{Topic, TopicId, kind};
+use crate::wire::{DirectChatAction, WireBody};
 use crate::{
-    AgentId, AsBody, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupId,
+    AgentId, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupId,
     DeviceGroupPayload, DeviceId, DirectChatId, EditMessageError, MediaBundle, MediaMetadata,
     OutgoingFile, OutgoingMedia, PendingContactRequest, SealContext, SealError, Sealed,
     SendMessageError,
@@ -1510,7 +1511,7 @@ impl Node {
             for op in self.op_store.get_log(&author, &log_id, None).await? {
                 let Ok(Some(body)) = op.body else { continue };
                 let Ok(Payload::DeviceGroup(DeviceGroupPayload::PendingContactRequest(request))) =
-                    Payload::try_from_body(&body)
+                    self.decode_payload(*self.device_group_topic(), &body).await
                 else {
                     continue;
                 };
@@ -1546,11 +1547,16 @@ impl Node {
 
         let authors = self.op_store.get_authors(chat_id.into()).await?;
 
-        for (header, payload) in self
-            .op_store
-            .get_interleaved_logs(chat_id.into(), authors.into_iter().collect())
-            .await?
-        {
+        let logs = match self.local_store.topic_role(chat_id.into()).await? {
+            Some(role) => {
+                let authors = authors.into_iter().collect();
+                self.op_store
+                    .get_interleaved_logs(chat_id.into(), role, authors)
+                    .await?
+            }
+            None => vec![],
+        };
+        for (header, payload) in logs {
             if let Some(Payload::Chat(ChatPayload::Message(message))) = payload {
                 messages.push(crate::chat::testing::ChatMessage::new(message, &header));
             }
@@ -1929,7 +1935,7 @@ impl Node {
                 let Ok(Some(body)) = &op.body else {
                     continue;
                 };
-                let Ok(Payload::Chat(chat)) = Payload::try_from_body(body) else {
+                let Ok(Payload::Chat(chat)) = self.decode_payload(topic.into(), body).await else {
                     continue;
                 };
                 if let Some(chat_op) = chat_op(&referenced, &op.header, chat) {
@@ -1971,7 +1977,7 @@ impl Node {
                     continue;
                 };
                 let Ok(Payload::Chat(ChatPayload::EditMessage { message, .. })) =
-                    Payload::try_from_body(body)
+                    self.decode_payload(topic.into(), body).await
                 else {
                     continue;
                 };
@@ -2013,7 +2019,8 @@ impl Node {
                 let Ok(Some(body)) = &op.body else {
                     continue;
                 };
-                let Ok(Payload::Chat(ChatPayload::Message(message))) = Payload::try_from_body(body)
+                let Ok(Payload::Chat(ChatPayload::Message(message))) =
+                    self.decode_payload(topic.into(), body).await
                 else {
                     continue;
                 };
@@ -2066,7 +2073,8 @@ impl Node {
         for author in authors {
             for op in self.op_store.get_log(&author, &log_id, None).await? {
                 let Ok(Some(body)) = op.body else { continue };
-                let Ok(Payload::Chat(ChatPayload::GroupInfo(info))) = Payload::try_from_body(&body)
+                let Ok(Payload::Chat(ChatPayload::GroupInfo(info))) =
+                    self.decode_payload(topic_id, &body).await
                 else {
                     continue;
                 };
@@ -2576,7 +2584,8 @@ impl Node {
             let log_id = crate::topic::contact_requests_log_id(*inbox.topic);
             for op in self.op_store.get_log(&device_id, &log_id, None).await? {
                 let Ok(Some(body)) = op.body else { continue };
-                let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(&body) else {
+                let Ok(Payload::Inbox(sealed)) = self.decode_payload(*inbox.topic, &body).await
+                else {
                     continue;
                 };
                 let Ok(InboxPlaintext::ContactRequest {
@@ -3697,8 +3706,8 @@ mod own_sealed_payload_tests {
             .unwrap();
         let mut messages = vec![];
         for op in ops {
-            let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(&op.body.unwrap().unwrap())
-            else {
+            let body = op.body.unwrap().unwrap();
+            let Ok(Payload::Inbox(sealed)) = node.decode_payload(*topic, &body).await else {
                 panic!("not an inbox message");
             };
             messages.push(

@@ -31,11 +31,11 @@ use tokio::task::JoinSet;
 use tokio_stream::StreamMap;
 use tracing::{error, warn};
 
-use crate::Payload;
+use crate::WireBody;
 
 const SPACE_JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 
-type JoinedSpace = Shared<BoxFuture<'static, Option<Arc<p2panda::spaces::Space<Payload>>>>>;
+type JoinedSpace = Shared<BoxFuture<'static, Option<Arc<p2panda::spaces::Space<WireBody>>>>>;
 
 /// A space we created or subscribed to.
 ///
@@ -45,12 +45,12 @@ type JoinedSpace = Shared<BoxFuture<'static, Option<Arc<p2panda::spaces::Space<P
 #[derive(Clone)]
 pub struct Space {
     topic: Topic,
-    tx: StreamPublisher<Payload>,
+    tx: StreamPublisher<WireBody>,
     joined: JoinedSpace,
 }
 
 impl Space {
-    pub fn created(topic: Topic, space: p2panda::spaces::Space<Payload>) -> Self {
+    pub fn created(topic: Topic, space: p2panda::spaces::Space<WireBody>) -> Self {
         Self {
             topic,
             tx: space.publisher().clone(),
@@ -60,7 +60,7 @@ impl Space {
         }
     }
 
-    pub fn pending(topic: Topic, space: PendingSpace<Payload>) -> Self {
+    pub fn pending(topic: Topic, space: PendingSpace<WireBody>) -> Self {
         Self {
             topic,
             tx: space.publisher().clone(),
@@ -78,7 +78,7 @@ impl Space {
         }
     }
 
-    pub fn publisher(&self) -> &StreamPublisher<Payload> {
+    pub fn publisher(&self) -> &StreamPublisher<WireBody> {
         &self.tx
     }
 
@@ -96,7 +96,7 @@ impl Space {
     /// Therefore, we require any state operation to be run on its own task.
     pub async fn run<T, E, F>(
         &self,
-        f: impl FnOnce(Arc<p2panda::spaces::Space<Payload>>) -> F + Send + 'static,
+        f: impl FnOnce(Arc<p2panda::spaces::Space<WireBody>>) -> F + Send + 'static,
     ) -> Result<Result<T, E>, StreamsError>
     where
         T: Send + 'static,
@@ -152,7 +152,7 @@ pub enum ProcessorEvent {
     /// An operation ready for application processing. `processed_tx` is set when a local
     /// `publish` is awaiting it, and must be resolved once processing is done.
     Operation {
-        operation: ProcessedOperation<Payload>,
+        operation: ProcessedOperation<WireBody>,
         source: Source,
         processed_tx: Option<ProcessedTx>,
     },
@@ -206,12 +206,12 @@ pub struct TopicStreams {
 
 #[derive(Clone, From)]
 pub enum Publisher {
-    Stream(StreamPublisher<Payload>),
+    Stream(StreamPublisher<WireBody>),
     Space(Space),
 }
 
 impl Publisher {
-    pub fn tx(&self) -> &StreamPublisher<Payload> {
+    pub fn tx(&self) -> &StreamPublisher<WireBody> {
         match self {
             Publisher::Stream(tx) => tx,
             Publisher::Space(space) => space.publisher(),
@@ -220,12 +220,12 @@ impl Publisher {
 }
 
 pub enum Subscriber {
-    Stream(StreamSubscription<Payload>),
-    Space(SpaceSubscription<Payload>),
+    Stream(StreamSubscription<WireBody>),
+    Space(SpaceSubscription<WireBody>),
 }
 
 impl Stream for Subscriber {
-    type Item = StreamEvent<Payload>;
+    type Item = StreamEvent<WireBody>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         match &mut *self {
@@ -302,7 +302,7 @@ impl TopicStreams {
     async fn open_stream(
         &self,
         topic: Topic,
-    ) -> Result<(StreamPublisher<Payload>, StreamSubscription<Payload>), StreamsError> {
+    ) -> Result<(StreamPublisher<WireBody>, StreamSubscription<WireBody>), StreamsError> {
         let cursor_name = self.cursor_name(topic);
         Ok(self
             .with_node(async |node| {
@@ -408,8 +408,8 @@ impl TopicStreams {
     fn track_created_space(
         &self,
         pubs: &mut HashMap<Topic, Publisher>,
-        space: p2panda::spaces::Space<Payload>,
-        subscriber: SpaceSubscription<Payload>,
+        space: p2panda::spaces::Space<WireBody>,
+        subscriber: SpaceSubscription<WireBody>,
     ) -> Result<(Topic, Space), StreamsError> {
         let topic = Topic::from(space.id());
         tracing::info!(topic = ?topic.aliased(), "create_space");
@@ -503,7 +503,7 @@ impl TopicStreams {
     pub(crate) async fn publish(
         &self,
         topic: Topic,
-        payload: Payload,
+        payload: WireBody,
     ) -> Result<ProcessFuture, StreamsError> {
         let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
         let process_fut = match publisher {
@@ -518,7 +518,7 @@ impl TopicStreams {
     pub(crate) async fn republish(
         &self,
         topic: Topic,
-        payload: Payload,
+        payload: WireBody,
         timestamp: Timestamp,
     ) -> Result<ProcessFuture, StreamsError> {
         let space = self.space(topic).await?;
@@ -535,7 +535,7 @@ impl TopicStreams {
         &self,
         topic: Topic,
         path: &str,
-        payload: Payload,
+        payload: WireBody,
     ) -> Result<ProcessFuture, StreamsError> {
         let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
         let Publisher::Stream(tx) = publisher else {
@@ -548,9 +548,9 @@ impl TopicStreams {
 
     async fn publish_plain(
         &self,
-        tx: &StreamPublisher<Payload>,
+        tx: &StreamPublisher<WireBody>,
         path: &str,
-        payload: Payload,
+        payload: WireBody,
     ) -> Result<ProcessFuture, StreamsError> {
         let (processed_tx, processed_rx) = oneshot::channel();
         let mut registered = None;
@@ -581,7 +581,7 @@ impl TopicStreams {
     async fn publish_encrypted(
         &self,
         space: &Space,
-        payload: Payload,
+        payload: WireBody,
         timestamp: Option<Timestamp>,
     ) -> Result<ProcessFuture, StreamsError> {
         let (processed_tx, processed_rx) = oneshot::channel();
@@ -777,7 +777,7 @@ impl TopicDrain {
     fn processor_event(
         &mut self,
         topic: Topic,
-        event: StreamEvent<Payload>,
+        event: StreamEvent<WireBody>,
     ) -> Option<ProcessorEvent> {
         match event {
             StreamEvent::Processed { operation, source } => {
@@ -940,13 +940,16 @@ mod tests {
     use p2panda::{Node, Topic};
 
     use crate::node::streams::{ProcessError, ProcessorEvent, StreamsError, TopicDrain};
+    use crate::stores::{SpaceRole, TopicRole};
     use crate::testing::setup_tracing;
-    use crate::{ChatMessageContent, ChatPayload, Payload};
+    use crate::{ChatMessageContent, ChatPayload, Payload, WireBody};
 
     use super::TopicStreams;
 
-    fn chat(message: &str) -> Payload {
+    fn chat(message: &str) -> WireBody {
         Payload::Chat(ChatPayload::Message(ChatMessageContent::text_only(message)))
+            .to_wire(TopicRole::Space(SpaceRole::GroupChat))
+            .unwrap()
     }
 
     #[tokio::test(flavor = "multi_thread")]

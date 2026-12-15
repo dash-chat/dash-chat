@@ -1,4 +1,4 @@
-use dashchat_node::stores::TombstoneReason;
+use dashchat_node::stores::{SpaceRole, TombstoneReason, TopicRole};
 use dashchat_node::topic::{application_log_id, contact_requests_log_id, preaccept_log_path};
 use dashchat_node::{testing::*, *};
 use mailbox_client::backends::mem::MemMailbox;
@@ -576,7 +576,7 @@ async fn space_delete_targets(
     for op in log {
         let Ok(Some(body)) = op.body else { continue };
         if let Ok(Payload::Chat(ChatPayload::DeleteMessage { targets })) =
-            Payload::try_from_body(&body)
+            node.decode_payload(chat.into(), &body).await
         {
             found.extend(targets);
         }
@@ -702,13 +702,14 @@ async fn accepting_records_the_contact_once() {
         let log_id = LogId::from(node.device_group_topic());
         let me = node.device_id();
         let log = node.op_store.get_log(&me, &log_id, None).await;
+        let role = TopicRole::Space(SpaceRole::DeviceGroup);
         let markers = log
             .unwrap()
             .into_iter()
             .filter_map(|op| op.body.ok().flatten())
             .filter(|body| {
                 matches!(
-                    Payload::try_from_body(body),
+                    Payload::from_wire_bytes(role, &body.to_bytes()),
                     Ok(Payload::DeviceGroup(DeviceGroupPayload::AddContact { .. }))
                 )
             })

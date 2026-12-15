@@ -50,6 +50,31 @@ impl Node {
 
         debug!(topic = ?topic.aliased(), payload = ?payload.aliased(), "publish operation");
 
+        let role = self
+            .local_store
+            .topic_role(topic.into())
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("publishing to a topic held with no role"))?;
+        self.publish_body_at(topic, path, payload.to_wire(role)?)
+            .await
+    }
+
+    /// Publish a body as it is, whatever its topic carries.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn publish_body<K: TopicKind>(
+        &self,
+        topic: Topic<K>,
+        body: WireBody,
+    ) -> Result<Header, anyhow::Error> {
+        self.publish_body_at(topic, None, body).await
+    }
+
+    async fn publish_body_at<K: TopicKind>(
+        &self,
+        topic: Topic<K>,
+        path: Option<&str>,
+        body: WireBody,
+    ) -> Result<Header, anyhow::Error> {
         // This only means the operation has been handed to the pipeline, not that it has been
         // published or processed yet.
         let process_fut = warn_if_slow(
@@ -58,12 +83,8 @@ impl Node {
             // space futures make it large enough to overflow their stacks.
             Box::pin(async {
                 match path {
-                    Some(path) => {
-                        self.streams
-                            .publish_to_path(topic.into(), path, payload)
-                            .await
-                    }
-                    None => self.streams.publish(topic.into(), payload).await,
+                    Some(path) => self.streams.publish_to_path(topic.into(), path, body).await,
+                    None => self.streams.publish(topic.into(), body).await,
                 }
             }),
         )

@@ -2318,6 +2318,7 @@ dependencies = [
  "bytes",
  "cap",
  "chrono",
+ "ciborium",
  "dashchat-compat",
  "dashchat-node",
  "dashchat-utils",

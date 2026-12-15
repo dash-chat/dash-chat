@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::{
     AckedOp, ChatId, ChatPayload, ChatRef, DeviceGroupPayload, InboxPlaintext, Payload, Topic,
+    WireBody,
 };
 use crate::{
     AgentId, DeleteCandidate, DeviceId, HashFnId, OpReference, Profile, SystemNotification,
@@ -123,7 +124,7 @@ const MIGRATIONS: &[&str] = &[
         ON op_references (hash_fn, digest)",
 ];
 
-fn operation_timestamp(operation: &ProcessedOperation<Payload>) -> u64 {
+fn operation_timestamp(operation: &ProcessedOperation<WireBody>) -> u64 {
     operation.processed().header().extensions.timestamp().into()
 }
 
@@ -722,7 +723,8 @@ impl OpProjection {
     pub async fn reduce(
         &self,
         me: AgentId,
-        operation: &ProcessedOperation<Payload>,
+        operation: &ProcessedOperation<WireBody>,
+        payload: &Payload,
         // XXX: once refined operation logs (e.g. `all_valid_ops`) are moved
         //      to the projection layer, this Node injection must be removed.
         node: BadUseOfNode,
@@ -731,11 +733,11 @@ impl OpProjection {
         // A preaccept operation is reduced as the chat operation it carries,
         // in the direct chat it was written for. It names that chat by a
         // placeholder id, which the chat no longer goes by once it has a space.
-        let preaccept = node.preaccept_op(operation).await?;
+        let preaccept = node.preaccept_op(operation, payload).await?;
         let preaccept_payload = preaccept
             .as_ref()
             .map(|op| Payload::Chat(op.payload.clone()));
-        let payload = preaccept_payload.as_ref().unwrap_or(operation.message());
+        let payload = preaccept_payload.as_ref().unwrap_or(payload);
         self.enforce_blocklist(author, payload).await?;
         Self::enforce_lamport_bound(payload)?;
         let topic = match &preaccept {
@@ -995,7 +997,7 @@ impl OpProjection {
         &self,
         author: DeviceId,
         profile: &Profile,
-        operation: &ProcessedOperation<Payload>,
+        operation: &ProcessedOperation<WireBody>,
     ) -> anyhow::Result<Option<SystemNotification>> {
         let changed = self
             .save_profile(author, profile.clone(), operation_timestamp(operation))
@@ -1362,7 +1364,7 @@ impl OpProjection {
     /// A contact request and its acceptance only count in the log of an
     /// inbox topic they are published in, never as a message of some chat.
     fn enforce_contact_requests_log(
-        operation: &ProcessedOperation<Payload>,
+        operation: &ProcessedOperation<WireBody>,
     ) -> Result<(), ProjectionError> {
         let log_id = operation.processed().header().extensions.log_id();
         if log_id != crate::topic::contact_requests_log_id(operation.topic()) {
@@ -1443,7 +1445,7 @@ impl OpProjection {
         device_id: DeviceId,
         agent_id: AgentId,
         profile: &Profile,
-        operation: &ProcessedOperation<Payload>,
+        operation: &ProcessedOperation<WireBody>,
     ) -> anyhow::Result<SystemNotification> {
         self.save_agent_mapping(device_id, agent_id).await?;
         self.save_profile(device_id, profile.clone(), operation_timestamp(operation))
@@ -1597,7 +1599,7 @@ impl OpProjection {
     async fn record_op_reference(
         &self,
         topic: TopicId,
-        operation: &ProcessedOperation<Payload>,
+        operation: &ProcessedOperation<WireBody>,
         plaintext: &[u8],
         preaccept: bool,
     ) -> anyhow::Result<OpReference> {

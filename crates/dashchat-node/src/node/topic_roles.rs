@@ -1,35 +1,30 @@
+use p2panda::streams::ProcessedOperation;
+use p2panda_core::Body;
+
 use super::*;
 
 impl Node {
-    /// Whether `payload` may be written to `topic`, going by the role we
-    /// subscribed to the topic with.
-    pub(super) async fn fits_topic(
+    /// The payload `operation` carries, if it is one that the role we hold
+    /// its topic with lets it carry.
+    pub(super) async fn payload_in_scope(
         &self,
-        topic: TopicId,
-        payload: &Payload,
-    ) -> anyhow::Result<bool> {
-        let Some(role) = self.local_store.topic_role(topic).await? else {
-            return Ok(false);
+        operation: &ProcessedOperation<WireBody>,
+    ) -> anyhow::Result<Option<Payload>> {
+        let Some(role) = self.local_store.topic_role(operation.topic()).await? else {
+            return Ok(None);
         };
-        Ok(match (role, payload) {
-            (TopicRole::Inbox(_), payload) => matches!(payload, Payload::Inbox(_)),
-            (TopicRole::Space(_), Payload::Inbox(_)) => false,
-            (TopicRole::Space(role), Payload::DeviceGroup(_)) => role == SpaceRole::DeviceGroup,
-            (TopicRole::Space(role), Payload::Chat(payload)) => chat_payload_fits(role, payload),
-        })
+        Ok(Payload::from_wire(role, operation.message()).ok())
     }
-}
 
-fn chat_payload_fits(role: SpaceRole, payload: &ChatPayload) -> bool {
-    match payload {
-        ChatPayload::JoinGroup { .. } => role == SpaceRole::DirectChat,
-        ChatPayload::GroupInfo(_) => role == SpaceRole::GroupChat,
-        ChatPayload::Message(_)
-        | ChatPayload::EditMessage { .. }
-        | ChatPayload::DeleteMessage { .. }
-        | ChatPayload::Reaction(_)
-        | ChatPayload::SetProfile(_)
-        | ChatPayload::MessageAck { .. } => role != SpaceRole::DeviceGroup,
+    /// Read the stored body of an operation in `topic`, as what the role we
+    /// hold the topic with lets it carry.
+    pub async fn decode_payload(&self, topic: TopicId, body: &Body) -> anyhow::Result<Payload> {
+        let role = self
+            .local_store
+            .topic_role(topic)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("reading from a topic held with no role"))?;
+        Ok(Payload::from_wire_bytes(role, &body.to_bytes())?)
     }
 }
 
@@ -56,11 +51,14 @@ mod tests {
         inboxes.first().unwrap().topic
     }
 
-    fn invitation_to(group: ChatId) -> Payload {
+    /// The body of an invitation to `group`, as a direct chat carries it.
+    fn invitation_to(group: ChatId) -> WireBody {
         Payload::Chat(ChatPayload::JoinGroup {
             chat_id: group,
             add_member_operation_hash: p2panda::Hash::digest(b"none"),
         })
+        .to_wire(TopicRole::Space(SpaceRole::DirectChat))
+        .unwrap()
     }
 
     /// Anyone who holds a contact code can write to its inbox, so an
@@ -72,7 +70,7 @@ mod tests {
         let group = ChatId::random();
 
         alice
-            .publish(inbox, invitation_to(group), None)
+            .publish_body(inbox, invitation_to(group))
             .await
             .unwrap();
 
@@ -86,7 +84,7 @@ mod tests {
         let group = ChatId::random();
 
         alice
-            .publish(chat, invitation_to(group), None)
+            .publish_body(chat, invitation_to(group))
             .await
             .unwrap();
 
@@ -149,7 +147,7 @@ mod tests {
         let group = ChatId::random();
 
         alice
-            .publish(inbox, invitation_to(group), None)
+            .publish_body(inbox, invitation_to(group))
             .await
             .unwrap();
 
