@@ -237,7 +237,7 @@ pub async fn build_notification_data(
             Some(NotificationData {
                 id,
                 title: Some(sonix_i18n::t!("newContactRequest")),
-                body: Some(profile.name.clone()),
+                body: Some((*profile.name).clone()),
                 icon: Some("ic_stat_icon".to_string()),
                 group: Some(topic.to_hex()),
                 route: Some(format!(
@@ -324,7 +324,7 @@ async fn chat_message_notification(
 
     let sender_name = sender_profile
         .as_ref()
-        .map(|p| p.name.clone())
+        .map(|p| (*p.name).clone())
         .filter(|name| !name.is_empty())
         .or(qr_code_name);
     let (sender_avatar, sender_letter_tile) =
@@ -514,7 +514,7 @@ fn media_placeholder(media: &MediaBundle) -> String {
         .iter()
         .find(|item| matches!(item, MediaMetadata::File { .. }))
     {
-        return format!("📎 {name}");
+        return format!("📎 {}", name.as_str());
     }
     if media
         .iter()
@@ -545,6 +545,7 @@ async fn group_avatar(node: &Node, topic_id: TopicId) -> String {
         .ok()
         .flatten()
         .and_then(|info| info.image)
+        .map(|image| image.into_inner())
         .filter(|image| image.starts_with("data:image/"))
         .unwrap_or_else(|| GENERIC_GROUP_AVATAR.to_string())
 }
@@ -571,7 +572,7 @@ async fn group_recipient_count(node: &Node, topic: TopicId) -> Option<u32> {
 #[cfg(mobile)]
 async fn group_title(node: &Node, topic_id: TopicId) -> String {
     match node.get_group_info(topic_id).await {
-        Ok(Some(info)) if !info.name.is_empty() => info.name,
+        Ok(Some(info)) if !info.name.is_empty() => info.name.into_inner(),
         Ok(_) => sonix_i18n::t!("newGroup"),
         Err(err) => {
             log::error!("Failed to look up group info for notification: {err:?}");
@@ -637,7 +638,7 @@ async fn auth_control_op_notification(
     };
     let sender_name = sender_profile
         .as_ref()
-        .map(|profile| profile.name.clone())
+        .map(|profile| (*profile.name).clone())
         .filter(|name| !name.is_empty());
     let (sender_avatar, sender_letter_tile) =
         notification_avatar::notification_avatar(sender_profile);
@@ -760,7 +761,7 @@ mod tests {
             .add_mailbox(&mailbox)
             .await;
         bob.set_profile(Profile {
-            name: "Bob".to_string(),
+            name: "Bob".into(),
             surname: None,
             avatar: None,
             about: None,
@@ -800,7 +801,7 @@ mod tests {
             .await;
         alice
             .set_profile(Profile {
-                name: "Alice".to_string(),
+                name: "Alice".into(),
                 surname: None,
                 avatar: None,
                 about: None,
@@ -862,7 +863,7 @@ mod tests {
             .await;
         alice
             .set_profile(Profile {
-                name: "Alice".to_string(),
+                name: "Alice".into(),
                 surname: None,
                 avatar: None,
                 about: None,

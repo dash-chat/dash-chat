@@ -292,7 +292,7 @@ async fn test_group_chat() {
     // Ensure that the two members who aren't contacts can see each others'
     // profiles: each pushed theirs into the group on creating or joining it.
     let named = |name: &str| Profile {
-        name: name.to_string(),
+        name: name.to_string().into(),
         surname: None,
         avatar: None,
         about: None,

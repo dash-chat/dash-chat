@@ -10,18 +10,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::chat::ChatId;
 use crate::topic::{Topic, kind};
 use crate::{
-    AgentId, AsBody, Cbor, ChatMessageContent, ChatReaction, DeviceId, OpReference, Sealed,
+    AgentId, AsBody, Cbor, ChatMessageContent, ChatReaction, DeviceId, OpReference, Sealed, Secret,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
-    pub name: String,
+    pub name: Secret<String>,
 
     #[serde(default)]
-    pub surname: Option<String>,
-    pub avatar: Option<String>,
+    pub surname: Option<Secret<String>>,
+    pub avatar: Option<Secret<String>>,
     #[serde(default)]
-    pub about: Option<String>,
+    pub about: Option<Secret<String>>,
 }
 
 impl Profile {
@@ -29,8 +29,8 @@ impl Profile {
     /// exists, otherwise just "<name>".
     pub fn full_name(&self) -> String {
         match self.surname {
-            Some(ref surname) if !surname.is_empty() => format!("{} {}", self.name, surname),
-            _ => self.name.clone(),
+            Some(ref surname) if !surname.is_empty() => format!("{} {}", *self.name, **surname),
+            _ => (*self.name).clone(),
         }
     }
 }
@@ -98,9 +98,9 @@ impl Cbor for InboxPlaintext {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupInfo {
-    pub name: String,
-    pub description: Option<String>,
-    pub image: Option<String>,
+    pub name: Secret<String>,
+    pub description: Option<Secret<String>>,
+    pub image: Option<Secret<String>>,
 }
 
 // TODO: consolidate into something else
@@ -135,7 +135,7 @@ pub enum ChatPayload {
     /// cannot be changed. Edits must form a linear chain: an edit cannot target
     /// a message which already has another edit pointing at it.
     EditMessage {
-        message: String,
+        message: Secret<String>,
         target: OpReference,
     },
 

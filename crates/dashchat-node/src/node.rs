@@ -62,7 +62,7 @@ use crate::{
     OutgoingFile, OutgoingMedia, PendingContactRequest, SealContext, SealError, Sealed,
     SendMessageError,
 };
-use crate::{Cbor, NodeBlobSource};
+use crate::{Cbor, NodeBlobSource, Secret};
 use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
 use tracing::error;
 
@@ -1665,7 +1665,7 @@ impl Node {
     ) -> anyhow::Result<Header> {
         let topic = self.current_chat_id(topic.into()).await?;
         let reaction = ChatReaction {
-            emoji,
+            emoji: Secret::new(emoji),
             target: self.op_reference(topic, target).await?,
         };
         let header = self
@@ -1702,7 +1702,7 @@ impl Node {
             .publish_chat(
                 topic,
                 ChatPayload::EditMessage {
-                    message: message.into(),
+                    message: Secret::new(message.into()),
                     target: self.op_reference(topic, edit_hash).await?,
                 },
             )
@@ -1812,7 +1812,7 @@ impl Node {
             .publish_chat(
                 topic.into(),
                 ChatPayload::EditMessage {
-                    message: message.into(),
+                    message: Secret::new(message.into()),
                     target,
                 },
             )
@@ -1996,7 +1996,7 @@ impl Node {
                     edits.push(crate::chat::ValidEdit {
                         op_hash,
                         target: *target,
-                        text: message,
+                        text: message.into_inner(),
                     });
                 }
             }
@@ -3076,7 +3076,7 @@ impl Node {
                         .store_blob(topic, self.device_id(), operation_hash, ciphertext)
                         .await?;
                     items.push(MediaMetadata::Photo {
-                        name: photo.name,
+                        name: photo.name.into(),
                         mime_type: photo.mime_type,
                         size,
                         width: photo.width,
@@ -3097,7 +3097,7 @@ impl Node {
                     .store_blob(topic, self.device_id(), operation_hash, ciphertext)
                     .await?;
                 items.push(MediaMetadata::File {
-                    name: file.name,
+                    name: file.name.into(),
                     mime_type: file.mime_type,
                     size,
                     hash,
@@ -3306,7 +3306,7 @@ impl Node {
                 } => Ok(OutgoingMedia::File {
                     file: OutgoingFile {
                         data: data.to_vec(),
-                        name,
+                        name: name.into_inner(),
                         mime_type,
                     },
                 }),
@@ -3326,7 +3326,7 @@ impl Node {
                     ..
                 } => Ok(crate::chat::OutgoingPhoto {
                     data: data.to_vec(),
-                    name,
+                    name: name.into_inner(),
                     mime_type,
                     width,
                     height,
