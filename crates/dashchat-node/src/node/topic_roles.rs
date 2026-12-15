@@ -1,19 +1,74 @@
 use p2panda::streams::ProcessedOperation;
 use p2panda_core::Body;
 
+use crate::stores::InboxRole;
+use crate::{ContactExchangeOp, ScopedOp};
+
 use super::*;
 
 impl Node {
-    /// The payload `operation` carries, if it is one that the role we hold
-    /// its topic with lets it carry.
-    pub(super) async fn payload_in_scope(
+    /// Read `operation` as what the role we hold its topic with, its log and
+    /// its author let it be. `None` for anything else, which is dropped.
+    pub(super) async fn classify(
         &self,
         operation: &ProcessedOperation<WireBody>,
-    ) -> anyhow::Result<Option<Payload>> {
+    ) -> anyhow::Result<Option<ScopedOp>> {
         let Some(role) = self.local_store.topic_role(operation.topic()).await? else {
             return Ok(None);
         };
-        Ok(Payload::from_wire(role, operation.message()).ok())
+        let body = operation.message();
+        Ok(match role {
+            TopicRole::Space(SpaceRole::DirectChat) => body.decode().ok().map(ScopedOp::DirectChat),
+            TopicRole::Space(SpaceRole::GroupChat) => body.decode().ok().map(ScopedOp::GroupChat),
+            TopicRole::Space(SpaceRole::DeviceGroup) => {
+                self.classify_device_group(operation).await?
+            }
+            TopicRole::Inbox(role) => self.classify_inbox(role, operation).await?,
+        })
+    }
+
+    /// Only my own devices write to my device group, and the space's
+    /// membership is the authority on which devices are mine. An op from a
+    /// non-member must never affect my state.
+    async fn classify_device_group(
+        &self,
+        operation: &ProcessedOperation<WireBody>,
+    ) -> anyhow::Result<Option<ScopedOp>> {
+        let author = DeviceId::from(operation.author());
+        let members = self.space_members(operation.topic()).await?;
+        if !members.iter().any(|(member, _)| *member == author) {
+            return Ok(None);
+        }
+        Ok(operation.message().decode().ok().map(ScopedOp::DeviceGroup))
+    }
+
+    /// The log an inbox operation sits in says what it holds, and only what
+    /// this device wrote or can open is in scope.
+    async fn classify_inbox(
+        &self,
+        role: InboxRole,
+        operation: &ProcessedOperation<WireBody>,
+    ) -> anyhow::Result<Option<ScopedOp>> {
+        let Ok(sealed) = operation.message().decode::<InboxPayload>() else {
+            return Ok(None);
+        };
+        let topic = operation.topic();
+        let header = operation.processed().header();
+        let author = DeviceId::from(operation.author());
+        let log_id = header.extensions.log_id().into();
+        if let Some(op) = self.open_preaccept(topic, author, log_id, &sealed).await? {
+            return Ok(Some(ScopedOp::Preaccept(op)));
+        }
+        let Some(message) = self.open_inbox(topic, header, &sealed) else {
+            return Ok(None);
+        };
+        let peer = self.sealed_peer(topic, author, &sealed)?;
+        Ok(Some(ScopedOp::ContactExchange(ContactExchangeOp {
+            role,
+            peer,
+            sealed,
+            message,
+        })))
     }
 
     /// Read the stored body of an operation in `topic`, as what the role we
