@@ -1100,16 +1100,8 @@ impl Node {
             member_count = added.len(),
             "created group"
         );
+        self.list_group_chat(chat_id).await?;
         self.publish_my_profile_to(chat_id).await?;
-
-        // Ensure that future non-contact members can see every initial member's
-        // profile, including the creator's. The creator is the only node that
-        // knows all of these agent_ids (initial members are by definition the
-        // creator's contacts), so we publish them here.
-        let mut introduced_agents = device_to_agent.clone();
-        introduced_agents.insert(self.device_id(), self.agent_id());
-        self.introduce_agents_to_group(chat_id, introduced_agents)
-            .await?;
 
         for (device_id, agent) in &device_to_agent {
             let add = added.get(device_id).copied().ok_or_else(|| {
@@ -1206,19 +1198,13 @@ impl Node {
         ))
     }
 
-    /// This is a temporary hack until we have device groups, see docs for [`ChatPayload::IntroduceAgents`].
-    async fn introduce_agents_to_group(
-        &self,
-        chat_id: ChatId,
-        agents: BTreeMap<DeviceId, AgentId>,
-    ) -> anyhow::Result<()> {
-        self.publish(
-            chat_id,
-            Payload::Chat(ChatPayload::IntroduceAgents { agents }),
-            Some(&format!("introduce_to_group({:?})", chat_id.aliased())),
-        )
-        .await?;
-        Ok(())
+    /// List `chat_id` among our group chats and tell the frontend. Announced
+    /// even when it was already listed: the iOS push extension lists it in the
+    /// shared store first, and the app's frontend still has to hear about it.
+    async fn list_group_chat(&self, chat_id: ChatId) -> anyhow::Result<()> {
+        self.projection.mark_group_as_group_chat(chat_id).await?;
+        self.notify_system_event(SystemNotification::GroupChatAdded { chat_id })
+            .await
     }
 
     async fn invite_to_group(
@@ -1301,13 +1287,6 @@ impl Node {
             .lookup_contact_by_device_id(DeviceId::from(member))
             .await?;
         if let Some(agent_id) = agent_id {
-            // Tell existing group members about the new member's agent_id so
-            // they can attribute its profile and messages to it.
-            self.introduce_agents_to_group(
-                chat_id,
-                BTreeMap::from([(DeviceId::from(member), agent_id)]),
-            )
-            .await?;
             self.invite_to_group(chat_id, agent_id, add).await?;
         } else {
             tracing::warn!(
@@ -1444,6 +1423,7 @@ impl Node {
     pub async fn join_chat_group(&self, chat_id: ChatId) -> anyhow::Result<()> {
         tracing::info!(?chat_id, "joined group");
         self.join_space(chat_id, SpaceRole::GroupChat).await?;
+        self.list_group_chat(chat_id).await?;
         Ok(())
     }
 

@@ -785,23 +785,6 @@ impl OpProjection {
                 })
             }
 
-            // Only group chat creation publishes this (`Node::create_chat_group`),
-            // so it is what defines a topic as a group chat in the projection.
-            Payload::Chat(ChatPayload::IntroduceAgents { agents }) => {
-                let chat_id = ChatId::from_topic_id(topic);
-                self.mark_group_as_group_chat(chat_id).await?;
-                // Announced even when the group was already marked: the iOS push
-                // extension marks it in the shared store first, and the app's
-                // frontend still has to hear about it.
-                events.push(SystemNotification::GroupChatAdded { chat_id });
-                for (device_id, agent_id) in agents {
-                    self.save_agent_mapping(*device_id, *agent_id).await?;
-                }
-                Some(SystemNotification::AgentsIntroduced {
-                    agents: agents.clone(),
-                })
-            }
-
             Payload::Chat(ChatPayload::DeleteMessage { targets }) => {
                 let (canonical, copies) = self.resolve_delete_targets(topic, targets).await?;
                 let header = operation.processed().header();
@@ -929,6 +912,7 @@ impl OpProjection {
                     ..
                 }) => {
                     Self::enforce_contact_requests_log(operation)?;
+                    Self::enforce_own_agent(author, agent_id)?;
                     let me = node.device_id();
                     let peer = node.0.sealed_peer(topic, author, sealed)?;
                     let recipient = if author == me { peer } else { me };
@@ -954,6 +938,7 @@ impl OpProjection {
                     ..
                 }) => {
                     Self::enforce_contact_requests_log(operation)?;
+                    Self::enforce_own_agent(author, agent_id)?;
                     let me = node.device_id();
                     let peer = node.0.sealed_peer(topic, author, sealed)?;
                     let requester = if author == me { peer } else { me };
@@ -1361,6 +1346,19 @@ impl OpProjection {
         Ok((!replaced).then_some(request))
     }
 
+    /// An agent goes by its one device's key, so a contact request or
+    /// acceptance that names another agent is not its author's.
+    fn enforce_own_agent(author: DeviceId, agent_id: AgentId) -> Result<(), ProjectionError> {
+        if agent_id == AgentId::from(author) {
+            Ok(())
+        } else {
+            Err(ProjectionError::invalid(format!(
+                "{:?} names an agent that is not its own",
+                author.aliased()
+            )))
+        }
+    }
+
     /// A contact request and its acceptance only count in the log of an
     /// inbox topic they are published in, never as a message of some chat.
     fn enforce_contact_requests_log(
@@ -1455,6 +1453,21 @@ impl OpProjection {
         })
     }
 
+    /// Record the agent of each of `devices`, which is the device itself, so
+    /// that what they write can be attributed to someone.
+    pub(crate) async fn introduce_devices(
+        &self,
+        devices: impl IntoIterator<Item = DeviceId>,
+    ) -> anyhow::Result<SystemNotification> {
+        let mut agents = BTreeMap::new();
+        for device in devices {
+            let agent = AgentId::from(device);
+            self.save_agent_mapping(device, agent).await?;
+            agents.insert(device, agent);
+        }
+        Ok(SystemNotification::AgentsIntroduced { agents })
+    }
+
     async fn save_agent_mapping(
         &self,
         device_id: DeviceId,
@@ -1535,7 +1548,7 @@ impl OpProjection {
         Ok(())
     }
 
-    async fn mark_group_as_group_chat(&self, chat_id: ChatId) -> anyhow::Result<()> {
+    pub(crate) async fn mark_group_as_group_chat(&self, chat_id: ChatId) -> anyhow::Result<()> {
         let mut tx = self.pool.begin().await?;
         sqlx::query("INSERT OR IGNORE INTO group_chats (chat_id) VALUES (?)")
             .bind(chat_id.to_vec())

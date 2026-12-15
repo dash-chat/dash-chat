@@ -161,28 +161,6 @@ pub enum ChatPayload {
     /// operation timestamp across all chats and devices wins.
     SetProfile(Profile),
 
-    /// Used to tell other group members about agents they may not know about
-    /// (typically because they aren't contacts), so they can attribute those
-    /// agents' profiles and messages to them. The inviter publishes this on
-    /// behalf of any agents they add, since a newly-added member may be offline
-    /// and can't introduce themselves until they come online.
-    ///
-    /// The mapping is from each member's device_id (which is what appears in the
-    /// group's auth extensions) to its agent_id.
-    ///
-    /// TODO: this will be unnecessary once device groups are implemented,
-    /// because AgentIds will be added to groups directly, so everyone will already know
-    /// the AgentIds to subscribe to.
-    ///
-    /// XXX: even though this is going away, it's worth noting that the device_id -> agent_id
-    /// mapping MUST come from the agent itself, not from some third party, so this is quite
-    /// wrong from a security standpoint. Side note, maybe we should save the signing key of the
-    /// AgentId so that any operation that defines a device mapping can be signed by both the
-    /// Agent and the Device.
-    IntroduceAgents {
-        agents: BTreeMap<DeviceId, AgentId>,
-    },
-
     /// Delivery acknowledgement: records, per author, the latest operation on
     /// this chat topic that the acker has processed. Acks are delta-encoded:
     /// each `MessageAck` only contains entries that changed since the acker's

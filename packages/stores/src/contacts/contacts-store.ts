@@ -61,8 +61,8 @@ export class ContactsStore {
 
 	myDeviceId = reactive(async () => await this.client.myDeviceId());
 
-	/** The backend only learns a non-contact's mapping when it reduces an
-	 * `IntroduceAgents` op, which can land after the device's own ops, so an
+	/** The backend only learns a non-contact's mapping when it sees the device
+	 * among a group's members, which can be after the device's own ops, so an
 	 * unknown device is looked up again once an introduction names it. */
 	agentForDevice = reactive(
 		(deviceId: DeviceId): ReactivePromise<AgentId | undefined> =>
