@@ -1,5 +1,7 @@
 use dashchat_node::stores::{SpaceRole, TombstoneReason, TopicRole};
-use dashchat_node::topic::{application_log_id, contact_requests_log_id, preaccept_log_path};
+use dashchat_node::topic::{
+    application_log_id, contact_accepts_log_id, contact_requests_log_id, preaccept_log_path,
+};
 use dashchat_node::{testing::*, *};
 use mailbox_client::backends::mem::MemMailbox;
 use p2panda::operation::{Header, LogId};
@@ -429,7 +431,7 @@ async fn assert_contacts_through_one_accept(alice: &TestNode, bobbi: &TestNode) 
             .await
             .unwrap();
         for reply in peer.local_store.get_reply_inbox_topics().await.unwrap() {
-            let log_id = contact_requests_log_id(reply.topic.into());
+            let log_id = contact_accepts_log_id(reply.topic.into());
             let author = node.device_id();
             let log = node.op_store.get_log(&author, &log_id, None).await;
             accepts += log.unwrap().len();
@@ -544,11 +546,14 @@ async fn a_preaccept_log_only_carries_what_a_person_writes() {
     let bobbi = node(&mailbox, "bobbi").await;
     let chat = request_contact(&bobbi, &alice).await;
     let group = ChatId::random();
-    let invitation = ChatPayload::JoinGroup {
+    let invitation = DirectChatAction::JoinGroup {
         chat_id: group,
         add_member_operation_hash: p2panda::Hash::digest(b"none"),
     };
-    bobbi.publish_chat_raw(chat, invitation).await.unwrap();
+    bobbi
+        .publish_preaccept_raw(chat, &invitation)
+        .await
+        .unwrap();
     bobbi.send_message_raw(chat, "hello".into()).await.unwrap();
 
     wait_for_messages(&alice, chat, &["hello"]).await;

@@ -25,14 +25,22 @@ impl Node {
         self.publish_at(topic, Some(path), payload.into()).await
     }
 
-    /// Publish a contact request or its acceptance on an inbox topic.
-    pub(super) async fn publish_contact_exchange(
+    pub(super) async fn publish_contact_request(
         &self,
         topic: Topic<kind::Inbox>,
-        sealed: Sealed<InboxPlaintext>,
+        sealed: Sealed<ContactRequest>,
     ) -> Result<Header, anyhow::Error> {
-        self.publish_to_path(topic, crate::topic::CONTACT_REQUESTS_LOG_PATH, sealed)
-            .await
+        let path = crate::topic::CONTACT_REQUESTS_LOG_PATH;
+        self.publish_to_path(topic, path, sealed.retype()).await
+    }
+
+    pub(super) async fn publish_contact_accept(
+        &self,
+        topic: Topic<kind::Inbox>,
+        sealed: Sealed<ContactRequestAccept>,
+    ) -> Result<Header, anyhow::Error> {
+        let path = crate::topic::CONTACT_ACCEPTS_LOG_PATH;
+        self.publish_to_path(topic, path, sealed.retype()).await
     }
 
     #[tracing::instrument(skip_all, fields(me=?self.device_id().aliased()))]

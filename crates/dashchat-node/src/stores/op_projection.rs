@@ -909,66 +909,66 @@ impl OpProjection {
 
             // ACID: TODO: it's not correct to unconditionally save contact info here.
             //             This needs to be limited to only accepted requests.
-            Payload::Inbox(sealed) => match node.0.open_sealed_payload(topic, author, sealed) {
-                Ok(InboxPlaintext::ContactRequest {
-                    agent_id,
-                    profile,
-                    expires_at,
-                    reply_topic,
-                    ..
-                }) => {
-                    Self::enforce_contact_requests_log(operation)?;
-                    Self::enforce_own_agent(author, agent_id)?;
-                    let me = node.device_id();
-                    let peer = node.0.sealed_peer(topic, author, sealed)?;
-                    let recipient = if author == me { peer } else { me };
-                    self.register_contact_request(me, author, recipient).await?;
-                    let requested_at = operation_timestamp(operation);
-                    self.record_contact_request(
-                        peer,
-                        author,
-                        requested_at,
+            Payload::Inbox(sealed) => {
+                match node
+                    .0
+                    .open_inbox(topic, operation.processed().header(), sealed)
+                {
+                    Some(InboxPlaintext::ContactRequest {
+                        agent_id,
+                        profile,
                         expires_at,
-                        reply_topic.into(),
-                    )
-                    .await?;
-                    Some(
-                        self.introduce_agent(author, agent_id, &profile, operation)
-                            .await?,
-                    )
-                }
-                Ok(InboxPlaintext::ContactRequestAccept {
-                    agent_id,
-                    profile,
-                    direct_chat_id,
-                    ..
-                }) => {
-                    Self::enforce_contact_requests_log(operation)?;
-                    Self::enforce_own_agent(author, agent_id)?;
-                    let me = node.device_id();
-                    let peer = node.0.sealed_peer(topic, author, sealed)?;
-                    let requester = if author == me { peer } else { me };
-                    if self
-                        .request_is_answered_on(me, peer, requester, topic)
-                        .await?
-                        && self.can_be_direct_chat_with(peer, direct_chat_id).await?
-                    {
-                        events.push(self.accept_direct_chat(peer, direct_chat_id).await?);
-                    } else {
-                        tracing::warn!(
-                            op = ?operation.id().aliased(),
-                            peer = ?peer.aliased(),
-                            "ignoring an acceptance: it answers no standing request, or names a chat in use"
-                        );
+                        reply_topic,
+                        ..
+                    }) => {
+                        let me = node.device_id();
+                        let peer = node.0.sealed_peer(topic, author, sealed)?;
+                        let recipient = if author == me { peer } else { me };
+                        self.register_contact_request(me, author, recipient).await?;
+                        let requested_at = operation_timestamp(operation);
+                        self.record_contact_request(
+                            peer,
+                            author,
+                            requested_at,
+                            expires_at,
+                            reply_topic.into(),
+                        )
+                        .await?;
+                        Some(
+                            self.introduce_agent(author, agent_id, &profile, operation)
+                                .await?,
+                        )
                     }
-                    Some(
-                        self.introduce_agent(author, agent_id, &profile, operation)
-                            .await?,
-                    )
+                    Some(InboxPlaintext::ContactRequestAccept {
+                        agent_id,
+                        profile,
+                        direct_chat_id,
+                        ..
+                    }) => {
+                        let me = node.device_id();
+                        let peer = node.0.sealed_peer(topic, author, sealed)?;
+                        let requester = if author == me { peer } else { me };
+                        if self
+                            .request_is_answered_on(me, peer, requester, topic)
+                            .await?
+                            && self.can_be_direct_chat_with(peer, direct_chat_id).await?
+                        {
+                            events.push(self.accept_direct_chat(peer, direct_chat_id).await?);
+                        } else {
+                            tracing::warn!(
+                                op = ?operation.id().aliased(),
+                                peer = ?peer.aliased(),
+                                "ignoring an acceptance: it answers no standing request, or names a chat in use"
+                            );
+                        }
+                        Some(
+                            self.introduce_agent(author, agent_id, &profile, operation)
+                                .await?,
+                        )
+                    }
+                    None => None,
                 }
-                // One that reaches here sits outside its preaccept log.
-                Ok(InboxPlaintext::Preaccept { .. }) | Err(_) => None,
-            },
+            }
 
             _ => {
                 // Nothing to do.
@@ -1350,33 +1350,6 @@ impl OpProjection {
             .await?
             .is_some_and(|later| later.requested_at > request.expires_at);
         Ok((!replaced).then_some(request))
-    }
-
-    /// An agent goes by its one device's key, so a contact request or
-    /// acceptance that names another agent is not its author's.
-    fn enforce_own_agent(author: DeviceId, agent_id: AgentId) -> Result<(), ProjectionError> {
-        if agent_id == AgentId::from(author) {
-            Ok(())
-        } else {
-            Err(ProjectionError::invalid(format!(
-                "{:?} names an agent that is not its own",
-                author.aliased()
-            )))
-        }
-    }
-
-    /// A contact request and its acceptance only count in the log of an
-    /// inbox topic they are published in, never as a message of some chat.
-    fn enforce_contact_requests_log(
-        operation: &ProcessedOperation<WireBody>,
-    ) -> Result<(), ProjectionError> {
-        let log_id = operation.processed().header().extensions.log_id();
-        if log_id != crate::topic::contact_requests_log_id(operation.topic()) {
-            return Err(ProjectionError::invalid(
-                "contact request outside the contact requests log",
-            ));
-        }
-        Ok(())
     }
 
     /// Whether we may still accept the contact request `peer` sent us.

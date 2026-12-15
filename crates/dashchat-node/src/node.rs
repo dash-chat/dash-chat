@@ -54,12 +54,14 @@ use crate::chat::{
 };
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
-use crate::payload::{ChatPayload, InboxPlaintext, Payload};
+use crate::payload::{
+    ChatPayload, ContactRequest, ContactRequestAccept, InboxPayload, InboxPlaintext, Payload,
+};
 use crate::stores::{
     InboxRole, LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation, SpaceRole, TopicRole,
 };
 use crate::topic::{Topic, TopicId, kind};
-use crate::wire::{DirectChatAction, WireBody};
+use crate::wire::{ChatAction, WireBody};
 use crate::{
     AgentId, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupId,
     DeviceGroupPayload, DeviceId, DirectChatId, EditMessageError, MediaBundle, MediaMetadata,
@@ -722,9 +724,33 @@ impl Node {
         payload.open(&self.node_keys.private_key, topic, author)
     }
 
+    /// The contact request or acceptance that the operation with `header`
+    /// carries on the inbox `topic`, read as what its log holds. `None` for
+    /// any other log, and for a message this device can't open.
+    pub fn open_inbox(
+        &self,
+        topic: TopicId,
+        header: &Header,
+        sealed: &InboxPayload,
+    ) -> Option<InboxPlaintext> {
+        let author = DeviceId::from(header.verifying_key);
+        let log_id = header.extensions.log_id();
+        if log_id == crate::topic::contact_requests_log_id(topic) {
+            let request = sealed.clone().retype::<ContactRequest>();
+            let request = self.open_sealed_payload(topic, author, &request).ok()?;
+            Some(InboxPlaintext::request(author, request))
+        } else if log_id == crate::topic::contact_accepts_log_id(topic) {
+            let accept = sealed.clone().retype::<ContactRequestAccept>();
+            let accept = self.open_sealed_payload(topic, author, &accept).ok()?;
+            Some(InboxPlaintext::accept(author, accept))
+        } else {
+            None
+        }
+    }
+
     /// The other party of an inbox message `author` published on `topic`,
     /// when we are its sender or its recipient.
-    pub(crate) fn sealed_peer<T: Cbor>(
+    pub(crate) fn sealed_peer<T>(
         &self,
         topic: TopicId,
         author: DeviceId,
@@ -740,10 +766,10 @@ impl Node {
     pub fn readable_inbox_message(
         &self,
         topic: TopicId,
-        author: DeviceId,
-        sealed: &Sealed<InboxPlaintext>,
+        header: &Header,
+        sealed: &InboxPayload,
     ) -> Option<serde_json::Value> {
-        let plaintext = self.open_sealed_payload(topic, author, sealed).ok()?;
+        let plaintext = self.open_inbox(topic, header, sealed)?;
         serde_json::to_value(&plaintext).ok()
     }
 
@@ -753,9 +779,7 @@ impl Node {
         let Some(Payload::Inbox(sealed)) = &notification.payload else {
             return None;
         };
-        let author = DeviceId::from(notification.header.verifying_key);
-        self.open_sealed_payload(notification.topic, author, sealed)
-            .ok()
+        self.open_inbox(notification.topic, &notification.header, sealed)
     }
 
     pub fn blob_sync_optional(&self) -> Option<&crate::blob_sync::BlobSync> {
@@ -2354,10 +2378,9 @@ impl Node {
             .sealed_payload(
                 inbox_topic.topic,
                 contact.device_pubkey,
-                &InboxPlaintext::ContactRequest {
+                &ContactRequest {
                     profile,
                     keybundle,
-                    agent_id: self.agent_id(),
                     reply_topic: reply_inbox.topic.clone(),
                     expires_at: u64::from(p2panda_core::Timestamp::now())
                         + self
@@ -2368,7 +2391,7 @@ impl Node {
                 },
             )
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-        self.publish_contact_exchange(inbox_topic.topic, request)
+        self.publish_contact_request(inbox_topic.topic, request)
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
 
@@ -2588,11 +2611,11 @@ impl Node {
                 else {
                     continue;
                 };
-                let Ok(InboxPlaintext::ContactRequest {
+                let Some(InboxPlaintext::ContactRequest {
                     agent_id: req_agent,
                     reply_topic,
                     ..
-                }) = self.open_sealed_payload(*inbox.topic, device_id, &sealed)
+                }) = self.open_inbox(*inbox.topic, &op.header, &sealed)
                 else {
                     continue;
                 };
@@ -2621,7 +2644,7 @@ impl Node {
             Some(TopicRole::Inbox(InboxRole::Accepted)) => {
                 let answered = self
                     .op_store
-                    .get_log_heights(&reply_topic.into())
+                    .get_log_heights(&crate::topic::contact_accepts_log_id(*reply_topic))
                     .await?
                     .contains_key(&self.device_id());
                 Ok(!answered)
@@ -2667,15 +2690,14 @@ impl Node {
             .sealed_payload(
                 reply_topic,
                 requester,
-                &InboxPlaintext::ContactRequestAccept {
+                &ContactRequestAccept {
                     profile,
                     keybundle,
-                    agent_id: self.agent_id(),
                     direct_chat_id,
                 },
             )
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-        self.publish_contact_exchange(reply_topic, accept)
+        self.publish_contact_accept(reply_topic, accept)
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
         Ok(())
@@ -3514,80 +3536,6 @@ mod forged_contact_request_tests {
     use crate::testing::*;
     use crate::*;
 
-    /// Mallory, another scanner of Alice's shared code, publishes a later
-    /// request claiming Bobbi's agent id. Accepting Bobbi must still answer
-    /// Bobbi's own request, not the forged one.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn accepting_answers_the_requesting_device_not_a_forger() {
-        let config = NodeConfig::testing().random_network_id();
-        let alice = TestNode::new(config.clone(), "alice").await;
-        let bobbi = TestNode::new(config.clone(), "bobbi").await;
-        let mallory = TestNode::new(config, "mallory").await;
-        let bobbi_device_id = bobbi.device_id();
-        let mallory_device_id = mallory.device_id();
-        introduce_peers([&alice, &bobbi, &mallory]).await.unwrap();
-
-        let qr = alice.create_add_contact_qr_code().await.unwrap();
-        bobbi.add_contact(qr.clone()).await.unwrap();
-        PollConfig::default()
-            .wait_for(|| async {
-                match alice.lookup_contact(bobbi_device_id).await.unwrap() {
-                    Some(_) => Ok(()),
-                    None => Err("alice hasn't received bobbi's request yet"),
-                }
-            })
-            .await
-            .unwrap();
-
-        mallory.add_contact(qr.clone()).await.unwrap();
-        let alice_inbox =
-            InboxTopic::from_nonce(&qr.device_pubkey, &qr.inbox_nonce, chrono::Utc::now());
-        mallory
-            .publish_contact_exchange(
-                alice_inbox.topic,
-                mallory
-                    .sealed_payload(
-                        alice_inbox.topic,
-                        qr.device_pubkey,
-                        &InboxPlaintext::ContactRequest {
-                            profile: mallory.my_profile().await.unwrap().unwrap(),
-                            keybundle: mallory.keybundle().await.unwrap(),
-                            agent_id: bobbi.agent_id(),
-                            reply_topic: Topic::inbox(),
-                            expires_at: u64::MAX,
-                        },
-                    )
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        PollConfig::default()
-            .wait_for(|| async {
-                match alice.lookup_contact(mallory_device_id).await.unwrap() {
-                    Some(_) => Ok(()),
-                    None => Err("alice hasn't received mallory's forged request yet"),
-                }
-            })
-            .await
-            .unwrap();
-
-        alice.accept_contact(bobbi.agent_id()).await.unwrap();
-        PollConfig::seconds(20)
-            .wait_for(|| async {
-                match bobbi
-                    .get_contacts()
-                    .await
-                    .unwrap()
-                    .contains(&alice.agent_id())
-                {
-                    true => Ok(()),
-                    false => Err("alice's acceptance never reached bobbi"),
-                }
-            })
-            .await
-            .unwrap();
-    }
-
     /// Mallory, a scanner of Alice's shared code, names Alice's own advertised
     /// inbox as the reply topic. Accepting Mallory must leave that inbox
     /// advertised, or every other scanner's request on it is dropped.
@@ -3609,16 +3557,15 @@ mod forged_contact_request_tests {
             .unwrap();
         mallory.initialize_stream(*alice_inbox.topic).await.unwrap();
         mallory
-            .publish_contact_exchange(
+            .publish_contact_request(
                 alice_inbox.topic,
                 mallory
                     .sealed_payload(
                         alice_inbox.topic,
                         qr.device_pubkey,
-                        &InboxPlaintext::ContactRequest {
+                        &ContactRequest {
                             profile: mallory.my_profile().await.unwrap().unwrap(),
                             keybundle: mallory.keybundle().await.unwrap(),
-                            agent_id: mallory.agent_id(),
                             reply_topic: alice_inbox.topic,
                             expires_at: u64::MAX,
                         },
@@ -3703,22 +3650,20 @@ mod own_sealed_payload_tests {
         node: &TestNode,
         topic: Topic<topic::kind::Inbox>,
     ) -> Vec<InboxPlaintext> {
-        let log_id = crate::topic::contact_requests_log_id(*topic);
-        let ops = node
-            .op_store
-            .get_log(&node.device_id(), &log_id, None)
-            .await
-            .unwrap();
         let mut messages = vec![];
-        for op in ops {
-            let body = op.body.unwrap().unwrap();
-            let Ok(Payload::Inbox(sealed)) = node.decode_payload(*topic, &body).await else {
-                panic!("not an inbox message");
-            };
-            messages.push(
-                node.open_sealed_payload(*topic, node.device_id(), &sealed)
-                    .unwrap(),
-            );
+        for log_id in [
+            crate::topic::contact_requests_log_id(*topic),
+            crate::topic::contact_accepts_log_id(*topic),
+        ] {
+            let author = node.device_id();
+            let ops = node.op_store.get_log(&author, &log_id, None).await;
+            for op in ops.unwrap() {
+                let body = op.body.unwrap().unwrap();
+                let Ok(Payload::Inbox(sealed)) = node.decode_payload(*topic, &body).await else {
+                    panic!("not an inbox message");
+                };
+                messages.push(node.open_inbox(*topic, &op.header, &sealed).unwrap());
+            }
         }
         messages
     }
