@@ -3,8 +3,7 @@
 //! them, so holding one proves what its topic is.
 
 use super::{InboxRole, SpaceRole, TopicRole};
-use crate::topic::kind;
-use crate::{ChatId, DeviceGroupId, Topic, TopicId};
+use crate::{ChatId, DeviceGroupId, InboxId, TopicId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, derive_more::Deref)]
 pub struct DirectChatId(ChatId);
@@ -14,12 +13,12 @@ pub struct GroupChatId(ChatId);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeldInbox {
-    topic: Topic<kind::Inbox>,
+    topic: InboxId,
     role: InboxRole,
 }
 
 impl HeldInbox {
-    pub fn topic(&self) -> Topic<kind::Inbox> {
+    pub fn topic(&self) -> InboxId {
         self.topic
     }
 
@@ -38,17 +37,18 @@ pub enum HeldTopic {
 
 impl HeldTopic {
     pub(super) fn new(topic: TopicId, role: TopicRole) -> Self {
-        let bytes = *topic.as_bytes();
         match role {
-            TopicRole::Space(SpaceRole::DeviceGroup) => Self::DeviceGroup(Topic::new(bytes)),
+            TopicRole::Space(SpaceRole::DeviceGroup) => {
+                Self::DeviceGroup(DeviceGroupId::from_topic_id(topic))
+            }
             TopicRole::Space(SpaceRole::DirectChat) => {
-                Self::DirectChat(DirectChatId(Topic::new(bytes)))
+                Self::DirectChat(DirectChatId(ChatId::from_topic_id(topic)))
             }
             TopicRole::Space(SpaceRole::GroupChat) => {
-                Self::GroupChat(GroupChatId(Topic::new(bytes)))
+                Self::GroupChat(GroupChatId(ChatId::from_topic_id(topic)))
             }
             TopicRole::Inbox(role) => Self::Inbox(HeldInbox {
-                topic: Topic::new(bytes),
+                topic: InboxId::from_topic_id(topic),
                 role,
             }),
         }

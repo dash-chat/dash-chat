@@ -51,7 +51,7 @@ pub use payload::*;
 pub use scoped_op::{ContactExchangeOp, PreacceptOp, ScopedOp};
 pub use sealed::{SealContext, SealError, Sealed};
 pub use secret::Secret;
-pub use topic::{Topic, TopicId};
+pub use topic::{InboxId, TopicId};
 pub use wire::*;
 
 pub trait Cbor: serde::Serialize + serde::de::DeserializeOwned {

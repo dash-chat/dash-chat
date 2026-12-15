@@ -2,8 +2,7 @@ use serde::Serialize;
 use thiserror::Error;
 use tokio::sync::oneshot::error::RecvError;
 
-use crate::Topic;
-use crate::topic::kind::Chat;
+use crate::ChatId;
 
 #[derive(Debug, Error, Serialize)]
 #[serde(tag = "kind", content = "message")]
@@ -58,7 +57,7 @@ pub enum AddContactError {
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", content = "chatId")]
-pub enum AddContactResult<Id = Topic<Chat>> {
+pub enum AddContactResult<Id = ChatId> {
     NewRequest(Id),
     AlreadyRequested(Id),
 }

@@ -13,8 +13,8 @@ use super::held_topic::DirectChatId;
 use super::witness::{AcceptedContact, FetchGrant};
 use crate::{
     AcceptedChatAction, AckedOp, ChatAction, ChatId, ChatRef, ContactExchangeOp,
-    DeviceGroupPayload, DirectChatAction, GroupChatAction, InboxPlaintext, ScopedOp, Topic,
-    WireBody,
+    DeviceGroupPayload, DirectChatAction, GroupChatAction, InboxPlaintext, ScopedOp, WireBody,
+    topic::{InboxId, StoredTopic},
 };
 use crate::{
     AgentId, DeleteCandidate, DeviceId, HashFnId, OpReference, Profile, SystemNotification,
@@ -32,7 +32,7 @@ struct ContactRequestRecord {
 /// their contact request is accepted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreacceptLog {
-    pub inbox: Topic<crate::topic::kind::Inbox>,
+    pub inbox: InboxId,
     pub sender: DeviceId,
 }
 
@@ -339,7 +339,7 @@ impl OpProjection {
     /// written by whoever sent the contact request, or two when both of us
     /// requested the other.
     pub async fn preaccept_logs_with(&self, peer: DeviceId) -> anyhow::Result<Vec<PreacceptLog>> {
-        let rows: Vec<(Topic<crate::topic::kind::Untyped>, DeviceId)> = sqlx::query_as(
+        let rows: Vec<(InboxId, DeviceId)> = sqlx::query_as(
             "SELECT DISTINCT l.inbox_topic_id, l.sender_device_id
              FROM preaccept_logs l
              JOIN contact_requests s ON s.chat_id = l.chat_id
@@ -350,10 +350,7 @@ impl OpProjection {
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(inbox, sender)| PreacceptLog {
-                inbox: inbox.upcast(),
-                sender,
-            })
+            .map(|(inbox, sender)| PreacceptLog { inbox, sender })
             .collect())
     }
 
@@ -387,12 +384,12 @@ impl OpProjection {
     /// The space of our direct chat with `peer`, which exists once the
     /// contact request between us was accepted.
     pub async fn accepted_direct_chat(&self, peer: DeviceId) -> anyhow::Result<Option<ChatId>> {
-        let row: Option<(Topic<crate::topic::kind::Untyped>,)> =
+        let row: Option<(ChatId,)> =
             sqlx::query_as("SELECT space_id FROM accepted_direct_chats WHERE peer_device_id = ?")
                 .bind(peer)
                 .fetch_optional(&self.pool)
                 .await?;
-        Ok(row.map(|(space,)| ChatId::from_topic_id(TopicId::from(space))))
+        Ok(row.map(|(space,)| space))
     }
 
     /// The contact whose accepted direct chat with us `space` is.
@@ -466,7 +463,7 @@ impl OpProjection {
 
     /// The space of every accepted direct chat, with the device it is with.
     pub async fn direct_chat_spaces(&self) -> anyhow::Result<HashMap<TopicId, DeviceId>> {
-        let rows: Vec<(Topic<crate::topic::kind::Untyped>, DeviceId)> =
+        let rows: Vec<(StoredTopic, DeviceId)> =
             sqlx::query_as("SELECT space_id, peer_device_id FROM accepted_direct_chats")
                 .fetch_all(&self.pool)
                 .await?;
@@ -491,14 +488,10 @@ impl OpProjection {
     }
 
     pub async fn get_group_chat_ids(&self) -> anyhow::Result<Vec<ChatId>> {
-        let rows: Vec<(Topic<crate::topic::kind::Untyped>,)> =
-            sqlx::query_as("SELECT chat_id FROM group_chats")
-                .fetch_all(&self.pool)
-                .await?;
-        Ok(rows
-            .into_iter()
-            .map(|(id,)| ChatId::from_topic_id(TopicId::from(id)))
-            .collect())
+        let rows: Vec<(ChatId,)> = sqlx::query_as("SELECT chat_id FROM group_chats")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
     }
 
     /// Per author of `topic`, the highest operation acked by any device of a
@@ -595,7 +588,7 @@ impl OpProjection {
     /// Every topic that has recorded chat log heads, i.e. every chat topic that
     /// may need a [`ChatPayload::MessageAck`] published.
     pub async fn ack_topic_ids(&self) -> anyhow::Result<Vec<TopicId>> {
-        let rows: Vec<(Topic<crate::topic::kind::Untyped>,)> =
+        let rows: Vec<(StoredTopic,)> =
             sqlx::query_as("SELECT DISTINCT topic_id FROM chat_log_heads")
                 .fetch_all(&self.pool)
                 .await?;
@@ -1334,12 +1327,12 @@ impl OpProjection {
     /// The id our direct chat with `peer` went by while its contact request
     /// was pending, if either of us requested the other.
     async fn pending_direct_chat(&self, peer: DeviceId) -> anyhow::Result<Option<ChatId>> {
-        let row: Option<(Topic<crate::topic::kind::Untyped>,)> =
+        let row: Option<(ChatId,)> =
             sqlx::query_as("SELECT chat_id FROM contact_requests WHERE peer_device_id = ?")
                 .bind(peer)
                 .fetch_optional(&self.pool)
                 .await?;
-        Ok(row.map(|(chat,)| ChatId::from_topic_id(TopicId::from(chat))))
+        Ok(row.map(|(chat,)| chat))
     }
 
     /// When the contact request `requester` sent in our direct chat with
@@ -1349,7 +1342,7 @@ impl OpProjection {
         peer: DeviceId,
         requester: DeviceId,
     ) -> anyhow::Result<Option<ContactRequestRecord>> {
-        type Row = (i64, i64, Option<Topic<crate::topic::kind::Untyped>>);
+        type Row = (i64, i64, Option<StoredTopic>);
         let row: Option<Row> = sqlx::query_as(
             "SELECT requested_at, expires_at, reply_topic_id FROM contact_requests WHERE peer_device_id = ? AND requester_device_id = ? AND requested_at IS NOT NULL",
         )
@@ -1930,7 +1923,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::{stores::create_sqlite_pool, topic::kind};
+    use crate::stores::create_sqlite_pool;
 
     fn agent(n: u8) -> AgentId {
         AgentId::from(crate::ActorId::from(
@@ -2158,7 +2151,7 @@ mod tests {
     #[tokio::test]
     async fn test_chat_log_heads_monotonic() {
         let db = projection().await;
-        let topic = *Topic::<kind::Untyped>::new([1; 32]);
+        let topic = TopicId::from([1; 32]);
         let author = device(10);
 
         let h3 = Hash::digest(b"op3");
@@ -2200,8 +2193,8 @@ mod tests {
     #[tokio::test]
     async fn test_chat_lamports_monotonic() {
         let db = projection().await;
-        let topic_a = *Topic::<kind::Untyped>::new([1; 32]);
-        let topic_b = *Topic::<kind::Untyped>::new([2; 32]);
+        let topic_a = TopicId::from([1; 32]);
+        let topic_b = TopicId::from([2; 32]);
 
         assert_eq!(db.max_chat_lamport(topic_a).await.unwrap(), 0);
 
@@ -2223,7 +2216,7 @@ mod tests {
     #[tokio::test]
     async fn test_record_message_ack_change_detection() {
         let db = projection().await;
-        let topic = *Topic::<kind::Untyped>::new([1; 32]);
+        let topic = TopicId::from([1; 32]);
         let (acker, author) = (device(10), device(20));
         let recorded = || db.recorded_message_ack(topic, acker, author);
         let ack = |label: &[u8], seq: SeqNum| AckedOp {
@@ -2259,7 +2252,7 @@ mod tests {
     #[tokio::test]
     async fn test_ack_delta_and_delivered_acks() {
         let db = projection().await;
-        let topic = *Topic::<kind::Untyped>::new([1; 32]);
+        let topic = TopicId::from([1; 32]);
 
         let me = device(1);
         // Author with two devices under one agent, plus an unrelated author.
@@ -2349,8 +2342,8 @@ mod tests {
     #[tokio::test]
     async fn test_op_reference_copies_resolve_in_a_fixed_order() {
         let db = projection().await;
-        let topic = *Topic::<kind::Untyped>::new([1; 32]);
-        let other_topic = *Topic::<kind::Untyped>::new([2; 32]);
+        let topic = TopicId::from([1; 32]);
+        let other_topic = TopicId::from([2; 32]);
         let (low, high) = (Hash::from_bytes([1; 32]), Hash::from_bytes([2; 32]));
         let first = Hash::from_bytes([9; 32]);
         let elsewhere = Hash::from_bytes([3; 32]);
@@ -2407,7 +2400,7 @@ mod tests {
     #[tokio::test]
     async fn test_delete_targets_resolve_to_first_copy_and_all_copies() {
         let db = projection().await;
-        let topic = *Topic::<kind::Untyped>::new([1; 32]);
+        let topic = TopicId::from([1; 32]);
         let (original, republished) = (Hash::from_bytes([5; 32]), Hash::from_bytes([1; 32]));
         let edit = Hash::from_bytes([6; 32]);
         db.add_op_reference(topic, republished, reference(7), 4, false)
@@ -2437,7 +2430,7 @@ mod tests {
     #[tokio::test]
     async fn test_tombstoned_copy_covers_every_copy() {
         let db = projection().await;
-        let topic = *Topic::<kind::Untyped>::new([1; 32]);
+        let topic = TopicId::from([1; 32]);
         let (original, republished) = (Hash::from_bytes([5; 32]), Hash::from_bytes([1; 32]));
         db.add_op_reference(topic, original, reference(7), 1, false)
             .await
@@ -2472,8 +2465,8 @@ mod tests {
         .clone();
         let db = OpProjection::new(pool.clone()).await.unwrap();
 
-        let topic_a = *Topic::<kind::Untyped>::new([1; 32]);
-        let topic_b = *Topic::<kind::Untyped>::new([2; 32]);
+        let topic_a = TopicId::from([1; 32]);
+        let topic_b = TopicId::from([2; 32]);
         let hash1 = Hash::digest(b"op1");
         let hash2 = Hash::digest(b"op2");
         let unprocessed = Hash::digest(b"op3");

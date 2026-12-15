@@ -1,7 +1,7 @@
 use p2panda::streams::ProcessedOperation;
 use p2panda_core::Body;
 
-use crate::stores::{HeldInbox, HeldTopic};
+use crate::stores::{DirectChatId, GroupChatId, HeldInbox, HeldTopic};
 use crate::{ContactExchangeOp, ScopedOp};
 
 use super::*;
@@ -75,6 +75,24 @@ impl Node {
         })))
     }
 
+    /// `chat` as the group chat we hold it as. An error if we hold it as
+    /// anything else or not at all.
+    pub(crate) async fn held_group_chat(&self, chat: ChatId) -> anyhow::Result<GroupChatId> {
+        match self.local_store.held_topic(chat.into()).await? {
+            Some(HeldTopic::GroupChat(group)) => Ok(group),
+            held => anyhow::bail!("{chat:?} is not a group chat we hold: {held:?}"),
+        }
+    }
+
+    /// `chat` as the accepted direct chat we hold it as. An error if we hold
+    /// it as anything else or not at all.
+    pub(crate) async fn held_direct_chat(&self, chat: ChatId) -> anyhow::Result<DirectChatId> {
+        match self.local_store.held_topic(chat.into()).await? {
+            Some(HeldTopic::DirectChat(direct)) => Ok(direct),
+            held => anyhow::bail!("{chat:?} is not a direct chat we hold: {held:?}"),
+        }
+    }
+
     /// Read the stored body of an operation in `topic`, as what the role we
     /// hold the topic with lets it carry.
     pub async fn decode_payload(&self, topic: TopicId, body: &Body) -> anyhow::Result<Payload> {
@@ -91,7 +109,6 @@ impl Node {
 mod tests {
     use crate::stores::{AcceptedContact, HeldTopic, SpaceRole, TopicRole};
     use crate::testing::*;
-    use crate::topic::kind;
     use crate::*;
     use mailbox_client::backends::mem::MemMailbox;
     use std::collections::BTreeMap;
@@ -100,7 +117,7 @@ mod tests {
         TestNode::new(NodeConfig::testing().no_p2p().no_blob_sync(), "alice").await
     }
 
-    async fn advertised_inbox(node: &TestNode) -> Topic<kind::Inbox> {
+    async fn advertised_inbox(node: &TestNode) -> InboxId {
         node.create_add_contact_qr_code().await.unwrap();
         let inboxes = node
             .local_store
@@ -201,7 +218,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn nothing_written_to_a_topic_held_with_no_role_is_taken_in() {
         let alice = node().await;
-        let inbox = Topic::inbox();
+        let inbox = InboxId::random();
         alice.initialize_stream(*inbox).await.unwrap();
         let group = ChatId::random();
 
@@ -230,6 +247,7 @@ mod tests {
             alice.local_store.topic_role(chat.into()).await.unwrap(),
             Some(TopicRole::Space(SpaceRole::DirectChat))
         );
+        assert!(!alice.get_groups().await.unwrap().contains(&chat));
     }
 
     /// In a direct chat, media is fetched for the accepted contact and for
@@ -275,5 +293,60 @@ mod tests {
         assert!(!granted(carol.device_id(), &in_space).await);
         assert!(!granted(alice.device_id(), &before_acceptance).await);
         assert!(granted(bobbi.device_id(), &before_acceptance).await);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn group_commands_refuse_a_chat_not_held_as_a_group() {
+        let mailbox = MemMailbox::<crate::mailbox::MailboxOperation>::new();
+        let alice = node().await.add_mailbox_client(mailbox.client()).await;
+        let bobbi = node().await.add_mailbox_client(mailbox.client()).await;
+        alice
+            .behavior()
+            .initiate_and_establish_contact(&bobbi)
+            .await
+            .unwrap();
+        let direct = alice.direct_chat_with(&bobbi).await;
+        let group = alice.create_chat_group(BTreeMap::new()).await.unwrap();
+        let carol = *node().await.device_id();
+
+        assert!(alice.held_direct_chat(direct).await.is_ok());
+        assert!(alice.held_group_chat(group).await.is_ok());
+        assert!(alice.held_group_chat(direct).await.is_err());
+        assert!(alice.held_direct_chat(group).await.is_err());
+        assert!(alice.held_group_chat(ChatId::random()).await.is_err());
+
+        let members = alice.get_group_members(direct).await.unwrap();
+        assert!(
+            alice
+                .add_group_member(direct, carol, p2panda_auth::Access::write())
+                .await
+                .is_err()
+        );
+        assert!(
+            alice
+                .promote_group_member_to_admin(direct, *bobbi.device_id())
+                .await
+                .is_err()
+        );
+        assert!(
+            alice
+                .remove_group_member(direct, *bobbi.device_id())
+                .await
+                .is_err()
+        );
+        assert!(
+            alice
+                .set_group_info(
+                    direct,
+                    GroupInfo {
+                        name: "g".to_string().into(),
+                        description: None,
+                        image: None,
+                    }
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(alice.get_group_members(direct).await.unwrap(), members);
     }
 }

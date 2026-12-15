@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{DeviceId, Topic, topic::kind};
+use crate::{DeviceId, InboxId};
 
 const QR_CODE_ENCODING_ENGINE: base64::engine::GeneralPurpose = URL_SAFE_NO_PAD;
 
@@ -97,7 +97,7 @@ pub struct InboxTopic {
     /// Expiry date. Serialized as a whole number of minutes since the Unix epoch.
     #[serde(with = "expires_at_minutes")]
     pub expires_at: DateTime<Utc>,
-    pub topic: Topic<kind::Inbox>,
+    pub topic: InboxId,
 }
 
 impl InboxTopic {
@@ -112,7 +112,7 @@ impl InboxTopic {
         expires_at: DateTime<Utc>,
     ) -> Self {
         Self {
-            topic: Topic::new(derive_inbox_topic(device_pubkey, &nonce.as_bytes())).alias_named(
+            topic: InboxId::new(derive_inbox_topic(device_pubkey, &nonce.as_bytes())).alias_named(
                 &format!(
                     "inbox({:?},nonce={})",
                     device_pubkey.aliased(),

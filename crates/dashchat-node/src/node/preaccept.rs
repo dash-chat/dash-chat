@@ -28,7 +28,7 @@ impl Node {
     async fn unaccepted_request_inbox(
         &self,
         chat_id: ChatId,
-    ) -> anyhow::Result<Option<(Topic<kind::Inbox>, DeviceId)>> {
+    ) -> anyhow::Result<Option<(InboxId, DeviceId)>> {
         let Some(peer) = self.projection.direct_chat_peer(chat_id).await? else {
             return Ok(None);
         };
@@ -47,7 +47,7 @@ impl Node {
 
     async fn publish_preaccept(
         &self,
-        inbox: Topic<kind::Inbox>,
+        inbox: InboxId,
         peer: DeviceId,
         payload: ChatPayload,
     ) -> anyhow::Result<Header> {
@@ -74,7 +74,7 @@ impl Node {
 
     async fn publish_sealed_preaccept<T: Cbor>(
         &self,
-        inbox: Topic<kind::Inbox>,
+        inbox: InboxId,
         peer: DeviceId,
         plaintext: &T,
     ) -> anyhow::Result<Header> {
@@ -98,7 +98,7 @@ impl Node {
         sealed: &Sealed<InboxPlaintext>,
     ) -> anyhow::Result<Option<PreacceptOp>> {
         let log = PreacceptLog {
-            inbox: Topic::<kind::Untyped>::from(topic).upcast(),
+            inbox: InboxId::from_topic_id(topic),
             sender: author,
         };
         if log.log_id() != log_id {

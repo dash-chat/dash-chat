@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::chat::ChatId;
-use crate::topic::{Topic, kind};
+use crate::topic::InboxId;
 use crate::{
     AgentId, Cbor, ChatMessageContent, ChatReaction, DeviceId, OpReference, Sealed, Secret,
 };
@@ -48,7 +48,7 @@ pub type InboxPayload = Sealed<InboxPlaintext>;
 pub struct ContactRequest {
     pub profile: Profile,
     pub keybundle: p2panda::spaces::Member,
-    pub reply_topic: Topic<kind::Inbox>,
+    pub reply_topic: InboxId,
     pub expires_at: u64,
 }
 
@@ -89,7 +89,7 @@ pub enum InboxPlaintext {
         /// operation, and we need the bundle before we can create one.
         keybundle: p2panda::spaces::Member,
         agent_id: AgentId,
-        reply_topic: Topic<kind::Inbox>,
+        reply_topic: InboxId,
         expires_at: u64,
     },
     /// Sent by the inbox owner back to the scanner over the scanner's private

@@ -58,10 +58,10 @@ use crate::payload::{
     ChatPayload, ContactRequest, ContactRequestAccept, InboxPayload, InboxPlaintext, Payload,
 };
 use crate::stores::{
-    AcceptedContact, InboxRole, LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation,
-    SpaceRole, TopicRole,
+    AcceptedContact, GroupChatId, HeldTopic, InboxRole, LocalStore, NodeKeys, OpProjection,
+    OpStore, ReadOperation, SpaceRole, TopicRole,
 };
-use crate::topic::{Topic, TopicId, kind};
+use crate::topic::{InboxId, TopicId};
 use crate::wire::{ChatAction, WireBody};
 use crate::{
     AgentId, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupId,
@@ -456,7 +456,10 @@ impl Node {
                     "a read-only node cannot start before the device group exists"
                 );
                 let (topic, _) = streams.create_space().await?;
-                storage.local_store.set_device_group_topic(topic).await?
+                storage
+                    .local_store
+                    .set_device_group_topic(DeviceGroupId::from_topic_id(topic))
+                    .await?
             }
         };
 
@@ -699,7 +702,7 @@ impl Node {
     /// only we and `recipient` can read it.
     fn sealed_payload<T: Cbor>(
         &self,
-        topic: Topic<kind::Inbox>,
+        topic: InboxId,
         recipient: DeviceId,
         plaintext: &T,
     ) -> Result<Sealed<T>, SealError> {
@@ -1118,14 +1121,15 @@ impl Node {
             member_count = added.len(),
             "created group"
         );
-        self.list_group_chat(chat_id).await?;
+        let group = self.held_group_chat(chat_id).await?;
+        self.list_group_chat(group).await?;
         self.publish_my_profile_to(chat_id).await?;
 
         for (device_id, agent) in &device_to_agent {
             let add = added.get(device_id).copied().ok_or_else(|| {
                 anyhow::anyhow!("no operation added {:?} to the group", device_id.aliased())
             })?;
-            self.invite_to_group(chat_id, *agent, add).await?;
+            self.invite_to_group(group, *agent, add).await?;
         }
         Ok(chat_id)
     }
@@ -1219,7 +1223,8 @@ impl Node {
     /// List `chat_id` among our group chats and tell the frontend. Announced
     /// even when it was already listed: the iOS push extension lists it in the
     /// shared store first, and the app's frontend still has to hear about it.
-    async fn list_group_chat(&self, chat_id: ChatId) -> anyhow::Result<()> {
+    async fn list_group_chat(&self, group: GroupChatId) -> anyhow::Result<()> {
+        let chat_id = *group;
         self.projection.mark_group_as_group_chat(chat_id).await?;
         self.notify_system_event(SystemNotification::GroupChatAdded { chat_id })
             .await
@@ -1227,10 +1232,11 @@ impl Node {
 
     async fn invite_to_group(
         &self,
-        chat_id: ChatId,
+        group: GroupChatId,
         person: AgentId,
         add_member_operation_hash: Hash,
     ) -> anyhow::Result<()> {
+        let chat_id = *group;
         let payload = Payload::Chat(ChatPayload::JoinGroup {
             chat_id,
             add_member_operation_hash,
@@ -1247,8 +1253,9 @@ impl Node {
             .await?
             .ok_or_else(|| anyhow::anyhow!("Contact not found in lookup table"))?;
         let direct_chat_id = self.known_direct_chat_id(device_id).await?;
+        let direct_chat = self.held_direct_chat(direct_chat_id).await?;
         self.publish(
-            direct_chat_id,
+            *direct_chat,
             payload,
             Some(&format!(
                 "invite_to_group({:?}, {:?})",
@@ -1262,22 +1269,22 @@ impl Node {
 
     async fn add_group_member_to_space(
         &self,
-        chat_id: ChatId,
+        group: GroupChatId,
         member: VerifyingKey,
         access: p2panda_auth::Access,
     ) -> anyhow::Result<Hash> {
-        let space = self.streams.space(chat_id.into()).await?;
+        let space = self.streams.space((*group).into()).await?;
         self.add_member_to_space(&space, member, access.level).await
     }
 
     async fn remove_group_member_from_space(
         &self,
-        chat_id: ChatId,
+        group: GroupChatId,
         member: VerifyingKey,
     ) -> anyhow::Result<()> {
         let member = GroupMember::Individual(member);
         self.streams
-            .space(chat_id.into())
+            .space((*group).into())
             .await?
             .run(async move |space| space.remove(member.id()).await)
             .await??;
@@ -1290,6 +1297,7 @@ impl Node {
         member: VerifyingKey,
         access: p2panda_auth::Access,
     ) -> anyhow::Result<()> {
+        let group = self.held_group_chat(chat_id).await?;
         if self.get_group_members(chat_id).await?.is_empty() {
             return Err(anyhow::anyhow!(
                 "group must be known locally before adding member: {chat_id:?}"
@@ -1297,7 +1305,7 @@ impl Node {
         }
 
         let add = self
-            .add_group_member_to_space(chat_id, member, access)
+            .add_group_member_to_space(group, member, access)
             .await?;
 
         let agent_id = self
@@ -1305,7 +1313,7 @@ impl Node {
             .lookup_contact_by_device_id(DeviceId::from(member))
             .await?;
         if let Some(agent_id) = agent_id {
-            self.invite_to_group(chat_id, agent_id, add).await?;
+            self.invite_to_group(group, agent_id, add).await?;
         } else {
             tracing::warn!(
                 "Contact not found (when adding group member): {:?}",
@@ -1321,14 +1329,15 @@ impl Node {
         chat_id: ChatId,
         member: VerifyingKey,
     ) -> Result<(), RemoveGroupMemberError> {
+        let group = self.held_group_chat(chat_id).await?;
         let member_id = DeviceId::from(member);
-        if !self.has_other_admins(chat_id, member_id).await?
-            && !self.is_only_member(chat_id, member_id).await?
+        if !self.has_other_admins(group, member_id).await?
+            && !self.is_only_member(group, member_id).await?
         {
             return Err(RemoveGroupMemberError::LastAdmin);
         }
 
-        self.remove_group_member_from_space(chat_id, member).await?;
+        self.remove_group_member_from_space(group, member).await?;
 
         Ok(())
     }
@@ -1338,7 +1347,8 @@ impl Node {
         chat_id: ChatId,
         member: VerifyingKey,
     ) -> anyhow::Result<()> {
-        if !self.is_admin(chat_id, self.device_id()).await? {
+        let group = self.held_group_chat(chat_id).await?;
+        if !self.is_admin(group, self.device_id()).await? {
             return Err(anyhow::anyhow!(
                 "only an admin can promote a member: {chat_id:?}"
             ));
@@ -1346,7 +1356,7 @@ impl Node {
 
         let member = GroupMember::Individual(member);
         self.streams
-            .space(chat_id.into())
+            .space((*group).into())
             .await?
             .run(async move |space| space.promote(member.id(), AccessLevel::Manage).await)
             .await??;
@@ -1405,9 +1415,9 @@ impl Node {
             .collect())
     }
 
-    async fn is_only_member(&self, chat_id: ChatId, member: DeviceId) -> anyhow::Result<bool> {
+    async fn is_only_member(&self, group: GroupChatId, member: DeviceId) -> anyhow::Result<bool> {
         let found_other_member = self
-            .get_group_members(chat_id)
+            .get_group_members(*group)
             .await?
             .iter()
             .any(|(m, _)| *m != member);
@@ -1415,16 +1425,20 @@ impl Node {
         Ok(!found_other_member)
     }
 
-    async fn is_admin(&self, chat_id: ChatId, member: DeviceId) -> anyhow::Result<bool> {
+    async fn is_admin(&self, group: GroupChatId, member: DeviceId) -> anyhow::Result<bool> {
         Ok(self
-            .get_group_members(chat_id)
+            .get_group_members(*group)
             .await?
             .contains(&(member, p2panda_auth::Access::manage())))
     }
 
-    async fn has_other_admins(&self, chat_id: ChatId, exclude: DeviceId) -> anyhow::Result<bool> {
+    async fn has_other_admins(
+        &self,
+        group: GroupChatId,
+        exclude: DeviceId,
+    ) -> anyhow::Result<bool> {
         let result = self
-            .get_group_members(chat_id)
+            .get_group_members(*group)
             .await?
             .iter()
             .any(|(member, access)| {
@@ -1445,7 +1459,13 @@ impl Node {
     ) -> anyhow::Result<()> {
         tracing::info!(?chat_id, invited_by = ?invited_by.peer().aliased(), "joined group");
         self.join_space(chat_id, SpaceRole::GroupChat).await?;
-        self.list_group_chat(chat_id).await?;
+        match self.local_store.held_topic(chat_id.into()).await? {
+            Some(HeldTopic::GroupChat(group)) => self.list_group_chat(group).await?,
+            held => tracing::warn!(
+                ?held,
+                "ignoring an invitation to a chat held as something else"
+            ),
+        }
         Ok(())
     }
 
@@ -2073,8 +2093,9 @@ impl Node {
         chat_id: ChatId,
         info: crate::GroupInfo,
     ) -> anyhow::Result<Header> {
+        let group = self.held_group_chat(chat_id).await?;
         let header = self
-            .publish(chat_id, Payload::Chat(ChatPayload::GroupInfo(info)), None)
+            .publish(*group, Payload::Chat(ChatPayload::GroupInfo(info)), None)
             .await?;
 
         Ok(header)
@@ -2339,7 +2360,7 @@ impl Node {
         // the owner's ack, so other scanners of the same QR never share a
         // return channel with us.
         let reply_inbox = InboxTopic {
-            topic: Topic::inbox().alias_named(&format!(
+            topic: InboxId::random().alias_named(&format!(
                 "reply_inbox({:?},peer={})",
                 self.device_id().aliased(),
                 &hex::encode(&contact.device_pubkey.as_bytes()[..4])
@@ -2593,7 +2614,7 @@ impl Node {
         &self,
         agent_id: AgentId,
         device_id: DeviceId,
-    ) -> anyhow::Result<Option<Topic<kind::Inbox>>> {
+    ) -> anyhow::Result<Option<InboxId>> {
         // Only the requester's own log: anyone holding a shared code can publish
         // a request claiming their agent id. A requester whose request expired
         // unanswered can send another, with a new reply topic: answer the latest.
@@ -2632,10 +2653,7 @@ impl Node {
     /// Whether a contact request naming `reply_topic` still awaits our
     /// answer there. One naming a topic we hold for something else is never
     /// answered.
-    async fn is_unanswered_reply_topic(
-        &self,
-        reply_topic: Topic<kind::Inbox>,
-    ) -> anyhow::Result<bool> {
+    async fn is_unanswered_reply_topic(&self, reply_topic: InboxId) -> anyhow::Result<bool> {
         match self.local_store.topic_role(*reply_topic).await? {
             None => Ok(true),
             Some(TopicRole::Inbox(InboxRole::Accepted)) => {
@@ -2657,7 +2675,7 @@ impl Node {
     /// can only sync it from us.
     pub(crate) async fn reply_to_contact_request(
         &self,
-        reply_topic: Topic<kind::Inbox>,
+        reply_topic: InboxId,
         requester: DeviceId,
         direct_chat_id: ChatId,
     ) -> Result<(), Error> {
@@ -3643,10 +3661,7 @@ mod own_sealed_payload_tests {
     use crate::*;
     use mailbox_client::backends::mem::MemMailbox;
 
-    async fn own_inbox_messages(
-        node: &TestNode,
-        topic: Topic<topic::kind::Inbox>,
-    ) -> Vec<InboxPlaintext> {
+    async fn own_inbox_messages(node: &TestNode, topic: InboxId) -> Vec<InboxPlaintext> {
         let mut messages = vec![];
         for log_id in [
             crate::topic::contact_requests_log_id(*topic),

@@ -259,8 +259,7 @@ impl<T> std::fmt::Debug for Sealed<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Topic;
-    use crate::topic::kind;
+    use crate::InboxId;
 
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     struct Note(String);
@@ -271,7 +270,7 @@ mod tests {
     }
 
     fn topic() -> TopicId {
-        Topic::<kind::Inbox>::inbox().into()
+        InboxId::random().into()
     }
 
     fn context(sender: &SigningKey, recipient: &SigningKey) -> SealContext {

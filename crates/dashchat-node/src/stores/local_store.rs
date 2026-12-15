@@ -11,7 +11,7 @@ use sqlx::SqlitePool;
 
 use crate::{
     contact::InboxTopic,
-    topic::{AutoRegisteredTopic, kind},
+    topic::{InboxId, SpaceTopicId, StoredTopic},
     *,
 };
 
@@ -220,7 +220,7 @@ impl LocalStore {
     }
 
     pub async fn subscribed_spaces(&self) -> anyhow::Result<BTreeSet<TopicId>> {
-        let rows: Vec<(Topic<kind::Untyped>,)> =
+        let rows: Vec<(StoredTopic,)> =
             sqlx::query_as("SELECT topic_id FROM topics WHERE role <= ?")
                 .bind(MAX_SPACE_ROLE)
                 .fetch_all(&self.pool)
@@ -251,13 +251,13 @@ impl LocalStore {
     ///
     /// The role is written with the row, and the one a space was first
     /// subscribed with stands.
-    pub async fn register_space_as_subscribed<K: AutoRegisteredTopic>(
+    pub async fn register_space_as_subscribed(
         &self,
-        topic: Topic<K>,
+        topic: impl SpaceTopicId,
         role: SpaceRole,
     ) -> anyhow::Result<()> {
         sqlx::query("INSERT OR IGNORE INTO topics (topic_id, role) VALUES (?, ?)")
-            .bind(topic.to_vec())
+            .bind(topic.into().as_bytes().to_vec())
             .bind(role)
             .execute(&self.pool)
             .await?;
@@ -281,12 +281,12 @@ impl LocalStore {
 
     /// Reads pick a topic's message log by its row (`Node::app_message_log_id`), so
     /// without it the topic's messages are no longer found.
-    pub async fn register_topic_as_unsubscribed<K: AutoRegisteredTopic>(
+    pub async fn register_topic_as_unsubscribed(
         &self,
-        topic: Topic<K>,
+        topic: impl SpaceTopicId,
     ) -> anyhow::Result<()> {
         sqlx::query("DELETE FROM topics WHERE topic_id = ? AND role <= ?")
-            .bind(topic.to_vec())
+            .bind(topic.into().as_bytes().to_vec())
             .bind(MAX_SPACE_ROLE)
             .execute(&self.pool)
             .await?;
@@ -378,7 +378,7 @@ impl LocalStore {
     }
 
     pub async fn extension_processed_operations(&self) -> anyhow::Result<Vec<(Hash, TopicId)>> {
-        let rows: Vec<(Vec<u8>, Topic<kind::Untyped>)> =
+        let rows: Vec<(Vec<u8>, StoredTopic)> =
             sqlx::query_as("SELECT hash, topic_id FROM extension_processed_operations")
                 .fetch_all(&self.pool)
                 .await?;
@@ -418,7 +418,7 @@ impl LocalStore {
         &self,
         role: InboxRole,
     ) -> anyhow::Result<Vec<(InboxTopic, DeviceId)>> {
-        let rows: Vec<(Topic<kind::Untyped>, i64, DeviceId)> = sqlx::query_as(
+        let rows: Vec<(InboxId, i64, DeviceId)> = sqlx::query_as(
             "SELECT topic_id, expires_at_nanos, expected_ack_author FROM topics WHERE role = ?",
         )
         .bind(role)
@@ -430,7 +430,7 @@ impl LocalStore {
                 (
                     InboxTopic {
                         expires_at: DateTime::from_timestamp_nanos(nanos),
-                        topic: topic.upcast::<kind::Inbox>(),
+                        topic,
                     },
                     author,
                 )
@@ -439,7 +439,7 @@ impl LocalStore {
     }
 
     async fn get_inbox_topics(&self, role: InboxRole) -> anyhow::Result<BTreeSet<InboxTopic>> {
-        let rows: Vec<(Topic<kind::Untyped>, i64)> =
+        let rows: Vec<(InboxId, i64)> =
             sqlx::query_as("SELECT topic_id, expires_at_nanos FROM topics WHERE role = ?")
                 .bind(role)
                 .fetch_all(&self.pool)
@@ -448,7 +448,7 @@ impl LocalStore {
             .into_iter()
             .map(|(topic, nanos)| InboxTopic {
                 expires_at: DateTime::from_timestamp_nanos(nanos),
-                topic: topic.upcast::<kind::Inbox>(),
+                topic,
             })
             .collect())
     }
@@ -614,7 +614,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
-    use crate::{stores::create_sqlite_pool, topic::Topic};
+    use crate::{ChatId, stores::create_sqlite_pool};
     use chrono::{Duration, Utc};
 
     #[tokio::test]
@@ -672,7 +672,7 @@ mod tests {
         .clone();
         let store = LocalStore::new(pool).await.unwrap();
         let requester = DeviceId::from(p2panda::SigningKey::from_bytes(&[1; 32]).verifying_key());
-        let chat = Topic::<kind::Chat>::new([7; 32]);
+        let chat = ChatId::new([7; 32]);
         store
             .register_space_as_subscribed(chat, SpaceRole::DirectChat)
             .await
@@ -680,7 +680,7 @@ mod tests {
 
         let inbox = InboxTopic {
             expires_at: Utc::now() + Duration::days(1),
-            topic: Topic::new([7; 32]),
+            topic: InboxId::new([7; 32]),
         };
         assert!(
             store
@@ -695,7 +695,7 @@ mod tests {
 
         let advertised = InboxTopic {
             expires_at: inbox.expires_at,
-            topic: Topic::new([8; 32]),
+            topic: InboxId::new([8; 32]),
         };
         store
             .add_active_inbox_topic(advertised.clone())
@@ -735,15 +735,15 @@ mod tests {
         let carol = DeviceId::from(p2panda::SigningKey::from_bytes(&[2; 32]).verifying_key());
         let expired = InboxTopic {
             expires_at: now - Duration::days(1),
-            topic: Topic::new([1; 32]),
+            topic: InboxId::new([1; 32]),
         };
         let from_alice = InboxTopic {
             expires_at: now + Duration::days(1),
-            topic: Topic::new([2; 32]),
+            topic: InboxId::new([2; 32]),
         };
         let from_carol = InboxTopic {
             expires_at: now + Duration::days(1),
-            topic: Topic::new([3; 32]),
+            topic: InboxId::new([3; 32]),
         };
         store
             .add_requested_inbox_topic(expired, alice)
@@ -761,7 +761,7 @@ mod tests {
         // column, and must outlive both the prune and the removal.
         let expired_reply_to_alice = InboxTopic {
             expires_at: now - Duration::days(1),
-            topic: Topic::new([4; 32]),
+            topic: InboxId::new([4; 32]),
         };
         store
             .add_reply_inbox_topic(expired_reply_to_alice, alice)
@@ -769,7 +769,7 @@ mod tests {
             .unwrap();
         let expired_advertised = InboxTopic {
             expires_at: now - Duration::days(1),
-            topic: Topic::new([6; 32]),
+            topic: InboxId::new([6; 32]),
         };
         store
             .add_active_inbox_topic(expired_advertised.clone())
@@ -777,7 +777,7 @@ mod tests {
             .unwrap();
         let expired_accepted_from_alice = InboxTopic {
             expires_at: now - Duration::days(1),
-            topic: Topic::new([7; 32]),
+            topic: InboxId::new([7; 32]),
         };
         store
             .add_accepted_inbox_topic(expired_accepted_from_alice.clone(), alice)
@@ -796,7 +796,7 @@ mod tests {
         let dave = DeviceId::from(p2panda::SigningKey::from_bytes(&[3; 32]).verifying_key());
         let expired_to_dave = InboxTopic {
             expires_at: now - Duration::days(1),
-            topic: Topic::new([5; 32]),
+            topic: InboxId::new([5; 32]),
         };
         store
             .add_requested_inbox_topic(expired_to_dave, dave)

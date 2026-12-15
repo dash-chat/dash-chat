@@ -16,7 +16,7 @@ use crate::forward_edit_closure;
 use crate::node::publish::warn_if_slow;
 use crate::node::streams::{ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain};
 use crate::stores::{BadUseOfNode, InboxRole, ProjectionError, TombstoneReason};
-use crate::topic::AutoRegisteredTopic;
+use crate::topic::SpaceTopicId;
 use crate::{AcceptedChatAction, ContactExchangeOp, DirectChatAction, ScopedOp};
 
 use super::*;
@@ -106,16 +106,16 @@ impl Node {
     /// They have to be registered separately with extra context.
     ///
     /// Idempotent.
-    #[tracing::instrument(skip(self), fields(topic = ?topic.aliased()))]
-    pub(crate) async fn register_and_join_space<K: AutoRegisteredTopic>(
+    #[tracing::instrument(skip(self, topic))]
+    pub(crate) async fn register_and_join_space(
         &self,
-        topic: Topic<K>,
+        topic: impl SpaceTopicId,
         role: SpaceRole,
     ) -> anyhow::Result<()> {
         self.local_store
             .register_space_as_subscribed(topic, role)
             .await?;
-        self.initialize_space(*topic).await?;
+        self.initialize_space(topic.into()).await?;
         Ok(())
     }
 
@@ -125,7 +125,8 @@ impl Node {
         role: SpaceRole,
     ) -> anyhow::Result<(ChatId, Space)> {
         let (chat_id, space) = self.streams.create_space().await?;
-        self.register_created_space(chat_id, space, role).await
+        self.register_created_space(ChatId::from_topic_id(chat_id), space, role)
+            .await
     }
 
     #[cfg(feature = "testing")]

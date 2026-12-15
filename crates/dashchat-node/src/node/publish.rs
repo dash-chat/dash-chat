@@ -1,13 +1,11 @@
 use tracing::debug;
 
-use crate::topic::TopicKind;
-
 use super::*;
 
 impl Node {
-    pub(super) async fn publish<K: TopicKind>(
+    pub(super) async fn publish(
         &self,
-        topic: Topic<K>,
+        topic: impl Into<TopicId>,
         payload: impl Into<Payload>,
         _alias: Option<&str>,
     ) -> Result<Header, anyhow::Error> {
@@ -18,7 +16,7 @@ impl Node {
     /// topic's own log.
     pub(super) async fn publish_to_path(
         &self,
-        topic: Topic<kind::Inbox>,
+        topic: InboxId,
         path: &str,
         payload: impl Into<Payload>,
     ) -> Result<Header, anyhow::Error> {
@@ -27,7 +25,7 @@ impl Node {
 
     pub(super) async fn publish_contact_request(
         &self,
-        topic: Topic<kind::Inbox>,
+        topic: InboxId,
         sealed: Sealed<ContactRequest>,
     ) -> Result<Header, anyhow::Error> {
         let path = crate::topic::CONTACT_REQUESTS_LOG_PATH;
@@ -36,7 +34,7 @@ impl Node {
 
     pub(super) async fn publish_contact_accept(
         &self,
-        topic: Topic<kind::Inbox>,
+        topic: InboxId,
         sealed: Sealed<ContactRequestAccept>,
     ) -> Result<Header, anyhow::Error> {
         let path = crate::topic::CONTACT_ACCEPTS_LOG_PATH;
@@ -44,12 +42,13 @@ impl Node {
     }
 
     #[tracing::instrument(skip_all, fields(me=?self.device_id().aliased()))]
-    async fn publish_at<K: TopicKind>(
+    async fn publish_at(
         &self,
-        topic: Topic<K>,
+        topic: impl Into<TopicId>,
         path: Option<&str>,
         payload: Payload,
     ) -> Result<Header, anyhow::Error> {
+        let topic: TopicId = topic.into();
         // A read-only node (the push extension) must never land here: what it
         // publishes under the shared key the running app never processes.
         if self.config.read_only {
@@ -60,7 +59,7 @@ impl Node {
 
         let role = self
             .local_store
-            .topic_role(topic.into())
+            .topic_role(topic)
             .await?
             .ok_or_else(|| anyhow::anyhow!("publishing to a topic held with no role"))?;
         self.publish_body_at(topic, path, payload.to_wire(role)?)
@@ -69,20 +68,21 @@ impl Node {
 
     /// Publish a body as it is, whatever its topic carries.
     #[cfg(any(test, feature = "testing"))]
-    pub async fn publish_body<K: TopicKind>(
+    pub async fn publish_body(
         &self,
-        topic: Topic<K>,
+        topic: impl Into<TopicId>,
         body: WireBody,
     ) -> Result<Header, anyhow::Error> {
         self.publish_body_at(topic, None, body).await
     }
 
-    async fn publish_body_at<K: TopicKind>(
+    async fn publish_body_at(
         &self,
-        topic: Topic<K>,
+        topic: impl Into<TopicId>,
         path: Option<&str>,
         body: WireBody,
     ) -> Result<Header, anyhow::Error> {
+        let topic: TopicId = topic.into();
         // This only means the operation has been handed to the pipeline, not that it has been
         // published or processed yet.
         let process_fut = warn_if_slow(
@@ -91,8 +91,8 @@ impl Node {
             // space futures make it large enough to overflow their stacks.
             Box::pin(async {
                 match path {
-                    Some(path) => self.streams.publish_to_path(topic.into(), path, body).await,
-                    None => self.streams.publish(topic.into(), body).await,
+                    Some(path) => self.streams.publish_to_path(topic, path, body).await,
+                    None => self.streams.publish(topic, body).await,
                 }
             }),
         )
