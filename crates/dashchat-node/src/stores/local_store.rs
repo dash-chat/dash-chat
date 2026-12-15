@@ -72,8 +72,11 @@ pub enum InboxRole {
     Requested = 0x23,
 }
 
-/// What a space we subscribed to is for. Queries tell a space's row in
-/// `topics` by its role being below 0x20.
+/// The highest number a [`SpaceRole`] may take. Queries tell a space's row in
+/// `topics` by its role being no higher.
+const MAX_SPACE_ROLE: i64 = 0x1F;
+
+/// What a space we subscribed to is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
 #[repr(i64)]
 pub enum SpaceRole {
@@ -217,7 +220,8 @@ impl LocalStore {
 
     pub async fn subscribed_spaces(&self) -> anyhow::Result<BTreeSet<TopicId>> {
         let rows: Vec<(Topic<kind::Untyped>,)> =
-            sqlx::query_as("SELECT topic_id FROM topics WHERE role < 0x20")
+            sqlx::query_as("SELECT topic_id FROM topics WHERE role <= ?")
+                .bind(MAX_SPACE_ROLE)
                 .fetch_all(&self.pool)
                 .await?;
         Ok(rows.into_iter().map(|(id,)| *id).collect())
@@ -274,8 +278,9 @@ impl LocalStore {
         &self,
         topic: Topic<K>,
     ) -> anyhow::Result<()> {
-        sqlx::query("DELETE FROM topics WHERE topic_id = ? AND role < 0x20")
+        sqlx::query("DELETE FROM topics WHERE topic_id = ? AND role <= ?")
             .bind(topic.to_vec())
+            .bind(MAX_SPACE_ROLE)
             .execute(&self.pool)
             .await?;
         Ok(())
