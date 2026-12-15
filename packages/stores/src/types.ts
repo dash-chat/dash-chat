@@ -241,8 +241,7 @@ export type ChatPayload =
 	  }
 	| { type: 'GroupInfo'; payload: GroupInfo }
 	| { type: 'SetProfile'; payload: Profile }
-	| { type: 'MessageAck'; payload: MessageAckPayload }
-	| { type: 'IntroduceAgents'; payload: { agents: Record<DeviceId, AgentId> } };
+	| { type: 'MessageAck'; payload: MessageAckPayload };
 
 /** An entry in a `MessageAck` map: the latest operation of one author that the
  * acker has processed. Covers everything at or below `seq` in that author's

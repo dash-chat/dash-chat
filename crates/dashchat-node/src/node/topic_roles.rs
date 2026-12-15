@@ -23,9 +23,7 @@ impl Node {
 fn chat_payload_fits(role: SpaceRole, payload: &ChatPayload) -> bool {
     match payload {
         ChatPayload::JoinGroup { .. } => role == SpaceRole::DirectChat,
-        ChatPayload::GroupInfo(_) | ChatPayload::IntroduceAgents { .. } => {
-            role == SpaceRole::GroupChat
-        }
+        ChatPayload::GroupInfo(_) => role == SpaceRole::GroupChat,
         ChatPayload::Message(_)
         | ChatPayload::EditMessage { .. }
         | ChatPayload::DeleteMessage { .. }
@@ -58,14 +56,10 @@ mod tests {
         inboxes.first().unwrap().topic
     }
 
-    fn stranger() -> (DeviceId, AgentId) {
-        let key = || p2panda::SigningKey::generate().verifying_key();
-        (DeviceId::from(key()), AgentId::from(ActorId::from(key())))
-    }
-
-    fn introduce(device: DeviceId, agent: AgentId) -> Payload {
-        Payload::Chat(ChatPayload::IntroduceAgents {
-            agents: BTreeMap::from([(device, agent)]),
+    fn invitation_to(group: ChatId) -> Payload {
+        Payload::Chat(ChatPayload::JoinGroup {
+            chat_id: group,
+            add_member_operation_hash: p2panda::Hash::digest(b"none"),
         })
     }
 
@@ -78,54 +72,11 @@ mod tests {
         let group = ChatId::random();
 
         alice
-            .publish(
-                inbox,
-                Payload::Chat(ChatPayload::JoinGroup {
-                    chat_id: group,
-                    add_member_operation_hash: p2panda::Hash::digest(b"none"),
-                }),
-                None,
-            )
+            .publish(inbox, invitation_to(group), None)
             .await
             .unwrap();
 
         assert!(!alice.subscribed_spaces().await.unwrap().contains(&group));
-    }
-
-    #[tokio::test(flavor = "multi_thread")]
-    async fn agent_introduction_on_an_inbox_is_ignored() {
-        let alice = node().await;
-        let inbox = advertised_inbox(&alice).await;
-        let (device, agent) = stranger();
-
-        alice
-            .publish(inbox, introduce(device, agent), None)
-            .await
-            .unwrap();
-
-        assert_eq!(alice.lookup_contact(device).await.unwrap(), None);
-        assert!(alice.get_groups().await.unwrap().is_empty());
-    }
-
-    /// Only the creation of a group chat introduces agents, and it is what
-    /// lists the chat as a group. A direct chat must stay one whatever its
-    /// members write into it.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn agent_introduction_in_a_direct_chat_is_ignored() {
-        let alice = node().await;
-        let (chat, _) = alice
-            .create_and_register_space(SpaceRole::DirectChat)
-            .await
-            .unwrap();
-        let (device, agent) = stranger();
-
-        alice
-            .publish(chat, introduce(device, agent), None)
-            .await
-            .unwrap();
-
-        assert_eq!(alice.lookup_contact(device).await.unwrap(), None);
-        assert!(alice.get_groups().await.unwrap().is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -135,14 +86,7 @@ mod tests {
         let group = ChatId::random();
 
         alice
-            .publish(
-                chat,
-                Payload::Chat(ChatPayload::JoinGroup {
-                    chat_id: group,
-                    add_member_operation_hash: p2panda::Hash::digest(b"none"),
-                }),
-                None,
-            )
+            .publish(chat, invitation_to(group), None)
             .await
             .unwrap();
 
@@ -202,14 +146,14 @@ mod tests {
         let alice = node().await;
         let inbox = Topic::inbox();
         alice.initialize_stream(*inbox).await.unwrap();
-        let (device, agent) = stranger();
+        let group = ChatId::random();
 
         alice
-            .publish(inbox, introduce(device, agent), None)
+            .publish(inbox, invitation_to(group), None)
             .await
             .unwrap();
 
-        assert_eq!(alice.lookup_contact(device).await.unwrap(), None);
+        assert!(!alice.subscribed_spaces().await.unwrap().contains(&group));
     }
 
     /// The role a space was first subscribed with stands: an invitation that

@@ -543,11 +543,12 @@ async fn a_preaccept_log_only_carries_what_a_person_writes() {
     let alice = node(&mailbox, "alice").await;
     let bobbi = node(&mailbox, "bobbi").await;
     let chat = request_contact(&bobbi, &alice).await;
-    let agents = [(bobbi.device_id(), alice.agent_id())].into();
-    bobbi
-        .publish_chat_raw(chat, ChatPayload::IntroduceAgents { agents })
-        .await
-        .unwrap();
+    let group = ChatId::random();
+    let invitation = ChatPayload::JoinGroup {
+        chat_id: group,
+        add_member_operation_hash: p2panda::Hash::digest(b"none"),
+    };
+    bobbi.publish_chat_raw(chat, invitation).await.unwrap();
     bobbi.send_message_raw(chat, "hello".into()).await.unwrap();
 
     wait_for_messages(&alice, chat, &["hello"]).await;
@@ -555,14 +556,7 @@ async fn a_preaccept_log_only_carries_what_a_person_writes() {
         alice.lookup_contact(bobbi.device_id()).await.unwrap(),
         Some(bobbi.agent_id())
     );
-    assert!(
-        !alice
-            .projection
-            .get_group_chat_ids()
-            .await
-            .unwrap()
-            .contains(&chat)
-    );
+    assert!(!alice.subscribed_spaces().await.unwrap().contains(&group));
 }
 
 /// What the deletes `author` published into the space target, as the

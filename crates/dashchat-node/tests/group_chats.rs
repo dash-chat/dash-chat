@@ -1405,9 +1405,15 @@ async fn test_member_removed_while_offline_after_admins_took_turns() {
         .add_group_member(chat_id, *danny.device_id(), Access::write())
         .await
         .unwrap();
-    poll.consistency([&alice, &cammy], &[chat_id.into()])
-        .await
-        .unwrap();
+    poll.wait_for(|| async {
+        let members = cammy.get_group_members(chat_id).await.unwrap();
+        members
+            .contains(&(danny.device_id(), Access::write()))
+            .then_some(())
+            .ok_or("cammy has not processed danny's admission yet")
+    })
+    .await
+    .unwrap();
     cammy
         .remove_group_member(chat_id, *danny.device_id())
         .await
