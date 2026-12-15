@@ -1405,11 +1405,12 @@ async fn test_member_removed_while_offline_after_admins_took_turns() {
         .add_group_member(chat_id, *danny.device_id(), Access::write())
         .await
         .unwrap();
+    // Cammy is introduced to danny once her space has taken in his
+    // admission, which is later than her group state listing him.
     poll.wait_for(|| async {
-        let members = cammy.get_group_members(chat_id).await.unwrap();
-        members
-            .contains(&(danny.device_id(), Access::write()))
-            .then_some(())
+        let introduced = cammy.lookup_contact(danny.device_id()).await.unwrap();
+        introduced
+            .map(|_| ())
             .ok_or("cammy has not processed danny's admission yet")
     })
     .await
