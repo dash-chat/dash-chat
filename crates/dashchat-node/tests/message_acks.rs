@@ -40,7 +40,9 @@ async fn ack_maps_authored_by(
         .unwrap()
     {
         let Ok(Some(body)) = op.body else { continue };
-        if let Ok(Payload::Chat(ChatPayload::MessageAck { acks })) = Payload::try_from_body(&body) {
+        if let Ok(Payload::Chat(ChatPayload::MessageAck { acks })) =
+            node.decode_payload(chat.into(), &body).await
+        {
             maps.push(acks);
         }
     }
@@ -181,7 +183,7 @@ async fn acks_are_delta_encoded_and_never_cascade() {
             {
                 let Ok(Some(body)) = op.body else { continue };
                 if let Ok(Payload::Chat(ChatPayload::MessageAck { .. })) =
-                    Payload::try_from_body(&body)
+                    alice.decode_payload(chat.into(), &body).await
                 {
                     hashes.push(op.header.hash());
                 }

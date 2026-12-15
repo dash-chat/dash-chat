@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::chat::ChatId;
 use crate::topic::{Topic, kind};
 use crate::{
-    AgentId, AsBody, Cbor, ChatMessageContent, ChatReaction, DeviceId, OpReference, Sealed, Secret,
+    AgentId, Cbor, ChatMessageContent, ChatReaction, DeviceId, OpReference, Sealed, Secret,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -87,7 +87,7 @@ pub enum InboxPlaintext {
     /// inbox (see [`crate::topic::preaccept_log_path`]), since the chat has no
     /// space yet.
     Preaccept {
-        /// The [`Payload::Chat`] exactly as the sender encoded it, so that it
+        /// The [`crate::DirectChatAction`] exactly as the sender encoded it, so that it
         /// keeps its [`OpReference`] once republished into the space.
         #[serde(with = "serde_bytes")]
         payload: Vec<u8>,
@@ -304,9 +304,6 @@ pub enum Payload {
     /// No other person sees these.
     DeviceGroup(DeviceGroupPayload),
 }
-
-impl Cbor for Payload {}
-impl AsBody for Payload {}
 
 impl From<InboxPayload> for Payload {
     fn from(payload: InboxPayload) -> Self {

@@ -697,7 +697,7 @@ fn stable_notification_id(id_bytes: &[u8]) -> anyhow::Result<i32> {
 #[cfg(test)]
 mod tests {
     use dashchat_node::testing::{PollConfig, TestMailbox, TestNode};
-    use dashchat_node::{AddContactResult, AsBody, ChatId, NodeConfig, Profile};
+    use dashchat_node::{AddContactResult, ChatId, NodeConfig, Profile};
     use p2panda::operation::LogId;
 
     use super::*;
@@ -714,7 +714,10 @@ mod tests {
             .into_iter()
             .find(|op| op.hash == header.hash());
         let payload = match op {
-            Some(op) => Payload::try_from_body(&op.body.unwrap().unwrap()).unwrap(),
+            Some(op) => node
+                .decode_payload(chat.into(), &op.body.unwrap().unwrap())
+                .await
+                .unwrap(),
             None => preaccept_payload(node, chat, &header).await,
         };
         (header, payload)
@@ -998,7 +1001,10 @@ mod tests {
             .await
             .unwrap()
             .swap_remove(index);
-        let payload = Payload::try_from_body(&op.body.unwrap().unwrap()).unwrap();
+        let payload = node
+            .decode_payload(inbox, &op.body.unwrap().unwrap())
+            .await
+            .unwrap();
         (op.header, payload)
     }
 

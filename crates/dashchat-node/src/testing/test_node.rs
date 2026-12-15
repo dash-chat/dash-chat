@@ -12,6 +12,8 @@ use tokio::sync::{Mutex, mpsc::Receiver};
 
 use mailbox_client::MailboxClient;
 
+use crate::stores::{SpaceRole, TopicRole};
+
 use crate::{
     AgentId, ChatId, DeviceGroupPayload, NodeConfig, Notification, Payload, Profile,
     ReportContactPayload,
@@ -174,7 +176,11 @@ impl TestNode {
         // FIXME: use all local device IDs
         let ids = self
             .op_store
-            .get_interleaved_logs(self.device_group_topic().into(), vec![self.device_id()])
+            .get_interleaved_logs(
+                self.device_group_topic().into(),
+                TopicRole::Space(SpaceRole::DeviceGroup),
+                vec![self.device_id()],
+            )
             .await?
             .into_iter()
             .filter_map(|(_, payload)| match payload {
@@ -190,7 +196,11 @@ impl TestNode {
     pub async fn get_contact_reports(&self) -> anyhow::Result<Vec<ReportContactPayload>> {
         let reports = self
             .op_store
-            .get_interleaved_logs(self.device_group_topic().into(), vec![self.device_id()])
+            .get_interleaved_logs(
+                self.device_group_topic().into(),
+                TopicRole::Space(SpaceRole::DeviceGroup),
+                vec![self.device_id()],
+            )
             .await?
             .into_iter()
             .filter_map(|(_, payload)| match payload {
@@ -206,7 +216,11 @@ impl TestNode {
     pub async fn get_rejected_contact_requests(&self) -> anyhow::Result<Vec<AgentId>> {
         let ids = self
             .op_store
-            .get_interleaved_logs(self.device_group_topic().into(), vec![self.device_id()])
+            .get_interleaved_logs(
+                self.device_group_topic().into(),
+                TopicRole::Space(SpaceRole::DeviceGroup),
+                vec![self.device_id()],
+            )
             .await?
             .into_iter()
             .filter_map(|(_, payload)| match payload {
