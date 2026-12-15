@@ -15,8 +15,9 @@ use crate::OpReference;
 use crate::forward_edit_closure;
 use crate::node::publish::warn_if_slow;
 use crate::node::streams::{ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain};
-use crate::stores::{BadUseOfNode, ProjectionError, TombstoneReason};
+use crate::stores::{BadUseOfNode, InboxRole, ProjectionError, TombstoneReason};
 use crate::topic::AutoRegisteredTopic;
+use crate::{AcceptedChatAction, ContactExchangeOp, DirectChatAction, ScopedOp};
 
 use super::*;
 
@@ -519,8 +520,8 @@ impl Node {
         self.register_bootstrap(operation, source).await?;
         let header = operation.processed().header();
 
-        let Some(payload) = self.payload_in_scope(operation).await? else {
-            tracing::info!(op = ?operation.id().aliased(), "operation does not fit its topic");
+        let Some(op) = self.classify(operation).await? else {
+            tracing::info!(op = ?operation.id().aliased(), "operation is out of scope");
             return Ok(());
         };
 
@@ -531,7 +532,7 @@ impl Node {
             .reduce(
                 self.agent_id(),
                 operation,
-                &payload,
+                &op,
                 BadUseOfNode::from(self.clone()),
             )
             .await
@@ -560,14 +561,10 @@ impl Node {
 
         // A preaccept operation is processed as the chat operation it carries,
         // in the direct chat it was written for.
-        let preaccept = self.preaccept_op(operation, &payload).await?;
-        let topic = match &preaccept {
-            Some(op) => self.projection.current_chat_id(op.chat_id).await?.into(),
-            None => operation.topic(),
+        let topic = match &op {
+            ScopedOp::Preaccept(op) => self.projection.current_chat_id(op.chat_id).await?.into(),
+            _ => operation.topic(),
         };
-        let preaccept_peer = preaccept.as_ref().map(|op| op.peer);
-        let preaccept_payload = preaccept.map(|op| Payload::Chat(op.payload));
-        let is_preaccept = preaccept_payload.is_some();
 
         // If a receiver is processing this, the tombstone may have been processed prior,
         // so we want to drop the payload now and not process it.
@@ -579,148 +576,24 @@ impl Node {
 
         let hash = operation.id();
         let author = DeviceId::from(operation.author());
-        let payload = preaccept_payload.as_ref().unwrap_or(&payload);
 
-        match &payload {
-            Payload::Chat(ChatPayload::JoinGroup { chat_id, .. }) => {
+        match &op {
+            ScopedOp::DirectChat(DirectChatAction::JoinGroup { chat_id, .. }) => {
                 self.join_chat_group(*chat_id)
                     .await
                     .context("failed to join group from invitation")?;
             }
 
-            Payload::Inbox(sealed) => {
-                let topic_id = TopicId::from(topic);
-                let all_advertised_topics = self.local_store.get_advertised_inbox_topics().await?;
-                let is_advertised_topic =
-                    all_advertised_topics.iter().any(|it| *it.topic == topic_id);
-                let is_reply = self
-                    .local_store
-                    .get_reply_inbox_topics()
+            ScopedOp::ContactExchange(exchange) => {
+                if !self
+                    .process_contact_exchange(topic, author, exchange)
                     .await?
-                    .iter()
-                    .any(|it| *it.topic == topic_id);
-                if !is_advertised_topic && !is_reply && author != self.device_id() {
-                    // not for me (e.g. another scanner's request on a shared
-                    // advertised inbox we only synced as an intermediary): ignore.
-                    return Ok(());
-                }
-                let Some(invitation) = self.open_inbox(topic_id, header, sealed) else {
-                    return Ok(());
-                };
-                match &invitation {
-                    InboxPlaintext::ContactRequest { keybundle, .. } => {
-                        // A request arrived on our advertised inbox. Perform no
-                        // network side-effects (bootstrap registration) and
-                        // disclose nothing about us until the user explicitly
-                        // accepts (see `accept_contact`). This
-                        // keeps an unsolicited request — e.g. anyone scanning a
-                        // shared QR — from amplifying our resources or handing our
-                        // profile to every scanner. The request is signed by the
-                        // scanner's device key (author), so we map that device to
-                        // the requester's agent_id directly rather than trusting
-                        // the embedded QR code's agent_id.
-                        if is_advertised_topic && author != self.device_id() {
-                            self.save_keybundle(keybundle.clone()).await?;
-                        }
-                        // Mutual add: each of us requested the other in time.
-                        // Neither request accepts the other by itself. One of
-                        // us two answers the other's with a
-                        // `ContactRequestAccept` without waiting for a manual
-                        // tap, which creates the space, and that message is
-                        // what accepts the chat, on both sides. Whichever of
-                        // the two requests we process second gets us here. A
-                        // read-only node (the push extension) leaves this to
-                        // the app.
-                        let peer = self.sealed_peer(topic_id, author, sealed)?;
-                        self.answer_crossed_requests_with(peer).await?;
-                    }
-                    InboxPlaintext::ContactRequestAccept { keybundle, .. } => {
-                        // The op must arrive on our private reply topic and be
-                        // signed by the device whose QR we scanned. Verifying
-                        // Verifying author == expected_ack_author prevents a
-                        // third party from injecting a spoofed ack with
-                        // an attacker-chosen agent_id/profile.
-                        if is_reply && author != self.device_id() {
-                            let expected = self
-                                .local_store
-                                .get_reply_inbox_expected_ack_author(topic_id)
-                                .await?;
-                            if expected.as_ref() != Some(&author) {
-                                tracing::warn!(
-                                    ?author,
-                                    ?expected,
-                                    "ContactRequestAccept author does not match expected; ignoring"
-                                );
-                                return Ok(());
-                            }
-
-                            self.save_keybundle(keybundle.clone()).await?;
-                        }
-                    }
-                }
-            }
-
-            Payload::Chat(ChatPayload::Message(m)) => {
-                // Mirror the author-side reply validation, but only for
-                // observability: an invalid reply annotation is ignored at
-                // render time (the frontend applies the same rules), while the
-                // message carrying it is still processed and shown.
-                if let Some(reply) = m.reply() {
-                    let chat_id = ChatId::from_topic_id(topic);
-                    self.warn_if_reply_invalid(chat_id, hash, reply).await?;
-                }
-
-                // Nothing is fetched for someone whose request we have not
-                // accepted; the copy they publish into the space afterwards
-                // gets here again.
-                let from_stranger = is_preaccept && author != self.device_id();
-                if let (Some(media), Some(blob_sync), false) =
-                    (m.media(), &self.blob_sync, from_stranger)
                 {
-                    self.blob_decrypt_index.insert_blobs(topic.into(), media);
-                    for item in media.iter() {
-                        blob_sync
-                            .add_to_fetch_pool(topic.into(), author, hash, item.hash())
-                            .await?;
-                    }
-                }
-            }
-
-            Payload::Chat(ChatPayload::EditMessage { target, .. }) => {
-                // Mirror the author-side validation: an edit that breaks the
-                // linear-chain / authorship / window rules is ignored (not
-                // forwarded to the frontend) with a warning.
-                let chat_id = ChatId::from_topic_id(topic);
-                let Some(target) = self.resolve_op_reference(chat_id, target).await? else {
-                    warn!(op = ?hash.aliased(), "ignoring edit of an unknown message");
-                    return Ok(());
-                };
-                let valid_ops = self.valid_chat_ops(chat_id).await?;
-                let edit_ts: u64 = operation.processed().header().extensions.timestamp().into();
-                let candidate = EditCandidate {
-                    target,
-                    editor: author,
-                    timestamp: edit_ts,
-                    self_hash: Some(hash),
-                };
-                if let Err(err) = candidate.validate(&valid_ops) {
-                    warn!(?err, op = ?hash.aliased(), "ignoring invalid edit message");
                     return Ok(());
                 }
             }
 
-            Payload::Chat(ChatPayload::DeleteMessage { targets }) => {
-                // Enforce the tombstones the projection just recorded, dropping
-                // the targets' payloads. The delete op's *own* payload is only a
-                // list of references (nothing sensitive), so we fall through to
-                // `notify_payload` below: the frontend needs it to learn which
-                // messages were deleted and render their placeholders.
-                for target in targets {
-                    self.enforce_tombstones(topic, target).await?;
-                }
-            }
-
-            Payload::DeviceGroup(DeviceGroupPayload::DeleteForMe(delete)) => {
+            ScopedOp::DeviceGroup(DeviceGroupPayload::DeleteForMe(delete)) => {
                 // Drop the payloads referenced by the delete.
                 //
                 // Unlike `DeleteForEveryone`, a `DeleteForMe` op is never shared with the
@@ -743,30 +616,89 @@ impl Node {
                 }
             }
 
-            Payload::Chat(ChatPayload::MessageAck { .. }) => {
-                // Already folded into the projection by `reduce`; deliberately
-                // never marks the topic dirty below, or two online peers would
-                // ack each other's acks forever.
-            }
-
-            _ => {
-                // Nothing to do.
-            }
+            _ => {}
         }
 
-        if let Payload::Chat(chat_payload) = &payload {
-            if !matches!(chat_payload, ChatPayload::MessageAck { .. })
-                && author != self.device_id()
-                && !is_preaccept
-            {
-                self.mark_ack_topic_dirty(ChatId::from_topic_id(topic));
+        match op.chat_action() {
+            Some(ChatAction::Message(m)) => {
+                // Mirror the author-side reply validation, but only for
+                // observability: an invalid reply annotation is ignored at
+                // render time (the frontend applies the same rules), while the
+                // message carrying it is still processed and shown.
+                if let Some(reply) = m.reply() {
+                    let chat_id = ChatId::from_topic_id(topic);
+                    self.warn_if_reply_invalid(chat_id, hash, reply).await?;
+                }
+
+                // Nothing is fetched for someone whose request we have not
+                // accepted; the copy they publish into the space afterwards
+                // gets here again.
+                let from_stranger =
+                    matches!(op, ScopedOp::Preaccept(_)) && author != self.device_id();
+                if let (Some(media), Some(blob_sync), false) =
+                    (m.media(), &self.blob_sync, from_stranger)
+                {
+                    self.blob_decrypt_index.insert_blobs(topic.into(), media);
+                    for item in media.iter() {
+                        blob_sync
+                            .add_to_fetch_pool(topic.into(), author, hash, item.hash())
+                            .await?;
+                    }
+                }
             }
+
+            Some(ChatAction::EditMessage { target, .. }) => {
+                // Mirror the author-side validation: an edit that breaks the
+                // linear-chain / authorship / window rules is ignored (not
+                // forwarded to the frontend) with a warning.
+                let chat_id = ChatId::from_topic_id(topic);
+                let Some(target) = self.resolve_op_reference(chat_id, target).await? else {
+                    warn!(op = ?hash.aliased(), "ignoring edit of an unknown message");
+                    return Ok(());
+                };
+                let valid_ops = self.valid_chat_ops(chat_id).await?;
+                let edit_ts: u64 = operation.processed().header().extensions.timestamp().into();
+                let candidate = EditCandidate {
+                    target,
+                    editor: author,
+                    timestamp: edit_ts,
+                    self_hash: Some(hash),
+                };
+                if let Err(err) = candidate.validate(&valid_ops) {
+                    warn!(?err, op = ?hash.aliased(), "ignoring invalid edit message");
+                    return Ok(());
+                }
+            }
+
+            Some(ChatAction::DeleteMessage { targets }) => {
+                // Enforce the tombstones the projection just recorded, dropping
+                // the targets' payloads. The delete op's *own* payload is only a
+                // list of references (nothing sensitive), so we fall through to
+                // `notify_payload` below: the frontend needs it to learn which
+                // messages were deleted and render their placeholders.
+                for target in targets {
+                    self.enforce_tombstones(topic, target).await?;
+                }
+            }
+
+            Some(ChatAction::Reaction(_)) | None => {}
+        }
+
+        // An ack never marks the topic dirty, or two online peers would ack
+        // each other's acks forever.
+        let in_chat_space = matches!(op, ScopedOp::DirectChat(_) | ScopedOp::GroupChat(_));
+        let is_ack = matches!(
+            op.accepted_chat_action(),
+            Some(AcceptedChatAction::MessageAck { .. })
+        );
+        if in_chat_space && !is_ack && author != self.device_id() {
+            self.mark_ack_topic_dirty(ChatId::from_topic_id(topic));
         }
 
         // An operation written in a preaccept log may need replaying.
-        let replay_peer = match preaccept_peer {
-            Some(peer) => Some(peer),
-            None => self.replayed_message_author(topic, author).await?,
+        let replay_peer = match &op {
+            ScopedOp::Preaccept(op) => Some(op.peer),
+            _ => self.replayed_message_author(topic, author).await?,
         };
         if let Some(peer) = replay_peer {
             self.spawn_preaccept_replay(peer);
@@ -781,10 +713,73 @@ impl Node {
         // processing resulted in an error. It might be required that the frontend is also
         // informed of any errors or these events are not even forwarded.
 
-        self.notify_payload(topic, &operation.processed().header(), &payload)
+        self.notify_payload(topic, &operation.processed().header(), &op.payload())
             .await?;
 
         Ok(())
+    }
+
+    /// What follows from a contact request or acceptance the projection took
+    /// in. Returns whether the frontend is to be told of it.
+    async fn process_contact_exchange(
+        &self,
+        topic: TopicId,
+        author: DeviceId,
+        exchange: &ContactExchangeOp,
+    ) -> anyhow::Result<bool> {
+        let is_advertised_topic = exchange.role == InboxRole::Advertised;
+        let is_reply = exchange.role == InboxRole::Reply;
+        if !is_advertised_topic && !is_reply && author != self.device_id() {
+            // not for me (e.g. another scanner's request on a shared
+            // advertised inbox we only synced as an intermediary): ignore.
+            return Ok(false);
+        }
+        match &exchange.message {
+            InboxPlaintext::ContactRequest { keybundle, .. } => {
+                // A request arrived on our advertised inbox. Perform no
+                // network side-effects (bootstrap registration) and
+                // disclose nothing about us until the user explicitly
+                // accepts (see `accept_contact`). This
+                // keeps an unsolicited request — e.g. anyone scanning a
+                // shared QR — from amplifying our resources or handing our
+                // profile to every scanner.
+                if is_advertised_topic && author != self.device_id() {
+                    self.save_keybundle(keybundle.clone()).await?;
+                }
+                // Mutual add: each of us requested the other in time.
+                // Neither request accepts the other by itself. One of
+                // us two answers the other's with a
+                // `ContactRequestAccept` without waiting for a manual
+                // tap, which creates the space, and that message is
+                // what accepts the chat, on both sides. Whichever of
+                // the two requests we process second gets us here. A
+                // read-only node (the push extension) leaves this to
+                // the app.
+                self.answer_crossed_requests_with(exchange.peer).await?;
+            }
+            InboxPlaintext::ContactRequestAccept { keybundle, .. } => {
+                // The op must arrive on our private reply topic and be
+                // signed by the device whose QR we scanned, so that a
+                // third party can't inject a spoofed acceptance.
+                if is_reply && author != self.device_id() {
+                    let expected = self
+                        .local_store
+                        .get_reply_inbox_expected_ack_author(topic)
+                        .await?;
+                    if expected.as_ref() != Some(&author) {
+                        tracing::warn!(
+                            ?author,
+                            ?expected,
+                            "ContactRequestAccept author does not match expected; ignoring"
+                        );
+                        return Ok(false);
+                    }
+
+                    self.save_keybundle(keybundle.clone()).await?;
+                }
+            }
+        }
+        Ok(true)
     }
 
     async fn register_bootstrap(

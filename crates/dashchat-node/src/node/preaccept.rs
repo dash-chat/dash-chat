@@ -1,18 +1,9 @@
-use p2panda::streams::ProcessedOperation;
-use p2panda_core::cbor::decode_cbor;
+use p2panda_core::cbor::{decode_cbor, encode_cbor};
 
+use crate::PreacceptOp;
 use crate::stores::PreacceptLog;
 
 use super::*;
-
-/// A chat operation read from a preaccept log.
-pub(crate) struct PreacceptOp {
-    /// The id the direct chat goes by until its request is accepted.
-    pub chat_id: ChatId,
-    /// The other party of the direct chat.
-    pub peer: DeviceId,
-    pub payload: ChatPayload,
-}
 
 impl Node {
     /// Publish a chat operation: into the chat's space or, in a direct chat
@@ -96,27 +87,10 @@ impl Node {
             .await
     }
 
-    /// The chat operation `operation` carries, if it sits in a preaccept log
-    /// between us and someone else.
-    pub(crate) async fn preaccept_op(
-        &self,
-        operation: &ProcessedOperation<WireBody>,
-        payload: &Payload,
-    ) -> anyhow::Result<Option<PreacceptOp>> {
-        let Payload::Inbox(sealed) = payload else {
-            return Ok(None);
-        };
-        let header = operation.processed().header();
-        self.open_preaccept(
-            operation.topic(),
-            DeviceId::from(operation.author()),
-            header.extensions.log_id().into(),
-            sealed,
-        )
-        .await
-    }
-
-    async fn open_preaccept(
+    /// The chat operation `sealed` carries, if `log_id` is the preaccept
+    /// log `author` writes on the inbox `topic` and we are one of its two
+    /// parties.
+    pub(super) async fn open_preaccept(
         &self,
         topic: TopicId,
         author: DeviceId,
@@ -134,12 +108,11 @@ impl Node {
         let Ok(action) = self.open_sealed_payload(topic, author, &action) else {
             return Ok(None);
         };
-        let payload = ChatPayload::from(action);
         let peer = self.sealed_peer(topic, author, sealed)?;
         Ok(Some(PreacceptOp {
             chat_id: crate::pending_direct_chat_id(self.device_id(), peer),
             peer,
-            payload,
+            action,
         }))
     }
 
@@ -176,7 +149,7 @@ impl Node {
                     None => false,
                 };
                 if !replayed {
-                    ops.push((header, Some(op.payload)));
+                    ops.push((header, Some(op.action.into())));
                 }
             }
         }
@@ -224,9 +197,7 @@ impl Node {
         header: &Header,
         op: &PreacceptOp,
     ) -> anyhow::Result<bool> {
-        let Some(action) = op.payload.chat_action_bytes()? else {
-            return Ok(false);
-        };
+        let action = encode_cbor(&op.action)?;
         let reference = OpReference::content_v2(
             DeviceId::from(header.verifying_key),
             header.extensions.timestamp().into(),
@@ -313,7 +284,8 @@ impl Node {
         header: &Header,
         op: PreacceptOp,
     ) -> anyhow::Result<()> {
-        let body = Payload::Chat(op.payload).to_wire(TopicRole::Space(SpaceRole::DirectChat))?;
+        let body =
+            Payload::Chat(op.action.into()).to_wire(TopicRole::Space(SpaceRole::DirectChat))?;
         let process_fut = Box::pin(self.streams.republish(
             space.into(),
             body,
