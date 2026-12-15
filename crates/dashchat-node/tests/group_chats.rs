@@ -362,7 +362,10 @@ async fn test_group_chat_space_survives_restart() {
         .await;
 
     // Fails with `NotASpace` if the restart opened the chat as a plain stream.
-    alice.join_space(chat_id).await.unwrap();
+    alice
+        .join_space(chat_id, stores::SpaceRole::GroupChat)
+        .await
+        .unwrap();
 
     alice
         .send_message_raw(chat_id, "after restart".into())

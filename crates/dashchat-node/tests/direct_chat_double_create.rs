@@ -36,8 +36,14 @@ async fn test_both_sides_create_direct_chat_space() {
         (GroupMember::Individual(*alice.device_id()), Access::write()),
         (GroupMember::Individual(*bobbi.device_id()), Access::write()),
     ];
-    alice.create_space_at(topic, members.clone()).await.unwrap();
-    bobbi.create_space_at(topic, members).await.unwrap();
+    alice
+        .create_space_at(topic, stores::SpaceRole::DirectChat, members.clone())
+        .await
+        .unwrap();
+    bobbi
+        .create_space_at(topic, stores::SpaceRole::DirectChat, members)
+        .await
+        .unwrap();
 
     let before = (
         alice

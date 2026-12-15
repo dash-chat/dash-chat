@@ -6,6 +6,7 @@ mod profile;
 pub(crate) mod publish;
 mod report;
 pub(crate) mod streams;
+mod topic_roles;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -54,7 +55,9 @@ use crate::chat::{
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
 use crate::payload::{ChatPayload, InboxPlaintext, Payload};
-use crate::stores::{LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation};
+use crate::stores::{
+    InboxRole, LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation, SpaceRole, TopicRole,
+};
 use crate::topic::{Topic, TopicId, kind};
 use crate::{
     AgentId, AsBody, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupId,
@@ -663,13 +666,13 @@ impl Node {
             &self.device_id(),
             Utc::now() + self.config.contact_code_expiry,
         );
-        self.initialize_stream(*inbox_topic.topic)
-            .await
-            .map_err(|err| crate::Error::InitializeTopic(format!("{err}")))?;
         self.local_store
             .add_active_inbox_topic(inbox_topic.clone())
             .await
             .map_err(|err| crate::Error::AddActiveInbox(format!("{err}")))?;
+        self.initialize_stream(*inbox_topic.topic)
+            .await
+            .map_err(|err| crate::Error::InitializeTopic(format!("{err}")))?;
 
         let profile_name = self
             .my_profile()
@@ -1000,7 +1003,7 @@ impl Node {
     /// we are accepting, with the two of us in it as equals.
     async fn create_direct_chat_space(&self, peer: DeviceId) -> anyhow::Result<DirectChatId> {
         self.keybundle_of(peer).await?;
-        let (chat_id, _) = self.create_space(vec![]).await?;
+        let (chat_id, _) = self.create_space(SpaceRole::DirectChat, vec![]).await?;
         let space = self.streams.space(chat_id.into()).await?;
         self.add_member_to_space(&space, *peer, AccessLevel::Write)
             .await?;
@@ -1088,7 +1091,9 @@ impl Node {
             .map(|(verifying_key, access)| (GroupMember::Individual(verifying_key), access))
             .collect();
 
-        let (chat_id, added) = self.create_space(initial_members).await?;
+        let (chat_id, added) = self
+            .create_space(SpaceRole::GroupChat, initial_members)
+            .await?;
         tracing::info!(
             me = ?self.device_id().aliased(),
             chat_id = ?chat_id.aliased(),
@@ -1119,18 +1124,20 @@ impl Node {
     /// than us, the hash of the operation that admits it.
     async fn create_space(
         &self,
+        role: SpaceRole,
         initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
     ) -> anyhow::Result<(ChatId, BTreeMap<DeviceId, Hash>)> {
         // Boxed: p2panda's space futures are large enough to overflow the stack when
         // inlined into every caller up the chain.
-        Box::pin(self.create_space_unboxed(initial_members)).await
+        Box::pin(self.create_space_unboxed(role, initial_members)).await
     }
 
     async fn create_space_unboxed(
         &self,
+        role: SpaceRole,
         initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
     ) -> anyhow::Result<(ChatId, BTreeMap<DeviceId, Hash>)> {
-        let (chat_id, space) = self.create_and_register_space().await?;
+        let (chat_id, space) = self.create_and_register_space(role).await?;
         let added = self
             .add_initial_members(chat_id, &space, initial_members)
             .await?;
@@ -1143,9 +1150,10 @@ impl Node {
     pub async fn create_space_at(
         &self,
         chat_id: ChatId,
+        role: SpaceRole,
         initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
     ) -> anyhow::Result<()> {
-        let (chat_id, space) = Box::pin(self.create_and_register_space_at(chat_id)).await?;
+        let (chat_id, space) = Box::pin(self.create_and_register_space_at(chat_id, role)).await?;
         Box::pin(self.add_initial_members(chat_id, &space, initial_members)).await?;
         Ok(())
     }
@@ -1435,13 +1443,13 @@ impl Node {
     #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, parent = None, fields(me = ?self.device_id().aliased())))]
     pub async fn join_chat_group(&self, chat_id: ChatId) -> anyhow::Result<()> {
         tracing::info!(?chat_id, "joined group");
-        self.join_space(chat_id).await?;
+        self.join_space(chat_id, SpaceRole::GroupChat).await?;
         Ok(())
     }
 
-    pub async fn join_space(&self, chat_id: ChatId) -> anyhow::Result<()> {
+    pub async fn join_space(&self, chat_id: ChatId, role: SpaceRole) -> anyhow::Result<()> {
         tracing::info!(?chat_id, "joined space");
-        self.register_and_join_space(chat_id).await?;
+        self.register_and_join_space(chat_id, role).await?;
         self.join_presence(chat_id).await?;
         Ok(())
     }
@@ -2303,6 +2311,17 @@ impl Node {
         // // XXX: need sleep a little more for all the messages to be processed
         // tokio::time::sleep(std::time::Duration::from_millis(3000)).await;
 
+        // Our request lives only on this (possibly shared) inbox, so we keep
+        // serving it across restarts — but only until the owner accepts or the
+        // first restart after the code expires, not for good like the owner does.
+        // TODO: make this more private. Rejoining the inbox's gossip overlay
+        // shows us to (and syncs us the requests of) everyone else who scanned
+        // the same QR; sync the topic only with its owner's node instead, and
+        // drop the other scanners' requests we synced meanwhile.
+        self.local_store
+            .add_requested_inbox_topic(inbox_topic.clone(), contact.device_pubkey)
+            .await
+            .map_err(|e| Error::AddActiveInbox(format!("{e}")))?;
         self.initialize_stream(*inbox_topic.topic)
             .await
             .map_err(|e| Error::InitializeTopic(e.to_string()))?;
@@ -2319,14 +2338,13 @@ impl Node {
             expires_at: Utc::now() + self.config.contact_code_expiry,
         };
 
-        self.initialize_stream(*reply_inbox.topic)
-            .await
-            .map_err(|e| Error::InitializeTopic(e.to_string()))?;
-
         self.local_store
             .add_reply_inbox_topic(reply_inbox.clone(), contact.device_pubkey)
             .await
             .map_err(|e| Error::AddActiveInbox(format!("{e}")))?;
+        self.initialize_stream(*reply_inbox.topic)
+            .await
+            .map_err(|e| Error::InitializeTopic(e.to_string()))?;
         let Some(profile) = self
             .my_profile()
             .await
@@ -2365,18 +2383,6 @@ impl Node {
         self.publish_contact_exchange(inbox_topic.topic, request)
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-
-        // Our request lives only on this (possibly shared) inbox, so we keep
-        // serving it across restarts — but only until the owner accepts or the
-        // first restart after the code expires, not for good like the owner does.
-        // TODO: make this more private. Rejoining the inbox's gossip overlay
-        // shows us to (and syncs us the requests of) everyone else who scanned
-        // the same QR; sync the topic only with its owner's node instead, and
-        // drop the other scanners' requests we synced meanwhile.
-        self.local_store
-            .add_requested_inbox_topic(inbox_topic.clone(), contact.device_pubkey)
-            .await
-            .map_err(|e| Error::AddActiveInbox(format!("{e}")))?;
 
         // Record a pending request in our own device group so the UI can show a
         // placeholder chat until the owner's ack arrives. Keyed on the owner's
@@ -2546,7 +2552,8 @@ impl Node {
     ) -> anyhow::Result<()> {
         let _completing = self.accept_completion.lock().await;
         if !self.accepted_contact_agent_ids().await?.contains(&agent_id) {
-            self.join_space(direct_chat_id).await?;
+            self.join_space(direct_chat_id, SpaceRole::DirectChat)
+                .await?;
             self.publish_add_contact(agent_id, peer, direct_chat_id)
                 .await?;
             // Our admission may have been processed before the contact was recorded.
@@ -2604,13 +2611,34 @@ impl Node {
                     && latest
                         .as_ref()
                         .is_none_or(|(ts, _)| op.header.extensions.timestamp() > *ts)
-                    && !self.local_store.is_known_inbox_topic(*reply_topic).await?
+                    && self.is_unanswered_reply_topic(reply_topic).await?
                 {
                     latest = Some((op.header.extensions.timestamp(), reply_topic));
                 }
             }
         }
         Ok(latest.map(|(_, reply_topic)| reply_topic))
+    }
+
+    /// Whether a contact request naming `reply_topic` still awaits our
+    /// answer there. One naming a topic we hold for something else is never
+    /// answered.
+    async fn is_unanswered_reply_topic(
+        &self,
+        reply_topic: Topic<kind::Inbox>,
+    ) -> anyhow::Result<bool> {
+        match self.local_store.topic_role(*reply_topic).await? {
+            None => Ok(true),
+            Some(TopicRole::Inbox(InboxRole::Accepted)) => {
+                let answered = self
+                    .op_store
+                    .get_log_heights(&reply_topic.into())
+                    .await?
+                    .contains_key(&self.device_id());
+                Ok(!answered)
+            }
+            Some(_) => Ok(false),
+        }
     }
 
     /// Reply to an incoming contact request by sending our profile to the
@@ -2631,6 +2659,14 @@ impl Node {
         else {
             return Ok(());
         };
+        let reply_inbox = InboxTopic {
+            topic: reply_topic,
+            expires_at: Utc::now() + self.config.contact_code_expiry,
+        };
+        self.local_store
+            .add_accepted_inbox_topic(reply_inbox, requester)
+            .await
+            .map_err(|e| Error::AddActiveInbox(format!("{e}")))?;
         self.initialize_stream(*reply_topic)
             .await
             .map_err(|e| Error::InitializeTopic(e.to_string()))?;
@@ -2653,25 +2689,6 @@ impl Node {
         self.publish_contact_exchange(reply_topic, accept)
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-        // Only once published: a saved reply topic is no longer answered, so
-        // saving it first would leave a retry after a failed publish silent.
-        if let Err(err) = self
-            .local_store
-            .add_accepted_inbox_topic(
-                InboxTopic {
-                    topic: reply_topic,
-                    expires_at: Utc::now() + self.config.contact_code_expiry,
-                },
-                requester,
-            )
-            .await
-        {
-            tracing::warn!(
-                requester = ?requester.aliased(),
-                ?err,
-                "failed to save the accepted inbox; it won't be served after a restart"
-            );
-        }
         Ok(())
     }
 
@@ -3040,7 +3057,7 @@ impl Node {
         // startup (with this device as its only member, for now) and rejoined
         // on every one, so publishes into it always find it subscribed.
         if let Err(err) = self
-            .register_and_join_space(self.device_group_topic())
+            .register_and_join_space(self.device_group_topic(), SpaceRole::DeviceGroup)
             .await
         {
             error!(?err, "failed to initialize the device group space");

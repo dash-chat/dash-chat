@@ -44,32 +44,70 @@ const DEVICE_GROUP_TOPIC_KEY: &str = "device_group_topic";
 ///
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
 #[repr(i64)]
-enum InboxRole {
+pub enum InboxRole {
     /// An inbox we advertise in our QR code and receive contact requests on.
     ///
     /// The QR creator's own inbox.
-    Advertised = 0,
+    Advertised = 0x20,
     /// A private inbox we minted while scanning someone's QR, used only to
     /// receive their `ContactRequestAccept`. Never pruned: a late acceptance —
     /// possibly of an older request, after a re-scan — is matched by topic
     /// whatever its expiry, so pruning one would strand that request.
     ///
     /// The QR scanner's own inbox.
-    Reply = 1,
-    /// A requester's private reply inbox that we published our
+    Reply = 0x21,
+    /// A requester's private reply inbox that we publish our
     /// `ContactRequestAccept` into. Kept subscribed across restarts until the
     /// code expires, so a requester that only reaches us directly can still
     /// sync it from us.
     ///
     /// The QR creator's subscription to the scanner's inbox.
-    Accepted = 2,
+    Accepted = 0x22,
     /// The advertised inbox of a device whose QR we scanned, where our
     /// `ContactRequest` lives. Restored at startup until they become a contact
     /// or the code expires, so a request that didn't sync before a restart still
     /// reaches them.
     ///
     /// The QR scanner's subscription to the creator's inbox.
-    Requested = 3,
+    Requested = 0x23,
+}
+
+/// The highest number a [`SpaceRole`] may take. Queries tell a space's row in
+/// `topics` by its role being no higher.
+const MAX_SPACE_ROLE: i64 = 0x1F;
+
+/// What a space we subscribed to is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[repr(i64)]
+pub enum SpaceRole {
+    DeviceGroup = 0x00,
+    DirectChat = 0x01,
+    GroupChat = 0x02,
+}
+
+/// What a topic we hold is for. Written before we subscribe to the topic,
+/// from what we were doing when we subscribed, and never from what is written
+/// to the topic: it decides which operations written there we act on. A
+/// topic keeps its role for as long as we hold it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TopicRole {
+    Space(SpaceRole),
+    Inbox(InboxRole),
+}
+
+impl TopicRole {
+    fn from_db(role: i64) -> anyhow::Result<Self> {
+        Ok(match role {
+            0x00 => Self::Space(SpaceRole::DeviceGroup),
+            0x01 => Self::Space(SpaceRole::DirectChat),
+            0x02 => Self::Space(SpaceRole::GroupChat),
+            0x20 => Self::Inbox(InboxRole::Advertised),
+            0x21 => Self::Inbox(InboxRole::Reply),
+            0x22 => Self::Inbox(InboxRole::Accepted),
+            0x23 => Self::Inbox(InboxRole::Requested),
+            other => anyhow::bail!("unknown topic role {other}"),
+        })
+    }
 }
 
 const MIGRATIONS: &[&str] = &[
@@ -77,13 +115,10 @@ const MIGRATIONS: &[&str] = &[
         key TEXT PRIMARY KEY,
         value BLOB NOT NULL
     )",
-    "CREATE TABLE IF NOT EXISTS subscribed_spaces (
-        topic_id BLOB PRIMARY KEY
-    )",
-    "CREATE TABLE IF NOT EXISTS active_inboxes (
+    "CREATE TABLE IF NOT EXISTS topics (
         topic_id BLOB NOT NULL PRIMARY KEY,
-        expires_at_nanos INTEGER NOT NULL,
-        role INTEGER NOT NULL DEFAULT 0,
+        role INTEGER NOT NULL,
+        expires_at_nanos INTEGER NULL,
         expected_ack_author BLOB NULL
     )",
     // unfetched_blob_hashes was superseded by mailboxes-manager's
@@ -185,7 +220,8 @@ impl LocalStore {
 
     pub async fn subscribed_spaces(&self) -> anyhow::Result<BTreeSet<TopicId>> {
         let rows: Vec<(Topic<kind::Untyped>,)> =
-            sqlx::query_as("SELECT topic_id FROM subscribed_spaces")
+            sqlx::query_as("SELECT topic_id FROM topics WHERE role <= ?")
+                .bind(MAX_SPACE_ROLE)
                 .fetch_all(&self.pool)
                 .await?;
         Ok(rows.into_iter().map(|(id,)| *id).collect())
@@ -194,12 +230,10 @@ impl LocalStore {
     /// Whether we subscribed to `topic` as a space rather than a plain stream.
     // TODO: consider newtypes/marker types for topics, moving this into the type system.
     pub async fn is_space(&self, topic: TopicId) -> anyhow::Result<bool> {
-        let row: Option<(i64,)> =
-            sqlx::query_as("SELECT 1 FROM subscribed_spaces WHERE topic_id = ?")
-                .bind(topic.as_bytes().to_vec())
-                .fetch_optional(&self.pool)
-                .await?;
-        Ok(row.is_some())
+        Ok(matches!(
+            self.topic_role(topic).await?,
+            Some(TopicRole::Space(_))
+        ))
     }
 
     /// Record that this node participates in a space, so startup rejoins it.
@@ -213,15 +247,29 @@ impl LocalStore {
     /// spans both. A join (`Node::register_and_join_space`) writes the row first and is
     /// safe to repeat after a failure at any step. A create
     /// (`Node::create_and_register_space`) writes it after p2panda made the space.
+    ///
+    /// The role is written with the row, and the one a space was first
+    /// subscribed with stands.
     pub async fn register_space_as_subscribed<K: AutoRegisteredTopic>(
         &self,
         topic: Topic<K>,
+        role: SpaceRole,
     ) -> anyhow::Result<()> {
-        sqlx::query("INSERT OR IGNORE INTO subscribed_spaces (topic_id) VALUES (?)")
+        sqlx::query("INSERT OR IGNORE INTO topics (topic_id, role) VALUES (?, ?)")
             .bind(topic.to_vec())
+            .bind(role)
             .execute(&self.pool)
             .await?;
         Ok(())
+    }
+
+    /// The role we hold `topic` with, if we hold it.
+    pub async fn topic_role(&self, topic: TopicId) -> anyhow::Result<Option<TopicRole>> {
+        let row: Option<(i64,)> = sqlx::query_as("SELECT role FROM topics WHERE topic_id = ?")
+            .bind(topic.as_bytes().to_vec())
+            .fetch_optional(&self.pool)
+            .await?;
+        row.map(|(role,)| TopicRole::from_db(role)).transpose()
     }
 
     /// Reads pick a topic's message log by its row (`Node::app_message_log_id`), so
@@ -230,8 +278,9 @@ impl LocalStore {
         &self,
         topic: Topic<K>,
     ) -> anyhow::Result<()> {
-        sqlx::query("DELETE FROM subscribed_spaces WHERE topic_id = ?")
+        sqlx::query("DELETE FROM topics WHERE topic_id = ? AND role <= ?")
             .bind(topic.to_vec())
+            .bind(MAX_SPACE_ROLE)
             .execute(&self.pool)
             .await?;
         Ok(())
@@ -363,7 +412,7 @@ impl LocalStore {
         role: InboxRole,
     ) -> anyhow::Result<Vec<(InboxTopic, DeviceId)>> {
         let rows: Vec<(Topic<kind::Untyped>, i64, DeviceId)> = sqlx::query_as(
-            "SELECT topic_id, expires_at_nanos, expected_ack_author FROM active_inboxes WHERE role = ?",
+            "SELECT topic_id, expires_at_nanos, expected_ack_author FROM topics WHERE role = ?",
         )
         .bind(role)
         .fetch_all(&self.pool)
@@ -384,7 +433,7 @@ impl LocalStore {
 
     async fn get_inbox_topics(&self, role: InboxRole) -> anyhow::Result<BTreeSet<InboxTopic>> {
         let rows: Vec<(Topic<kind::Untyped>, i64)> =
-            sqlx::query_as("SELECT topic_id, expires_at_nanos FROM active_inboxes WHERE role = ?")
+            sqlx::query_as("SELECT topic_id, expires_at_nanos FROM topics WHERE role = ?")
                 .bind(role)
                 .fetch_all(&self.pool)
                 .await?;
@@ -398,7 +447,7 @@ impl LocalStore {
     }
 
     pub async fn add_active_inbox_topic(&self, inbox_topic: InboxTopic) -> anyhow::Result<()> {
-        self.add_inbox_topic(inbox_topic, InboxRole::Advertised)
+        self.add_inbox_topic(inbox_topic, InboxRole::Advertised, None)
             .await
     }
 
@@ -413,16 +462,8 @@ impl LocalStore {
         inbox_topic: InboxTopic,
         requester: DeviceId,
     ) -> anyhow::Result<()> {
-        self.add_inbox_topic_with_author(inbox_topic, InboxRole::Accepted, requester)
+        self.add_inbox_topic(inbox_topic, InboxRole::Accepted, Some(requester))
             .await
-    }
-
-    pub async fn is_known_inbox_topic(&self, topic: TopicId) -> anyhow::Result<bool> {
-        let row: Option<(i64,)> = sqlx::query_as("SELECT 1 FROM active_inboxes WHERE topic_id = ?")
-            .bind(topic.as_bytes().to_vec())
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(row.is_some())
     }
 
     pub async fn add_reply_inbox_topic(
@@ -430,7 +471,7 @@ impl LocalStore {
         inbox_topic: InboxTopic,
         expected_ack_author: DeviceId,
     ) -> anyhow::Result<()> {
-        self.add_inbox_topic_with_author(inbox_topic, InboxRole::Reply, expected_ack_author)
+        self.add_inbox_topic(inbox_topic, InboxRole::Reply, Some(expected_ack_author))
             .await
     }
 
@@ -439,31 +480,8 @@ impl LocalStore {
         inbox_topic: InboxTopic,
         inbox_owner: DeviceId,
     ) -> anyhow::Result<()> {
-        self.add_inbox_topic_with_author(inbox_topic, InboxRole::Requested, inbox_owner)
+        self.add_inbox_topic(inbox_topic, InboxRole::Requested, Some(inbox_owner))
             .await
-    }
-
-    async fn add_inbox_topic_with_author(
-        &self,
-        inbox_topic: InboxTopic,
-        role: InboxRole,
-        author: DeviceId,
-    ) -> anyhow::Result<()> {
-        let nanos = inbox_topic
-            .expires_at
-            .timestamp_nanos_opt()
-            .unwrap_or(0)
-            .max(0);
-        sqlx::query(
-            "INSERT OR REPLACE INTO active_inboxes (topic_id, expires_at_nanos, role, expected_ack_author) VALUES (?, ?, ?, ?)",
-        )
-        .bind(inbox_topic.topic.to_vec())
-        .bind(nanos)
-        .bind(role)
-        .bind(author)
-        .execute(&self.pool)
-        .await?;
-        Ok(())
     }
 
     pub async fn get_requested_inbox_topics_with_owner(
@@ -477,7 +495,7 @@ impl LocalStore {
         &self,
         inbox_owner: DeviceId,
     ) -> anyhow::Result<()> {
-        sqlx::query("DELETE FROM active_inboxes WHERE expected_ack_author = ? AND role = ?")
+        sqlx::query("DELETE FROM topics WHERE expected_ack_author = ? AND role = ?")
             .bind(inbox_owner)
             .bind(InboxRole::Requested)
             .execute(&self.pool)
@@ -495,7 +513,7 @@ impl LocalStore {
 
     async fn prune_expired_inbox_topics(&self, role: InboxRole) -> anyhow::Result<()> {
         let nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0).max(0);
-        sqlx::query("DELETE FROM active_inboxes WHERE expires_at_nanos < ? AND role = ?")
+        sqlx::query("DELETE FROM topics WHERE expires_at_nanos < ? AND role = ?")
             .bind(nanos)
             .bind(role)
             .execute(&self.pool)
@@ -509,7 +527,7 @@ impl LocalStore {
     ) -> anyhow::Result<bool> {
         let nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0).max(0);
         let row: Option<(i64,)> = sqlx::query_as(
-            "SELECT 1 FROM active_inboxes WHERE expected_ack_author = ? AND role = ? AND expires_at_nanos >= ?",
+            "SELECT 1 FROM topics WHERE expected_ack_author = ? AND role = ? AND expires_at_nanos >= ?",
         )
         .bind(inbox_owner)
         .bind(InboxRole::Requested)
@@ -522,7 +540,7 @@ impl LocalStore {
     pub async fn has_unexpired_reply_inbox_for(&self, device_id: DeviceId) -> anyhow::Result<bool> {
         let nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0).max(0);
         let row: Option<(i64,)> = sqlx::query_as(
-            "SELECT 1 FROM active_inboxes WHERE expected_ack_author = ? AND role = ? AND expires_at_nanos >= ?",
+            "SELECT 1 FROM topics WHERE expected_ack_author = ? AND role = ? AND expires_at_nanos >= ?",
         )
         .bind(device_id)
         .bind(InboxRole::Reply)
@@ -537,7 +555,7 @@ impl LocalStore {
         topic: TopicId,
     ) -> anyhow::Result<Option<DeviceId>> {
         let row: Option<(DeviceId,)> = sqlx::query_as(
-            "SELECT expected_ack_author FROM active_inboxes WHERE topic_id = ? AND role = ?",
+            "SELECT expected_ack_author FROM topics WHERE topic_id = ? AND role = ?",
         )
         .bind(topic.as_bytes().to_vec())
         .bind(InboxRole::Reply)
@@ -546,24 +564,40 @@ impl LocalStore {
         Ok(row.map(|(id,)| id))
     }
 
+    /// Hold `inbox_topic` as an inbox with `role`, or renew it when we
+    /// already hold it with that role. Fails on a topic held with another
+    /// role: whoever names an inbox to us must not get to change what one of
+    /// our topics is for.
     async fn add_inbox_topic(
         &self,
         inbox_topic: InboxTopic,
         role: InboxRole,
+        author: Option<DeviceId>,
     ) -> anyhow::Result<()> {
         let nanos = inbox_topic
             .expires_at
             .timestamp_nanos_opt()
             .unwrap_or(0)
             .max(0);
-        sqlx::query(
-            "INSERT OR REPLACE INTO active_inboxes (topic_id, expires_at_nanos, role) VALUES (?, ?, ?)",
+        let written = sqlx::query(
+            "INSERT INTO topics (topic_id, expires_at_nanos, role, expected_ack_author)
+             VALUES (?, ?, ?, ?)
+             ON CONFLICT (topic_id) DO UPDATE SET
+                expires_at_nanos = excluded.expires_at_nanos,
+                expected_ack_author = excluded.expected_ack_author
+             WHERE topics.role = excluded.role",
         )
         .bind(inbox_topic.topic.to_vec())
         .bind(nanos)
         .bind(role)
+        .bind(author)
         .execute(&self.pool)
         .await?;
+        anyhow::ensure!(
+            written.rows_affected() == 1,
+            "topic {:?} is already held with another role than {role:?}",
+            inbox_topic.topic
+        );
         Ok(())
     }
 }
@@ -614,6 +648,66 @@ mod tests {
             private_key.as_bytes()
         );
         assert_eq!(store.agent_id().await.unwrap(), agent_id);
+    }
+
+    /// A requester picks the reply inbox we answer on. One that names a
+    /// topic of ours must not change what we hold it for.
+    #[tokio::test]
+    async fn a_topic_keeps_its_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let pool = create_sqlite_pool(
+            dir.path().join("a_topic_keeps_its_role.db"),
+            &sqlite_gate::SqliteGate::default(),
+        )
+        .await
+        .unwrap()
+        .pool()
+        .clone();
+        let store = LocalStore::new(pool).await.unwrap();
+        let requester = DeviceId::from(p2panda::SigningKey::from_bytes(&[1; 32]).verifying_key());
+        let chat = Topic::<kind::Chat>::new([7; 32]);
+        store
+            .register_space_as_subscribed(chat, SpaceRole::DirectChat)
+            .await
+            .unwrap();
+
+        let inbox = InboxTopic {
+            expires_at: Utc::now() + Duration::days(1),
+            topic: Topic::new([7; 32]),
+        };
+        assert!(
+            store
+                .add_accepted_inbox_topic(inbox.clone(), requester)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            store.topic_role(*chat).await.unwrap(),
+            Some(TopicRole::Space(SpaceRole::DirectChat))
+        );
+
+        let advertised = InboxTopic {
+            expires_at: inbox.expires_at,
+            topic: Topic::new([8; 32]),
+        };
+        store
+            .add_active_inbox_topic(advertised.clone())
+            .await
+            .unwrap();
+        assert!(
+            store
+                .add_accepted_inbox_topic(advertised.clone(), requester)
+                .await
+                .is_err()
+        );
+        store
+            .add_active_inbox_topic(advertised.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            store.topic_role(*advertised.topic).await.unwrap(),
+            Some(TopicRole::Inbox(InboxRole::Advertised))
+        );
     }
 
     #[tokio::test]
