@@ -56,7 +56,7 @@ use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
 use crate::payload::{ChatPayload, InboxPlaintext, Payload};
 use crate::stores::{
-    LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation, SpaceRole, TopicRole,
+    InboxRole, LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation, SpaceRole, TopicRole,
 };
 use crate::topic::{Topic, TopicId, kind};
 use crate::{
@@ -2611,13 +2611,34 @@ impl Node {
                     && latest
                         .as_ref()
                         .is_none_or(|(ts, _)| op.header.extensions.timestamp() > *ts)
-                    && self.local_store.is_free_to_answer_on(*reply_topic).await?
+                    && self.is_unanswered_reply_topic(reply_topic).await?
                 {
                     latest = Some((op.header.extensions.timestamp(), reply_topic));
                 }
             }
         }
         Ok(latest.map(|(_, reply_topic)| reply_topic))
+    }
+
+    /// Whether a contact request naming `reply_topic` still awaits our
+    /// answer there. One naming a topic we hold for something else is never
+    /// answered.
+    async fn is_unanswered_reply_topic(
+        &self,
+        reply_topic: Topic<kind::Inbox>,
+    ) -> anyhow::Result<bool> {
+        match self.local_store.topic_role(*reply_topic).await? {
+            None => Ok(true),
+            Some(TopicRole::Inbox(InboxRole::Accepted)) => {
+                let answered = self
+                    .op_store
+                    .get_log_heights(&reply_topic.into())
+                    .await?
+                    .contains_key(&self.device_id());
+                Ok(!answered)
+            }
+            Some(_) => Ok(false),
+        }
     }
 
     /// Reply to an incoming contact request by sending our profile to the
@@ -2643,7 +2664,7 @@ impl Node {
             expires_at: Utc::now() + self.config.contact_code_expiry,
         };
         self.local_store
-            .add_answering_inbox_topic(reply_inbox.clone(), requester)
+            .add_accepted_inbox_topic(reply_inbox, requester)
             .await
             .map_err(|e| Error::AddActiveInbox(format!("{e}")))?;
         self.initialize_stream(*reply_topic)
@@ -2668,19 +2689,6 @@ impl Node {
         self.publish_contact_exchange(reply_topic, accept)
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-        // Only once published: a saved reply topic is no longer answered, so
-        // saving it first would leave a retry after a failed publish silent.
-        if let Err(err) = self
-            .local_store
-            .add_accepted_inbox_topic(reply_inbox, requester)
-            .await
-        {
-            tracing::warn!(
-                requester = ?requester.aliased(),
-                ?err,
-                "failed to save the accepted inbox; it won't be served after a restart"
-            );
-        }
         Ok(())
     }
 

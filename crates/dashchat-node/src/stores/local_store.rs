@@ -56,7 +56,7 @@ pub enum InboxRole {
     ///
     /// The QR scanner's own inbox.
     Reply = 1,
-    /// A requester's private reply inbox that we published our
+    /// A requester's private reply inbox that we publish our
     /// `ContactRequestAccept` into. Kept subscribed across restarts until the
     /// code expires, so a requester that only reaches us directly can still
     /// sync it from us.
@@ -70,10 +70,6 @@ pub enum InboxRole {
     ///
     /// The QR scanner's subscription to the creator's inbox.
     Requested = 3,
-    /// A requester's private reply inbox that we are about to publish our
-    /// `ContactRequestAccept` into. It becomes `Accepted` once that is
-    /// published; until then the request still counts as unanswered.
-    Answering = 4,
 }
 
 /// What a space we subscribed to is for. Queries tell a space's row in
@@ -88,7 +84,8 @@ pub enum SpaceRole {
 
 /// What a topic we hold is for. Written before we subscribe to the topic,
 /// from what we were doing when we subscribed, and never from what is written
-/// to the topic: it decides which operations written there we act on.
+/// to the topic: it decides which operations written there we act on. A
+/// topic keeps its role for as long as we hold it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TopicRole {
     Space(SpaceRole),
@@ -102,7 +99,6 @@ impl TopicRole {
             1 => Self::Inbox(InboxRole::Reply),
             2 => Self::Inbox(InboxRole::Accepted),
             3 => Self::Inbox(InboxRole::Requested),
-            4 => Self::Inbox(InboxRole::Answering),
             10 => Self::Space(SpaceRole::DeviceGroup),
             11 => Self::Space(SpaceRole::DirectChat),
             12 => Self::Space(SpaceRole::GroupChat),
@@ -465,24 +461,6 @@ impl LocalStore {
             .await
     }
 
-    pub async fn add_answering_inbox_topic(
-        &self,
-        inbox_topic: InboxTopic,
-        requester: DeviceId,
-    ) -> anyhow::Result<()> {
-        self.add_inbox_topic(inbox_topic, InboxRole::Answering, Some(requester))
-            .await
-    }
-
-    /// Whether a contact request may be answered on `topic`: not on a topic
-    /// we already hold for something else.
-    pub async fn is_free_to_answer_on(&self, topic: TopicId) -> anyhow::Result<bool> {
-        Ok(matches!(
-            self.topic_role(topic).await?,
-            None | Some(TopicRole::Inbox(InboxRole::Answering))
-        ))
-    }
-
     pub async fn add_reply_inbox_topic(
         &self,
         inbox_topic: InboxTopic,
@@ -525,8 +503,7 @@ impl LocalStore {
     }
 
     pub async fn prune_expired_accepted_inbox_topics(&self) -> anyhow::Result<()> {
-        self.prune_expired_inbox_topics(InboxRole::Accepted).await?;
-        self.prune_expired_inbox_topics(InboxRole::Answering).await
+        self.prune_expired_inbox_topics(InboxRole::Accepted).await
     }
 
     async fn prune_expired_inbox_topics(&self, role: InboxRole) -> anyhow::Result<()> {
@@ -582,9 +559,10 @@ impl LocalStore {
         Ok(row.map(|(id,)| id))
     }
 
-    /// Hold `inbox_topic` as an inbox with `role`, replacing the role it was
-    /// held with unless that is a space's: whoever names an inbox to us must
-    /// not get to turn one of our spaces into it.
+    /// Hold `inbox_topic` as an inbox with `role`, or renew it when we
+    /// already hold it with that role. Fails on a topic held with another
+    /// role: whoever names an inbox to us must not get to change what one of
+    /// our topics is for.
     async fn add_inbox_topic(
         &self,
         inbox_topic: InboxTopic,
@@ -596,14 +574,13 @@ impl LocalStore {
             .timestamp_nanos_opt()
             .unwrap_or(0)
             .max(0);
-        sqlx::query(
+        let written = sqlx::query(
             "INSERT INTO topics (topic_id, expires_at_nanos, role, expected_ack_author)
              VALUES (?, ?, ?, ?)
              ON CONFLICT (topic_id) DO UPDATE SET
                 expires_at_nanos = excluded.expires_at_nanos,
-                role = excluded.role,
                 expected_ack_author = excluded.expected_ack_author
-             WHERE topics.role < 10",
+             WHERE topics.role = excluded.role",
         )
         .bind(inbox_topic.topic.to_vec())
         .bind(nanos)
@@ -611,6 +588,11 @@ impl LocalStore {
         .bind(author)
         .execute(&self.pool)
         .await?;
+        anyhow::ensure!(
+            written.rows_affected() == 1,
+            "topic {:?} is already held with another role than {role:?}",
+            inbox_topic.topic
+        );
         Ok(())
     }
 }
@@ -664,12 +646,12 @@ mod tests {
     }
 
     /// A requester picks the reply inbox we answer on. One that names a
-    /// space of ours must not turn the space into an inbox.
+    /// topic of ours must not change what we hold it for.
     #[tokio::test]
-    async fn an_inbox_does_not_replace_a_space() {
+    async fn a_topic_keeps_its_role() {
         let dir = tempfile::tempdir().unwrap();
         let pool = create_sqlite_pool(
-            dir.path().join("an_inbox_does_not_replace_a_space.db"),
+            dir.path().join("a_topic_keeps_its_role.db"),
             &sqlite_gate::SqliteGate::default(),
         )
         .await
@@ -688,15 +670,38 @@ mod tests {
             expires_at: Utc::now() + Duration::days(1),
             topic: Topic::new([7; 32]),
         };
-        assert!(!store.is_free_to_answer_on(*chat).await.unwrap());
-        store
-            .add_answering_inbox_topic(inbox, requester)
-            .await
-            .unwrap();
-
+        assert!(
+            store
+                .add_accepted_inbox_topic(inbox.clone(), requester)
+                .await
+                .is_err()
+        );
         assert_eq!(
             store.topic_role(*chat).await.unwrap(),
             Some(TopicRole::Space(SpaceRole::DirectChat))
+        );
+
+        let advertised = InboxTopic {
+            expires_at: inbox.expires_at,
+            topic: Topic::new([8; 32]),
+        };
+        store
+            .add_active_inbox_topic(advertised.clone())
+            .await
+            .unwrap();
+        assert!(
+            store
+                .add_accepted_inbox_topic(advertised.clone(), requester)
+                .await
+                .is_err()
+        );
+        store
+            .add_active_inbox_topic(advertised.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            store.topic_role(*advertised.topic).await.unwrap(),
+            Some(TopicRole::Inbox(InboxRole::Advertised))
         );
     }
 
