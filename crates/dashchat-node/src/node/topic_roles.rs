@@ -85,7 +85,7 @@ impl Node {
 
 #[cfg(test)]
 mod tests {
-    use crate::stores::{SpaceRole, TopicRole};
+    use crate::stores::{AcceptedContact, SpaceRole, TopicRole};
     use crate::testing::*;
     use crate::topic::kind;
     use crate::*;
@@ -219,11 +219,51 @@ mod tests {
             .await
             .unwrap();
 
-        alice.join_chat_group(chat).await.unwrap();
+        let inviter = AcceptedContact::testing(alice.device_id());
+        alice.join_chat_group(&inviter, chat).await.unwrap();
 
         assert_eq!(
             alice.local_store.topic_role(chat.into()).await.unwrap(),
             Some(TopicRole::Space(SpaceRole::DirectChat))
         );
+    }
+
+    /// In a direct chat, media is fetched for the accepted contact and for
+    /// ourselves, and for nobody before acceptance.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_fetch_is_granted_to_the_accepted_contact_only() {
+        let mailbox = MemMailbox::<crate::mailbox::MailboxOperation>::new();
+        let alice = node().await.add_mailbox_client(mailbox.client()).await;
+        let bobbi = node().await.add_mailbox_client(mailbox.client()).await;
+        let carol = node().await;
+        alice
+            .behavior()
+            .initiate_and_establish_contact(&bobbi)
+            .await
+            .unwrap();
+        let direct = bobbi.direct_chat_with(&alice).await;
+        let action = ChatAction::Message(ChatMessageContent::text_only("hi"));
+        let in_space = ScopedOp::DirectChat(DirectChatAction::Accepted(AcceptedChatAction::Chat(
+            action.clone(),
+        )));
+        let before_acceptance = ScopedOp::Preaccept(PreacceptOp {
+            chat_id: direct,
+            peer: alice.device_id(),
+            action,
+        });
+
+        let granted = async |author: DeviceId, op: &ScopedOp| {
+            bobbi
+                .projection
+                .fetch_grant(bobbi.device_id(), author, direct.into(), op)
+                .await
+                .unwrap()
+                .is_some()
+        };
+        assert!(granted(alice.device_id(), &in_space).await);
+        assert!(granted(bobbi.device_id(), &in_space).await);
+        assert!(!granted(carol.device_id(), &in_space).await);
+        assert!(!granted(alice.device_id(), &before_acceptance).await);
+        assert!(granted(bobbi.device_id(), &before_acceptance).await);
     }
 }

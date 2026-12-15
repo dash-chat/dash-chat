@@ -58,7 +58,8 @@ use crate::payload::{
     ChatPayload, ContactRequest, ContactRequestAccept, InboxPayload, InboxPlaintext, Payload,
 };
 use crate::stores::{
-    InboxRole, LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation, SpaceRole, TopicRole,
+    AcceptedContact, InboxRole, LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation,
+    SpaceRole, TopicRole,
 };
 use crate::topic::{Topic, TopicId, kind};
 use crate::wire::{ChatAction, WireBody};
@@ -1444,8 +1445,12 @@ impl Node {
     /// This needs to be accompanied by being added as a member of the chat Space by an existing member
     /// -- you're not fully a member until someone adds you.
     #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, parent = None, fields(me = ?self.device_id().aliased())))]
-    pub async fn join_chat_group(&self, chat_id: ChatId) -> anyhow::Result<()> {
-        tracing::info!(?chat_id, "joined group");
+    pub async fn join_chat_group(
+        &self,
+        invited_by: &AcceptedContact,
+        chat_id: ChatId,
+    ) -> anyhow::Result<()> {
+        tracing::info!(?chat_id, invited_by = ?invited_by.peer().aliased(), "joined group");
         self.join_space(chat_id, SpaceRole::GroupChat).await?;
         self.list_group_chat(chat_id).await?;
         Ok(())

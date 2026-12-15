@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use super::witness::{AcceptedContact, FetchGrant};
 use crate::{
     AcceptedChatAction, AckedOp, ChatAction, ChatId, ChatRef, ContactExchangeOp,
     DeviceGroupPayload, DirectChatAction, GroupChatAction, InboxPlaintext, ScopedOp, Topic,
@@ -391,6 +392,42 @@ impl OpProjection {
                 .fetch_optional(&self.pool)
                 .await?;
         Ok(row.map(|(space,)| ChatId::from_topic_id(TopicId::from(space))))
+    }
+
+    /// The contact whose accepted direct chat with us `space` is.
+    pub async fn accepted_contact_in(
+        &self,
+        space: ChatId,
+    ) -> anyhow::Result<Option<AcceptedContact>> {
+        let row: Option<(DeviceId,)> =
+            sqlx::query_as("SELECT peer_device_id FROM accepted_direct_chats WHERE space_id = ?")
+                .bind(space.to_vec())
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|(peer,)| AcceptedContact::new(peer)))
+    }
+
+    /// The grant to fetch what `author` attached to `op`, if there is one.
+    /// Nothing is fetched for someone whose contact request is not accepted.
+    pub async fn fetch_grant(
+        &self,
+        me: DeviceId,
+        author: DeviceId,
+        topic: TopicId,
+        op: &ScopedOp,
+    ) -> anyhow::Result<Option<FetchGrant>> {
+        if author == me {
+            return Ok(Some(FetchGrant::new()));
+        }
+        Ok(match op {
+            ScopedOp::DirectChat(_) => self
+                .accepted_contact_in(ChatId::from_topic_id(topic))
+                .await?
+                .filter(|contact| contact.peer() == author)
+                .map(|contact| contact.fetch_grant()),
+            ScopedOp::GroupChat(_) => Some(FetchGrant::new()),
+            _ => None,
+        })
     }
 
     /// The id that the chat `chat` goes by now. For a direct chat that is its
