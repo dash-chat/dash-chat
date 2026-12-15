@@ -1,5 +1,6 @@
 #[cfg(test)]
 mod tests {
+    use crate::stores::{SpaceRole, TopicRole};
     use crate::testing::*;
     use crate::*;
 
@@ -23,14 +24,10 @@ mod tests {
             .await
             .unwrap();
 
-        alice
-            .publish(
-                chat_id,
-                Payload::DeviceGroup(DeviceGroupPayload::SetProfile(forged_profile())),
-                None,
-            )
-            .await
+        let forged = Payload::DeviceGroup(DeviceGroupPayload::SetProfile(forged_profile()))
+            .to_wire(TopicRole::Space(SpaceRole::DeviceGroup))
             .unwrap();
+        alice.publish_body(chat_id, forged).await.unwrap();
 
         assert_eq!(
             alice.my_profile().await.unwrap().unwrap().name.as_str(),

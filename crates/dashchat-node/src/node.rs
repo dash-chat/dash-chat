@@ -3602,6 +3602,11 @@ mod forged_contact_request_tests {
         let qr = alice.create_add_contact_qr_code().await.unwrap();
         let alice_inbox =
             InboxTopic::from_nonce(&qr.device_pubkey, &qr.inbox_nonce, chrono::Utc::now());
+        mallory
+            .local_store
+            .add_requested_inbox_topic(alice_inbox.clone(), qr.device_pubkey)
+            .await
+            .unwrap();
         mallory.initialize_stream(*alice_inbox.topic).await.unwrap();
         mallory
             .publish_contact_exchange(
