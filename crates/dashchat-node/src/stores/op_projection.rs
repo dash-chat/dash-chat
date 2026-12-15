@@ -530,7 +530,7 @@ impl OpProjection {
               AND (ma.seq_num IS NULL OR h.seq_num > ma.seq_num)
             ",
         )
-        .bind(HashFnId::ContentV1 as u8)
+        .bind(HashFnId::ContentV2 as u8)
         .bind(me)
         .bind(topic.as_bytes().to_vec())
         .bind(me)
@@ -749,8 +749,12 @@ impl OpProjection {
             None => operation.topic(),
         };
 
-        let plaintext = match &preaccept {
-            Some(op) => Some(op.plaintext.clone()),
+        let action = match payload {
+            Payload::Chat(chat) => chat.chat_action_bytes().map_err(anyhow::Error::from)?,
+            _ => None,
+        };
+        let content = match action {
+            Some(action) => Some(action),
             None => node
                 .op_store
                 .plaintext(operation.processed().operation.clone())
@@ -758,8 +762,8 @@ impl OpProjection {
                 .map(|body| body.to_bytes()),
         };
         let mut events = Vec::new();
-        if let Some(plaintext) = plaintext {
-            self.record_op_reference(topic, operation, &plaintext, preaccept.is_some())
+        if let Some(content) = content {
+            self.record_op_reference(topic, operation, &content, preaccept.is_some())
                 .await?;
             events.extend(self.tombstone_notice(topic, operation.id()).await?);
         }
@@ -1054,7 +1058,7 @@ impl OpProjection {
     // only applicable for cross-device deletes, and is fixed once we have
     // custom processors for partial ordering.
     //
-    // Validating one copy covers them all: a `ContentV1` digest includes the
+    // Validating one copy covers them all: a `ContentV2` digest includes the
     // author, so every copy is by the author that copy was checked for.
     async fn resolve_delete_targets(
         &self,
@@ -1600,13 +1604,13 @@ impl OpProjection {
         &self,
         topic: TopicId,
         operation: &ProcessedOperation<WireBody>,
-        plaintext: &[u8],
+        content: &[u8],
         preaccept: bool,
     ) -> anyhow::Result<OpReference> {
-        let reference = OpReference::content_v1(
+        let reference = OpReference::content_v2(
             DeviceId::from(operation.author()),
             operation_timestamp(operation),
-            plaintext,
+            content,
         );
         self.add_op_reference(
             topic,
@@ -1817,7 +1821,7 @@ impl OpProjection {
         reason: TombstoneReason,
     ) -> anyhow::Result<()> {
         let Some(reference) = self
-            .op_reference(topic, op_hash, HashFnId::ContentV1)
+            .op_reference(topic, op_hash, HashFnId::ContentV2)
             .await?
         else {
             tracing::warn!(topic = ?topic.aliased(), "no reference to tombstone an operation by");
@@ -1875,7 +1879,7 @@ mod tests {
 
     fn hash_reference(hash: Hash) -> OpReference {
         OpReference {
-            hash_fn: HashFnId::ContentV1,
+            hash_fn: HashFnId::ContentV2,
             digest: hash.as_bytes().to_vec(),
         }
     }
@@ -2270,7 +2274,7 @@ mod tests {
 
     fn reference(n: u8) -> OpReference {
         OpReference {
-            hash_fn: HashFnId::ContentV1,
+            hash_fn: HashFnId::ContentV2,
             digest: vec![n; 32],
         }
     }
@@ -2320,13 +2324,13 @@ mod tests {
         assert_eq!(copies, vec![first, low, high]);
 
         assert_eq!(
-            db.op_reference(topic, low, HashFnId::ContentV1)
+            db.op_reference(topic, low, HashFnId::ContentV2)
                 .await
                 .unwrap(),
             Some(reference(7))
         );
         assert_eq!(
-            db.op_reference(other_topic, low, HashFnId::ContentV1)
+            db.op_reference(other_topic, low, HashFnId::ContentV2)
                 .await
                 .unwrap(),
             None

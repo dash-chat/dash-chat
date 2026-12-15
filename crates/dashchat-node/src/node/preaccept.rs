@@ -12,8 +12,6 @@ pub(crate) struct PreacceptOp {
     /// The other party of the direct chat.
     pub peer: DeviceId,
     pub payload: ChatPayload,
-    /// `payload` as its author encoded it, as a [`DirectChatAction`].
-    pub plaintext: Vec<u8>,
 }
 
 impl Node {
@@ -124,7 +122,6 @@ impl Node {
             chat_id: crate::pending_direct_chat_id(self.device_id(), peer),
             peer,
             payload,
-            plaintext,
         }))
     }
 
@@ -209,10 +206,13 @@ impl Node {
         header: &Header,
         op: &PreacceptOp,
     ) -> anyhow::Result<bool> {
-        let reference = OpReference::content_v1(
+        let Some(action) = op.payload.chat_action_bytes()? else {
+            return Ok(false);
+        };
+        let reference = OpReference::content_v2(
             DeviceId::from(header.verifying_key),
             header.extensions.timestamp().into(),
-            &op.plaintext,
+            &action,
         );
         self.projection.is_in_space(space, &reference).await
     }
@@ -271,8 +271,9 @@ impl Node {
                 if self.is_replayed(space, &header, &op).await? {
                     continue;
                 }
-                let ours = log.sender == self.device_id();
-                if !ours || !self.replay_preaccept_op(space, &header, op).await? {
+                if log.sender == self.device_id() {
+                    self.replay_preaccept_op(space, &header, op).await?;
+                } else {
                     all_replayed = false;
                 }
             }
@@ -285,21 +286,16 @@ impl Node {
         Ok(())
     }
 
-    /// Publish a preaccept operation into `space`, and return whether that
-    /// was done. It is skipped if the payload would encode differently today
-    /// than when it was written, because the copy would then get a different
-    /// reference and not be recognised as the same operation.
+    /// Publish a preaccept operation into `space`. The copy carries the same
+    /// action under the same author and timestamp, so it gets the same
+    /// reference and is recognised as the same operation.
     async fn replay_preaccept_op(
         &self,
         space: ChatId,
         header: &Header,
         op: PreacceptOp,
-    ) -> anyhow::Result<bool> {
-        let body = WireBody::from_bytes(&op.plaintext)?;
-        if encode_cbor(&body)? != op.plaintext {
-            tracing::warn!(op = ?header.hash().aliased(), "preaccept operation no longer encodes as written, not replaying it");
-            return Ok(false);
-        }
+    ) -> anyhow::Result<()> {
+        let body = Payload::Chat(op.payload).to_wire(TopicRole::Space(SpaceRole::DirectChat))?;
         let process_fut = Box::pin(self.streams.republish(
             space.into(),
             body,
@@ -307,6 +303,6 @@ impl Node {
         ))
         .await?;
         process_fut.await?;
-        Ok(true)
+        Ok(())
     }
 }

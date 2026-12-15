@@ -145,26 +145,32 @@ impl From<GroupChatAction> for ChatPayload {
     }
 }
 
+impl TryFrom<ChatPayload> for ChatAction {
+    /// The payload, when it is not something a person writes in a chat.
+    type Error = ChatPayload;
+
+    fn try_from(payload: ChatPayload) -> Result<Self, ChatPayload> {
+        Ok(match payload {
+            ChatPayload::Message(message) => Self::Message(message),
+            ChatPayload::EditMessage { message, target } => Self::EditMessage { message, target },
+            ChatPayload::DeleteMessage { targets } => Self::DeleteMessage { targets },
+            ChatPayload::Reaction(reaction) => Self::Reaction(reaction),
+            other => return Err(other),
+        })
+    }
+}
+
 impl TryFrom<ChatPayload> for AcceptedChatAction {
     /// The payload, when a chat of only one kind carries it.
     type Error = ChatPayload;
 
     fn try_from(payload: ChatPayload) -> Result<Self, ChatPayload> {
-        Ok(match payload {
-            ChatPayload::Message(message) => Self::Chat(ChatAction::Message(message)),
-            ChatPayload::EditMessage { message, target } => {
-                Self::Chat(ChatAction::EditMessage { message, target })
-            }
-            ChatPayload::DeleteMessage { targets } => {
-                Self::Chat(ChatAction::DeleteMessage { targets })
-            }
-            ChatPayload::Reaction(reaction) => Self::Chat(ChatAction::Reaction(reaction)),
-            ChatPayload::SetProfile(profile) => Self::SetProfile(profile),
-            ChatPayload::MessageAck { acks } => Self::MessageAck { acks },
-            other @ (ChatPayload::JoinGroup { .. } | ChatPayload::GroupInfo(_)) => {
-                return Err(other);
-            }
-        })
+        match ChatAction::try_from(payload) {
+            Ok(action) => Ok(Self::Chat(action)),
+            Err(ChatPayload::SetProfile(profile)) => Ok(Self::SetProfile(profile)),
+            Err(ChatPayload::MessageAck { acks }) => Ok(Self::MessageAck { acks }),
+            Err(other) => Err(other),
+        }
     }
 }
 
@@ -234,6 +240,20 @@ impl Payload {
 
     pub fn from_wire_bytes(role: TopicRole, bytes: &[u8]) -> Result<Self, WireError> {
         Self::from_wire(role, &WireBody::from_bytes(bytes)?)
+    }
+}
+
+impl ChatPayload {
+    /// The encoded [`ChatAction`] this payload carries, if it carries one.
+    /// It is what the operation's [`OpReference`] is taken from, so that
+    /// the reference is the same in every log the action is written to.
+    pub fn chat_action_bytes(&self) -> Result<Option<Vec<u8>>, WireError> {
+        let Ok(action) = ChatAction::try_from(self.clone()) else {
+            return Ok(None);
+        };
+        encode_cbor(&action)
+            .map(Some)
+            .map_err(|err| WireError::Encode(err.to_string()))
     }
 }
 

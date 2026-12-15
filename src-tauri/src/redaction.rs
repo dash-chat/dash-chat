@@ -512,7 +512,7 @@ mod tests {
 
     #[test]
     fn redacts_edit_message_debug() {
-        let input = r#"Chat(EditMessage { message: "edited secret", target: ContentV1:0102 })"#;
+        let input = r#"Chat(EditMessage { message: "edited secret", target: ContentV2:0102 })"#;
         let result = redact(input);
         assert!(
             !result.contains("edited secret"),
