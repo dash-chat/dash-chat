@@ -48,38 +48,38 @@ pub enum InboxRole {
     /// An inbox we advertise in our QR code and receive contact requests on.
     ///
     /// The QR creator's own inbox.
-    Advertised = 0,
+    Advertised = 0x20,
     /// A private inbox we minted while scanning someone's QR, used only to
     /// receive their `ContactRequestAccept`. Never pruned: a late acceptance —
     /// possibly of an older request, after a re-scan — is matched by topic
     /// whatever its expiry, so pruning one would strand that request.
     ///
     /// The QR scanner's own inbox.
-    Reply = 1,
+    Reply = 0x21,
     /// A requester's private reply inbox that we publish our
     /// `ContactRequestAccept` into. Kept subscribed across restarts until the
     /// code expires, so a requester that only reaches us directly can still
     /// sync it from us.
     ///
     /// The QR creator's subscription to the scanner's inbox.
-    Accepted = 2,
+    Accepted = 0x22,
     /// The advertised inbox of a device whose QR we scanned, where our
     /// `ContactRequest` lives. Restored at startup until they become a contact
     /// or the code expires, so a request that didn't sync before a restart still
     /// reaches them.
     ///
     /// The QR scanner's subscription to the creator's inbox.
-    Requested = 3,
+    Requested = 0x23,
 }
 
 /// What a space we subscribed to is for. Queries tell a space's row in
-/// `topics` by its role being 10 or more.
+/// `topics` by its role being below 0x20.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
 #[repr(i64)]
 pub enum SpaceRole {
-    DeviceGroup = 10,
-    DirectChat = 11,
-    GroupChat = 12,
+    DeviceGroup = 0x00,
+    DirectChat = 0x01,
+    GroupChat = 0x02,
 }
 
 /// What a topic we hold is for. Written before we subscribe to the topic,
@@ -95,13 +95,13 @@ pub enum TopicRole {
 impl TopicRole {
     fn from_db(role: i64) -> anyhow::Result<Self> {
         Ok(match role {
-            0 => Self::Inbox(InboxRole::Advertised),
-            1 => Self::Inbox(InboxRole::Reply),
-            2 => Self::Inbox(InboxRole::Accepted),
-            3 => Self::Inbox(InboxRole::Requested),
-            10 => Self::Space(SpaceRole::DeviceGroup),
-            11 => Self::Space(SpaceRole::DirectChat),
-            12 => Self::Space(SpaceRole::GroupChat),
+            0x00 => Self::Space(SpaceRole::DeviceGroup),
+            0x01 => Self::Space(SpaceRole::DirectChat),
+            0x02 => Self::Space(SpaceRole::GroupChat),
+            0x20 => Self::Inbox(InboxRole::Advertised),
+            0x21 => Self::Inbox(InboxRole::Reply),
+            0x22 => Self::Inbox(InboxRole::Accepted),
+            0x23 => Self::Inbox(InboxRole::Requested),
             other => anyhow::bail!("unknown topic role {other}"),
         })
     }
@@ -217,7 +217,7 @@ impl LocalStore {
 
     pub async fn subscribed_spaces(&self) -> anyhow::Result<BTreeSet<TopicId>> {
         let rows: Vec<(Topic<kind::Untyped>,)> =
-            sqlx::query_as("SELECT topic_id FROM topics WHERE role >= 10")
+            sqlx::query_as("SELECT topic_id FROM topics WHERE role < 0x20")
                 .fetch_all(&self.pool)
                 .await?;
         Ok(rows.into_iter().map(|(id,)| *id).collect())
@@ -274,7 +274,7 @@ impl LocalStore {
         &self,
         topic: Topic<K>,
     ) -> anyhow::Result<()> {
-        sqlx::query("DELETE FROM topics WHERE topic_id = ? AND role >= 10")
+        sqlx::query("DELETE FROM topics WHERE topic_id = ? AND role < 0x20")
             .bind(topic.to_vec())
             .execute(&self.pool)
             .await?;
