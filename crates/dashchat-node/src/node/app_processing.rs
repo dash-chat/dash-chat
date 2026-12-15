@@ -578,9 +578,8 @@ impl Node {
         let author = DeviceId::from(operation.author());
 
         match &op {
-            ScopedOp::DirectChat(DirectChatAction::JoinGroup { chat_id, .. }) => {
-                let direct_chat = ChatId::from_topic_id(topic);
-                match self.projection.accepted_contact_in(direct_chat).await? {
+            ScopedOp::DirectChat(space, DirectChatAction::JoinGroup { chat_id, .. }) => {
+                match self.projection.accepted_contact_in(*space).await? {
                     Some(invited_by) => self
                         .join_chat_group(&invited_by, *chat_id)
                         .await
@@ -643,7 +642,7 @@ impl Node {
                 // gets here again.
                 let grant = self
                     .projection
-                    .fetch_grant(self.device_id(), author, topic, &op)
+                    .fetch_grant(self.device_id(), author, &op)
                     .await?;
                 if let (Some(media), Some(blob_sync), Some(grant)) =
                     (m.media(), &self.blob_sync, &grant)
@@ -696,7 +695,7 @@ impl Node {
 
         // An ack never marks the topic dirty, or two online peers would ack
         // each other's acks forever.
-        let in_chat_space = matches!(op, ScopedOp::DirectChat(_) | ScopedOp::GroupChat(_));
+        let in_chat_space = matches!(op, ScopedOp::DirectChat(..) | ScopedOp::GroupChat(..));
         let is_ack = matches!(
             op.accepted_chat_action(),
             Some(AcceptedChatAction::MessageAck { .. })
@@ -737,8 +736,8 @@ impl Node {
         author: DeviceId,
         exchange: &ContactExchangeOp,
     ) -> anyhow::Result<bool> {
-        let is_advertised_topic = exchange.role == InboxRole::Advertised;
-        let is_reply = exchange.role == InboxRole::Reply;
+        let is_advertised_topic = exchange.inbox.role() == InboxRole::Advertised;
+        let is_reply = exchange.inbox.role() == InboxRole::Reply;
         if !is_advertised_topic && !is_reply && author != self.device_id() {
             // not for me (e.g. another scanner's request on a shared
             // advertised inbox we only synced as an intermediary): ignore.
