@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use super::held_topic::DirectChatId;
 use super::witness::{AcceptedContact, FetchGrant};
 use crate::{
     AcceptedChatAction, AckedOp, ChatAction, ChatId, ChatRef, ContactExchangeOp,
@@ -397,7 +398,7 @@ impl OpProjection {
     /// The contact whose accepted direct chat with us `space` is.
     pub async fn accepted_contact_in(
         &self,
-        space: ChatId,
+        space: DirectChatId,
     ) -> anyhow::Result<Option<AcceptedContact>> {
         let row: Option<(DeviceId,)> =
             sqlx::query_as("SELECT peer_device_id FROM accepted_direct_chats WHERE space_id = ?")
@@ -413,19 +414,18 @@ impl OpProjection {
         &self,
         me: DeviceId,
         author: DeviceId,
-        topic: TopicId,
         op: &ScopedOp,
     ) -> anyhow::Result<Option<FetchGrant>> {
         if author == me {
             return Ok(Some(FetchGrant::new()));
         }
         Ok(match op {
-            ScopedOp::DirectChat(_) => self
-                .accepted_contact_in(ChatId::from_topic_id(topic))
+            ScopedOp::DirectChat(space, _) => self
+                .accepted_contact_in(*space)
                 .await?
                 .filter(|contact| contact.peer() == author)
                 .map(|contact| contact.fetch_grant()),
-            ScopedOp::GroupChat(_) => Some(FetchGrant::new()),
+            ScopedOp::GroupChat(..) => Some(FetchGrant::new()),
             _ => None,
         })
     }
@@ -770,7 +770,7 @@ impl OpProjection {
     ) -> Result<Vec<SystemNotification>, ProjectionError> {
         let author = DeviceId::from(operation.author());
         // Group info messages are necessary to maintain group chats.
-        if !matches!(op, ScopedOp::GroupChat(GroupChatAction::GroupInfo(_))) {
+        if !matches!(op, ScopedOp::GroupChat(_, GroupChatAction::GroupInfo(_))) {
             self.enforce_blocklist(author).await?;
         }
         match op {
@@ -788,12 +788,12 @@ impl OpProjection {
                 self.reduce_chat_action(chat.into(), operation, &preaccept.action, true, node)
                     .await
             }
-            ScopedOp::DirectChat(DirectChatAction::Accepted(action))
-            | ScopedOp::GroupChat(GroupChatAction::Accepted(action)) => {
+            ScopedOp::DirectChat(_, DirectChatAction::Accepted(action))
+            | ScopedOp::GroupChat(_, GroupChatAction::Accepted(action)) => {
                 self.reduce_accepted_chat(operation, action, node).await
             }
-            ScopedOp::DirectChat(DirectChatAction::JoinGroup { .. })
-            | ScopedOp::GroupChat(GroupChatAction::GroupInfo(_)) => {
+            ScopedOp::DirectChat(_, DirectChatAction::JoinGroup { .. })
+            | ScopedOp::GroupChat(_, GroupChatAction::GroupInfo(_)) => {
                 self.record_chat_op(operation, &node).await
             }
             ScopedOp::DeviceGroup(payload) => {

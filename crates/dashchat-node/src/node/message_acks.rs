@@ -1,5 +1,7 @@
 use tokio::sync::Notify;
 
+use crate::stores::HeldTopic;
+
 use super::*;
 
 impl Node {
@@ -24,12 +26,13 @@ impl Node {
         // In a direct chat only the contact whose request was accepted is
         // acked. Group membership implies mutual visibility, so group chats
         // ack every member.
-        let is_group_chat = self
-            .projection
-            .get_group_chat_ids()
-            .await?
-            .contains(&chat_id);
-        let contact = self.projection.accepted_contact_in(chat_id).await?;
+        let (is_group_chat, contact) = match self.local_store.held_topic(chat_id.into()).await? {
+            Some(HeldTopic::GroupChat(_)) => (true, None),
+            Some(HeldTopic::DirectChat(space)) => {
+                (false, self.projection.accepted_contact_in(space).await?)
+            }
+            _ => (false, None),
+        };
 
         let mut acks = BTreeMap::new();
         for (author, acked) in delta {

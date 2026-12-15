@@ -2,7 +2,7 @@
 //! `Node::classify` is the only place that builds one, so whatever handles a
 //! [`ScopedOp`] never meets a payload outside the scope it was written in.
 
-use crate::stores::InboxRole;
+use crate::stores::{DirectChatId, GroupChatId, HeldInbox};
 use crate::{
     AcceptedChatAction, ChatAction, ChatId, DeviceGroupPayload, DeviceId, DirectChatAction,
     GroupChatAction, InboxPayload, InboxPlaintext, Payload,
@@ -11,15 +11,15 @@ use crate::{
 pub enum ScopedOp {
     ContactExchange(ContactExchangeOp),
     Preaccept(PreacceptOp),
-    DirectChat(DirectChatAction),
-    GroupChat(GroupChatAction),
+    DirectChat(DirectChatId, DirectChatAction),
+    GroupChat(GroupChatId, GroupChatAction),
     DeviceGroup(DeviceGroupPayload),
 }
 
 /// A contact request or its acceptance, on an inbox we hold, that this
 /// device wrote or can open.
 pub struct ContactExchangeOp {
-    pub role: InboxRole,
+    pub inbox: HeldInbox,
     /// The other party of the exchange.
     pub peer: DeviceId,
     pub sealed: InboxPayload,
@@ -38,8 +38,8 @@ pub struct PreacceptOp {
 impl ScopedOp {
     pub fn accepted_chat_action(&self) -> Option<&AcceptedChatAction> {
         match self {
-            Self::DirectChat(DirectChatAction::Accepted(action))
-            | Self::GroupChat(GroupChatAction::Accepted(action)) => Some(action),
+            Self::DirectChat(_, DirectChatAction::Accepted(action))
+            | Self::GroupChat(_, GroupChatAction::Accepted(action)) => Some(action),
             _ => None,
         }
     }
@@ -60,8 +60,8 @@ impl ScopedOp {
         match self {
             Self::ContactExchange(op) => Payload::Inbox(op.sealed.clone()),
             Self::Preaccept(op) => Payload::Chat(op.action.clone().into()),
-            Self::DirectChat(action) => Payload::Chat(action.clone().into()),
-            Self::GroupChat(action) => Payload::Chat(action.clone().into()),
+            Self::DirectChat(_, action) => Payload::Chat(action.clone().into()),
+            Self::GroupChat(_, action) => Payload::Chat(action.clone().into()),
             Self::DeviceGroup(payload) => Payload::DeviceGroup(payload.clone()),
         }
     }

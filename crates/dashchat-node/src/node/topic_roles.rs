@@ -1,7 +1,7 @@
 use p2panda::streams::ProcessedOperation;
 use p2panda_core::Body;
 
-use crate::stores::InboxRole;
+use crate::stores::{HeldInbox, HeldTopic};
 use crate::{ContactExchangeOp, ScopedOp};
 
 use super::*;
@@ -13,17 +13,21 @@ impl Node {
         &self,
         operation: &ProcessedOperation<WireBody>,
     ) -> anyhow::Result<Option<ScopedOp>> {
-        let Some(role) = self.local_store.topic_role(operation.topic()).await? else {
+        let Some(held) = self.local_store.held_topic(operation.topic()).await? else {
             return Ok(None);
         };
         let body = operation.message();
-        Ok(match role {
-            TopicRole::Space(SpaceRole::DirectChat) => body.decode().ok().map(ScopedOp::DirectChat),
-            TopicRole::Space(SpaceRole::GroupChat) => body.decode().ok().map(ScopedOp::GroupChat),
-            TopicRole::Space(SpaceRole::DeviceGroup) => {
-                self.classify_device_group(operation).await?
+        Ok(match held {
+            HeldTopic::DirectChat(space) => {
+                let action = body.decode().ok();
+                action.map(|action| ScopedOp::DirectChat(space, action))
             }
-            TopicRole::Inbox(role) => self.classify_inbox(role, operation).await?,
+            HeldTopic::GroupChat(space) => {
+                let action = body.decode().ok();
+                action.map(|action| ScopedOp::GroupChat(space, action))
+            }
+            HeldTopic::DeviceGroup(_) => self.classify_device_group(operation).await?,
+            HeldTopic::Inbox(inbox) => self.classify_inbox(inbox, operation).await?,
         })
     }
 
@@ -46,7 +50,7 @@ impl Node {
     /// this device wrote or can open is in scope.
     async fn classify_inbox(
         &self,
-        role: InboxRole,
+        inbox: HeldInbox,
         operation: &ProcessedOperation<WireBody>,
     ) -> anyhow::Result<Option<ScopedOp>> {
         let Ok(sealed) = operation.message().decode::<InboxPayload>() else {
@@ -64,7 +68,7 @@ impl Node {
         };
         let peer = self.sealed_peer(topic, author, &sealed)?;
         Ok(Some(ScopedOp::ContactExchange(ContactExchangeOp {
-            role,
+            inbox,
             peer,
             sealed,
             message,
@@ -85,7 +89,7 @@ impl Node {
 
 #[cfg(test)]
 mod tests {
-    use crate::stores::{AcceptedContact, SpaceRole, TopicRole};
+    use crate::stores::{AcceptedContact, HeldTopic, SpaceRole, TopicRole};
     use crate::testing::*;
     use crate::topic::kind;
     use crate::*;
@@ -243,9 +247,15 @@ mod tests {
             .unwrap();
         let direct = bobbi.direct_chat_with(&alice).await;
         let action = ChatAction::Message(ChatMessageContent::text_only("hi"));
-        let in_space = ScopedOp::DirectChat(DirectChatAction::Accepted(AcceptedChatAction::Chat(
-            action.clone(),
-        )));
+        let Some(HeldTopic::DirectChat(space)) =
+            bobbi.local_store.held_topic(direct.into()).await.unwrap()
+        else {
+            panic!("the direct chat is not held as one");
+        };
+        let in_space = ScopedOp::DirectChat(
+            space,
+            DirectChatAction::Accepted(AcceptedChatAction::Chat(action.clone())),
+        );
         let before_acceptance = ScopedOp::Preaccept(PreacceptOp {
             chat_id: direct,
             peer: alice.device_id(),
@@ -255,7 +265,7 @@ mod tests {
         let granted = async |author: DeviceId, op: &ScopedOp| {
             bobbi
                 .projection
-                .fetch_grant(bobbi.device_id(), author, direct.into(), op)
+                .fetch_grant(bobbi.device_id(), author, op)
                 .await
                 .unwrap()
                 .is_some()

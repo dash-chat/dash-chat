@@ -65,9 +65,8 @@ use crate::topic::{Topic, TopicId, kind};
 use crate::wire::{ChatAction, WireBody};
 use crate::{
     AgentId, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupId,
-    DeviceGroupPayload, DeviceId, DirectChatId, EditMessageError, MediaBundle, MediaMetadata,
-    OutgoingFile, OutgoingMedia, PendingContactRequest, SealContext, SealError, Sealed,
-    SendMessageError,
+    DeviceGroupPayload, DeviceId, EditMessageError, MediaBundle, MediaMetadata, OutgoingFile,
+    OutgoingMedia, PendingContactRequest, SealContext, SealError, Sealed, SendMessageError,
 };
 use crate::{Cbor, NodeBlobSource, Secret};
 use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
@@ -961,7 +960,7 @@ impl Node {
     /// Once the request is accepted, this is the space the chat takes place
     /// in. Before that no space exists, and this is the id both of us derive
     /// for the pending chat.
-    pub async fn direct_chat_id(&self, peer: DeviceId) -> anyhow::Result<Option<DirectChatId>> {
+    pub async fn direct_chat_id(&self, peer: DeviceId) -> anyhow::Result<Option<ChatId>> {
         if let Some(space) = self.projection.accepted_direct_chat(peer).await? {
             return Ok(Some(space));
         }
@@ -999,15 +998,12 @@ impl Node {
 
     /// The space of our direct chat with `peer`, which exists once the contact
     /// request between us was accepted.
-    pub async fn accepted_direct_chat(
-        &self,
-        peer: DeviceId,
-    ) -> anyhow::Result<Option<DirectChatId>> {
+    pub async fn accepted_direct_chat(&self, peer: DeviceId) -> anyhow::Result<Option<ChatId>> {
         self.projection.accepted_direct_chat(peer).await
     }
 
     #[cfg(feature = "testing")]
-    pub async fn direct_chat_with(&self, other: &TestNode) -> DirectChatId {
+    pub async fn direct_chat_with(&self, other: &TestNode) -> ChatId {
         self.direct_chat_id(other.device_id())
             .await
             .unwrap()
@@ -1015,10 +1011,7 @@ impl Node {
     }
 
     /// [`Self::direct_chat_id`] of someone we exchanged a contact request with.
-    pub(crate) async fn known_direct_chat_id(
-        &self,
-        peer: DeviceId,
-    ) -> anyhow::Result<DirectChatId> {
+    pub(crate) async fn known_direct_chat_id(&self, peer: DeviceId) -> anyhow::Result<ChatId> {
         self.direct_chat_id(peer)
             .await?
             .ok_or_else(|| anyhow::anyhow!("no direct chat with {:?}", peer.aliased()))
@@ -1026,7 +1019,7 @@ impl Node {
 
     /// Create the space of our direct chat with `peer`, whose contact request
     /// we are accepting, with the two of us in it as equals.
-    async fn create_direct_chat_space(&self, peer: DeviceId) -> anyhow::Result<DirectChatId> {
+    async fn create_direct_chat_space(&self, peer: DeviceId) -> anyhow::Result<ChatId> {
         self.keybundle_of(peer).await?;
         let (chat_id, _) = self.create_space(SpaceRole::DirectChat, vec![]).await?;
         let space = self.streams.space(chat_id.into()).await?;
@@ -2454,7 +2447,7 @@ impl Node {
     /// chat with the two of us in it, and publishes the contact marker.
     /// Returns that space, which the chat goes by from now on.
     #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, fields(me = ?self.device_id().aliased())))]
-    pub async fn accept_contact(&self, agent_id: AgentId) -> Result<DirectChatId, AddContactError> {
+    pub async fn accept_contact(&self, agent_id: AgentId) -> Result<ChatId, AddContactError> {
         // The requester's device was mapped to their agent_id when the request
         // arrived; recover it to establish their network presence.
         let device_pubkey = self
@@ -2563,7 +2556,7 @@ impl Node {
         &self,
         peer: DeviceId,
         agent_id: AgentId,
-        direct_chat_id: DirectChatId,
+        direct_chat_id: ChatId,
     ) -> anyhow::Result<()> {
         let _completing = self.accept_completion.lock().await;
         if !self.accepted_contact_agent_ids().await?.contains(&agent_id) {
@@ -2666,7 +2659,7 @@ impl Node {
         &self,
         reply_topic: Topic<kind::Inbox>,
         requester: DeviceId,
-        direct_chat_id: DirectChatId,
+        direct_chat_id: ChatId,
     ) -> Result<(), Error> {
         let Some(profile) = self
             .my_profile()

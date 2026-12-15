@@ -1,3 +1,4 @@
+use super::held_topic::HeldTopic;
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
@@ -266,6 +267,12 @@ impl LocalStore {
             .fetch_optional(&self.pool)
             .await?;
         row.map(|(role,)| TopicRole::from_db(role)).transpose()
+    }
+
+    /// The topic as what the role we hold it with says it is, if we hold it.
+    pub async fn held_topic(&self, topic: TopicId) -> anyhow::Result<Option<HeldTopic>> {
+        let role = self.topic_role(topic).await?;
+        Ok(role.map(|role| HeldTopic::new(topic, role)))
     }
 
     /// Reads pick a topic's message log by its row (`Node::app_message_log_id`), so

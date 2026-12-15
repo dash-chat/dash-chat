@@ -6,6 +6,7 @@ use aliased::Aliasing;
 use anyhow::Context;
 
 use super::*;
+use crate::stores::HeldTopic;
 use crate::*;
 
 #[derive(derive_more::Deref, derive_more::From)]
@@ -124,12 +125,17 @@ impl Behavior {
                 let Some(Payload::Chat(ChatPayload::JoinGroup { chat_id, .. })) = &n.payload else {
                     return None;
                 };
-                Some((ChatId::from_topic_id(n.topic), *chat_id))
+                Some((n.topic, *chat_id))
             })
             .await
             .context("no group invitation found")?;
 
         tracing::info!(?chat_id, "accepted group invitation");
+        let Some(HeldTopic::DirectChat(direct_chat)) =
+            self.node.local_store.held_topic(direct_chat).await?
+        else {
+            anyhow::bail!("invited outside of a direct chat");
+        };
         let invited_by = self
             .node
             .projection
