@@ -131,7 +131,7 @@ async fn receiver_renders_reply_to_unknown_message_as_a_normal_message() {
     // the message itself — the frontend renders it as a normal message with
     // no quote, exactly as it does for any other invalid reply annotation.
     let unknown = OpReference {
-        hash_fn: HashFnId::ContentV1,
+        hash_fn: HashFnId::ContentV2,
         digest: vec![9; 32],
     };
     alice

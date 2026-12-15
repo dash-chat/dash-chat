@@ -281,7 +281,7 @@ async fn receiver_ignores_edit_of_unknown_message() {
     // Alice injects an edit whose reference names no operation in the chat,
     // bypassing author-side validation. No node can resolve it.
     let unknown = OpReference {
-        hash_fn: HashFnId::ContentV1,
+        hash_fn: HashFnId::ContentV2,
         digest: vec![9; 32],
     };
     alice

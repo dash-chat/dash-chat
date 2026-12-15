@@ -87,8 +87,7 @@ pub enum InboxPlaintext {
     /// inbox (see [`crate::topic::preaccept_log_path`]), since the chat has no
     /// space yet.
     Preaccept {
-        /// The [`crate::DirectChatAction`] exactly as the sender encoded it, so that it
-        /// keeps its [`OpReference`] once republished into the space.
+        /// The encoded [`crate::DirectChatAction`] the sender wrote.
         #[serde(with = "serde_bytes")]
         payload: Vec<u8>,
     },

@@ -9,9 +9,9 @@ use crate::DeviceId;
 )]
 #[repr(u8)]
 pub enum HashFnId {
-    /// BLAKE3 over an operation's author, timestamp and plaintext payload,
-    /// see [`OpReference::content_v1`].
-    ContentV1 = 1,
+    /// BLAKE3 over an operation's author, timestamp and content, see
+    /// [`OpReference::content_v2`].
+    ContentV2 = 2,
 }
 
 impl TryFrom<u8> for HashFnId {
@@ -19,7 +19,7 @@ impl TryFrom<u8> for HashFnId {
 
     fn try_from(id: u8) -> anyhow::Result<Self> {
         match id {
-            1 => Ok(Self::ContentV1),
+            2 => Ok(Self::ContentV2),
             _ => Err(anyhow::anyhow!("unknown hash function id {id}")),
         }
     }
@@ -61,15 +61,17 @@ impl OpReference {
         })
     }
 
-    /// `timestamp` is the operation's header timestamp, and `plaintext` its
-    /// payload exactly as the author encoded it, before any encryption.
-    pub fn content_v1(author: DeviceId, timestamp: u64, plaintext: &[u8]) -> Self {
-        let mut hasher = blake3::Hasher::new_derive_key("dashchat op reference content v1");
+    /// `timestamp` is the operation's header timestamp. `content` is the
+    /// encoded [`ChatAction`](crate::ChatAction) of an operation that
+    /// carries one, whatever wraps it in the log it sits in, and otherwise
+    /// the operation's whole body before any encryption.
+    pub fn content_v2(author: DeviceId, timestamp: u64, content: &[u8]) -> Self {
+        let mut hasher = blake3::Hasher::new_derive_key("dashchat op reference content v2");
         hasher.update(author.as_bytes());
         hasher.update(&timestamp.to_be_bytes());
-        hasher.update(plaintext);
+        hasher.update(content);
         Self {
-            hash_fn: HashFnId::ContentV1,
+            hash_fn: HashFnId::ContentV2,
             digest: hasher.finalize().as_bytes().to_vec(),
         }
     }
@@ -86,33 +88,33 @@ mod tests {
     }
 
     #[test]
-    fn content_v1_is_deterministic() {
+    fn content_v2_is_deterministic() {
         assert_eq!(
-            OpReference::content_v1(device(1), 1000, b"hello"),
-            OpReference::content_v1(device(1), 1000, b"hello"),
+            OpReference::content_v2(device(1), 1000, b"hello"),
+            OpReference::content_v2(device(1), 1000, b"hello"),
         );
     }
 
     #[test]
-    fn content_v1_covers_author_timestamp_and_plaintext() {
-        let reference = OpReference::content_v1(device(1), 1000, b"hello");
+    fn content_v2_covers_author_timestamp_and_content() {
+        let reference = OpReference::content_v2(device(1), 1000, b"hello");
         assert_ne!(
             reference,
-            OpReference::content_v1(device(2), 1000, b"hello")
+            OpReference::content_v2(device(2), 1000, b"hello")
         );
         assert_ne!(
             reference,
-            OpReference::content_v1(device(1), 1001, b"hello")
+            OpReference::content_v2(device(1), 1001, b"hello")
         );
         assert_ne!(
             reference,
-            OpReference::content_v1(device(1), 1000, b"hullo")
+            OpReference::content_v2(device(1), 1000, b"hullo")
         );
     }
 
     #[test]
     fn survives_a_cbor_round_trip() {
-        let reference = OpReference::content_v1(device(1), 1000, b"hello");
+        let reference = OpReference::content_v2(device(1), 1000, b"hello");
         let bytes = encode_cbor(&reference).unwrap();
         let decoded: OpReference = decode_cbor(bytes.as_slice()).unwrap();
         assert_eq!(decoded, reference);
@@ -120,7 +122,7 @@ mod tests {
 
     #[test]
     fn survives_a_bytes_round_trip() {
-        let reference = OpReference::content_v1(device(1), 1000, b"hello");
+        let reference = OpReference::content_v2(device(1), 1000, b"hello");
         assert_eq!(
             OpReference::from_bytes(&reference.to_bytes()).unwrap(),
             reference
