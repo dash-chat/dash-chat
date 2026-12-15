@@ -604,16 +604,10 @@ impl Node {
                     // advertised inbox we only synced as an intermediary): ignore.
                     return Ok(());
                 }
-                let invitation = match self.open_sealed_payload(topic_id, author, sealed) {
-                    Ok(invitation) => invitation,
-                    Err(err) => {
-                        tracing::warn!(?author, ?err, "can't open an inbox message; ignoring");
-                        return Ok(());
-                    }
+                let Some(invitation) = self.open_inbox(topic_id, header, sealed) else {
+                    return Ok(());
                 };
                 match &invitation {
-                    // One that reaches here sits outside its preaccept log.
-                    InboxPlaintext::Preaccept { .. } => {}
                     InboxPlaintext::ContactRequest { keybundle, .. } => {
                         // A request arrived on our advertised inbox. Perform no
                         // network side-effects (bootstrap registration) and

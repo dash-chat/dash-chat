@@ -35,11 +35,38 @@ impl Profile {
     }
 }
 
-/// What travels on an inbox topic: an [`InboxPlaintext`] only its sender and
-/// the device it is addressed to can read. Inboxes are not spaces, so nothing
-/// else encrypts them.
+/// What travels on an inbox topic: a value only its sender and the device it
+/// is addressed to can read. Inboxes are not spaces, so nothing else encrypts
+/// them. The log it sits in says what it holds: a [`ContactRequest`], a
+/// [`ContactRequestAccept`] or, in a preaccept log, a
+/// [`ChatAction`](crate::ChatAction).
 pub type InboxPayload = Sealed<InboxPlaintext>;
 
+/// The body of an operation in an inbox's log of contact requests, see
+/// [`InboxPlaintext::ContactRequest`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContactRequest {
+    pub profile: Profile,
+    pub keybundle: p2panda::spaces::Member,
+    pub reply_topic: Topic<kind::Inbox>,
+    pub expires_at: u64,
+}
+
+impl Cbor for ContactRequest {}
+
+/// The body of an operation in an inbox's log of acceptances, see
+/// [`InboxPlaintext::ContactRequestAccept`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContactRequestAccept {
+    pub profile: Profile,
+    pub keybundle: p2panda::spaces::Member,
+    pub direct_chat_id: ChatId,
+}
+
+impl Cbor for ContactRequestAccept {}
+
+/// A contact request or its acceptance, opened from the inbox log that
+/// carries it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum InboxPlaintext {
@@ -82,18 +109,28 @@ pub enum InboxPlaintext {
         agent_id: AgentId,
         direct_chat_id: ChatId,
     },
-    /// A chat operation written into a direct chat before its contact request
-    /// was accepted. It lives in the sender's preaccept log of the recipient's
-    /// inbox (see [`crate::topic::preaccept_log_path`]), since the chat has no
-    /// space yet.
-    Preaccept {
-        /// The encoded [`crate::DirectChatAction`] the sender wrote.
-        #[serde(with = "serde_bytes")]
-        payload: Vec<u8>,
-    },
 }
 
-impl Cbor for InboxPlaintext {}
+impl InboxPlaintext {
+    pub fn request(author: DeviceId, request: ContactRequest) -> Self {
+        Self::ContactRequest {
+            profile: request.profile,
+            keybundle: request.keybundle,
+            agent_id: author.into(),
+            reply_topic: request.reply_topic,
+            expires_at: request.expires_at,
+        }
+    }
+
+    pub fn accept(author: DeviceId, accept: ContactRequestAccept) -> Self {
+        Self::ContactRequestAccept {
+            profile: accept.profile,
+            keybundle: accept.keybundle,
+            agent_id: author.into(),
+            direct_chat_id: accept.direct_chat_id,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupInfo {
@@ -170,21 +207,6 @@ pub enum ChatPayload {
     MessageAck {
         acks: BTreeMap<DeviceId, AckedOp>,
     },
-}
-
-impl ChatPayload {
-    /// Whether someone may write this to us before the contact request
-    /// between us is accepted: what a person writes in a chat, and nothing
-    /// that makes the reader join, fetch or record something.
-    pub fn allowed_before_accept(&self) -> bool {
-        matches!(
-            self,
-            Self::Message(_)
-                | Self::EditMessage { .. }
-                | Self::DeleteMessage { .. }
-                | Self::Reaction(_)
-        )
-    }
 }
 
 /// An entry in a [`ChatPayload::MessageAck`] map. `seq` duplicates the

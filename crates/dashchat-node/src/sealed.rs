@@ -162,6 +162,19 @@ impl<T: Cbor> Sealed<T> {
         )?;
         Ok(T::from_bytes(&plaintext)?)
     }
+}
+
+impl<T> Sealed<T> {
+    /// The same sealed bytes, to be opened as a `U`. The log a sealed value
+    /// sits in says what it holds.
+    pub fn retype<U>(self) -> Sealed<U> {
+        Sealed {
+            nonce: self.nonce,
+            ciphertext: self.ciphertext,
+            recipient_note: self.recipient_note,
+            plaintext: PhantomData,
+        }
+    }
 
     /// Who this value is addressed to, as `open` takes it: the holder of
     /// `device_key`, unless they are the sender, who noted the recipient.

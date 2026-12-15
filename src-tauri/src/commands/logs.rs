@@ -168,14 +168,14 @@ impl SimplifiedHeader {
 fn readable_payload(
     node: Option<&Node>,
     topic: TopicId,
-    author: DeviceId,
+    header: &Header,
     payload: Payload,
 ) -> anyhow::Result<Option<serde_json::Value>> {
     let Payload::Inbox(sealed) = &payload else {
         return Ok(Some(serde_json::to_value(payload)?));
     };
     let node = node.ok_or_else(|| anyhow::anyhow!("no node to open an inbox message with"))?;
-    let Some(readable) = node.readable_inbox_message(topic, author, sealed) else {
+    let Some(readable) = node.readable_inbox_message(topic, header, sealed) else {
         return Ok(None);
     };
     Ok(Some(
@@ -193,7 +193,7 @@ pub fn simplify(
 ) -> anyhow::Result<SimplifiedOperation> {
     let has_payload = !matches!(payload, Ok(None));
     let body = match payload {
-        Ok(Some(payload)) => readable_payload(node, topic, header.verifying_key.into(), payload)?,
+        Ok(Some(payload)) => readable_payload(node, topic, &header, payload)?,
         Ok(None) | Err(_) => None,
     };
 

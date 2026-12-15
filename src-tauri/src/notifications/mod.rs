@@ -184,8 +184,8 @@ pub async fn build_notification_data(
             chat_message_notification(node, topic, sender_device_id, content, id).await
         }
         Payload::Inbox(sealed) => {
-            let Ok(dashchat_node::InboxPlaintext::ContactRequest { profile, .. }) =
-                node.open_sealed_payload(topic, sender_device_id, sealed)
+            let Some(dashchat_node::InboxPlaintext::ContactRequest { profile, .. }) =
+                node.open_inbox(topic, header, sealed)
             else {
                 return None;
             };

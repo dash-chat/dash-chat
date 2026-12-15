@@ -72,6 +72,8 @@ pub enum ChatAction {
     Reaction(ChatReaction),
 }
 
+impl crate::Cbor for ChatAction {}
+
 /// What the members of any chat space may write in it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
@@ -91,6 +93,8 @@ pub enum DirectChatAction {
         add_member_operation_hash: Hash,
     },
 }
+
+impl crate::Cbor for DirectChatAction {}
 
 /// The body of an operation in a group chat's space.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

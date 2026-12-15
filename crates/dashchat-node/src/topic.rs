@@ -167,12 +167,21 @@ pub fn application_log_id(topic: TopicId) -> LogId {
 }
 
 /// The path, within an inbox topic, of the sub-log each device writes its
-/// contact requests and acceptances to.
+/// contact requests to.
 pub const CONTACT_REQUESTS_LOG_PATH: &str = "/contact_requests/v1";
 
 /// The log [`CONTACT_REQUESTS_LOG_PATH`] names in the inbox `topic`.
 pub fn contact_requests_log_id(topic: TopicId) -> LogId {
     LogId::from_topic_and_path(topic, CONTACT_REQUESTS_LOG_PATH)
+}
+
+/// The path, within an inbox topic, of the sub-log each device writes its
+/// acceptances of contact requests to.
+pub const CONTACT_ACCEPTS_LOG_PATH: &str = "/contact_accepts/v1";
+
+/// The log [`CONTACT_ACCEPTS_LOG_PATH`] names in the inbox `topic`.
+pub fn contact_accepts_log_id(topic: TopicId) -> LogId {
+    LogId::from_topic_and_path(topic, CONTACT_ACCEPTS_LOG_PATH)
 }
 
 /// The path, within an inbox topic, of the sub-log that holds what `sender`

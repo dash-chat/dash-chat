@@ -1,5 +1,5 @@
 use p2panda::streams::ProcessedOperation;
-use p2panda_core::cbor::{decode_cbor, encode_cbor};
+use p2panda_core::cbor::decode_cbor;
 
 use crate::stores::PreacceptLog;
 
@@ -60,15 +60,40 @@ impl Node {
         peer: DeviceId,
         payload: ChatPayload,
     ) -> anyhow::Result<Header> {
+        let action = ChatAction::try_from(payload).map_err(|_| {
+            anyhow::anyhow!("only what a person writes in a chat is published before acceptance")
+        })?;
+        self.publish_sealed_preaccept(inbox, peer, &action).await
+    }
+
+    /// Publish into the preaccept log of the direct chat `chat_id` something
+    /// that does not belong there. For testing how its reader handles it.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn publish_preaccept_raw<T: Cbor>(
+        &self,
+        chat_id: ChatId,
+        plaintext: &T,
+    ) -> anyhow::Result<Header> {
+        let (inbox, peer) = self
+            .unaccepted_request_inbox(chat_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("the chat has no unaccepted request"))?;
+        self.publish_sealed_preaccept(inbox, peer, plaintext).await
+    }
+
+    async fn publish_sealed_preaccept<T: Cbor>(
+        &self,
+        inbox: Topic<kind::Inbox>,
+        peer: DeviceId,
+        plaintext: &T,
+    ) -> anyhow::Result<Header> {
         let log = PreacceptLog {
             inbox,
             sender: self.device_id(),
         };
-        let plaintext = InboxPlaintext::Preaccept {
-            payload: encode_cbor(&DirectChatAction::try_from(payload)?)?,
-        };
-        let sealed = self.sealed_payload(inbox, peer, &plaintext)?;
-        self.publish_to_path(inbox, &log.path(), sealed).await
+        let sealed = self.sealed_payload(inbox, peer, plaintext)?;
+        self.publish_to_path(inbox, &log.path(), sealed.retype::<InboxPlaintext>())
+            .await
     }
 
     /// The chat operation `operation` carries, if it sits in a preaccept log
@@ -105,18 +130,11 @@ impl Node {
         if log.log_id() != log_id {
             return Ok(None);
         }
-        let Ok(InboxPlaintext::Preaccept { payload: plaintext }) =
-            sealed.open(&self.node_keys.private_key, topic, author)
-        else {
-            return Ok(None);
-        };
-        let Ok(action) = decode_cbor::<DirectChatAction, _>(plaintext.as_slice()) else {
+        let action = sealed.clone().retype::<ChatAction>();
+        let Ok(action) = self.open_sealed_payload(topic, author, &action) else {
             return Ok(None);
         };
         let payload = ChatPayload::from(action);
-        if !payload.allowed_before_accept() {
-            return Ok(None);
-        }
         let peer = self.sealed_peer(topic, author, sealed)?;
         Ok(Some(PreacceptOp {
             chat_id: crate::pending_direct_chat_id(self.device_id(), peer),
