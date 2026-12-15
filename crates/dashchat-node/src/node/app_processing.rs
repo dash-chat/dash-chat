@@ -579,9 +579,17 @@ impl Node {
 
         match &op {
             ScopedOp::DirectChat(DirectChatAction::JoinGroup { chat_id, .. }) => {
-                self.join_chat_group(*chat_id)
-                    .await
-                    .context("failed to join group from invitation")?;
+                let direct_chat = ChatId::from_topic_id(topic);
+                match self.projection.accepted_contact_in(direct_chat).await? {
+                    Some(invited_by) => self
+                        .join_chat_group(&invited_by, *chat_id)
+                        .await
+                        .context("failed to join group from invitation")?,
+                    None => warn!(
+                        op = ?hash.aliased(),
+                        "ignoring a group invitation in a direct chat that is not accepted"
+                    ),
+                }
             }
 
             ScopedOp::ContactExchange(exchange) => {
@@ -633,15 +641,17 @@ impl Node {
                 // Nothing is fetched for someone whose request we have not
                 // accepted; the copy they publish into the space afterwards
                 // gets here again.
-                let from_stranger =
-                    matches!(op, ScopedOp::Preaccept(_)) && author != self.device_id();
-                if let (Some(media), Some(blob_sync), false) =
-                    (m.media(), &self.blob_sync, from_stranger)
+                let grant = self
+                    .projection
+                    .fetch_grant(self.device_id(), author, topic, &op)
+                    .await?;
+                if let (Some(media), Some(blob_sync), Some(grant)) =
+                    (m.media(), &self.blob_sync, &grant)
                 {
                     self.blob_decrypt_index.insert_blobs(topic.into(), media);
                     for item in media.iter() {
                         blob_sync
-                            .add_to_fetch_pool(topic.into(), author, hash, item.hash())
+                            .add_to_fetch_pool(grant, topic.into(), author, hash, item.hash())
                             .await?;
                     }
                 }
