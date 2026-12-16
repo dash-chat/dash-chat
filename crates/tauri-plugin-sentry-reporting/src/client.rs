@@ -16,6 +16,8 @@ pub(crate) fn options(config: &Config, pending: Arc<PendingLogs>) -> ClientOptio
     let patterns = config.redact.clone();
     let log_patterns = config.redact.clone();
 
+    // The deprecation comes from `enable_logs`
+    #[allow(deprecated)]
     let mut options = ClientOptions::new()
         .release(config.release.clone())
         .environment(config.environment.clone())

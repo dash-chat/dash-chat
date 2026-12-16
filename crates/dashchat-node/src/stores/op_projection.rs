@@ -1838,7 +1838,7 @@ impl From<anyhow::Error> for ProjectionError {
 }
 
 #[derive(Clone, Deref, From)]
-#[deprecated = "XXX: this is temporary only until we properly implement projections of operations. Until then we grab data directly from the node."]
+// TODO(ACID): XXX: this is temporary only until we properly implement projections of operations. Until then we grab data directly from the node.
 pub struct BadUseOfNode(crate::Node);
 
 #[cfg(test)]
