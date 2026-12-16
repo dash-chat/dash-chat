@@ -6,6 +6,14 @@ lto = "fat"
 codegen-units = 1
 # inherits = "release"
 
+# Unoptimized, verifying one signature takes long enough that a group of
+# nodes syncing with each other spends most of its time on it.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+
+[profile.dev.package.ed25519-dalek]
+opt-level = 3
+
 [workspace]
 members = ["crates/*", "src-tauri"]
 resolver = "2"
