@@ -3,7 +3,6 @@ use dashchat_utils::SeqNum;
 use derive_more::derive::{Deref, From};
 use p2panda::Hash;
 use p2panda::operation::Header;
-use p2panda::streams::ProcessedOperation;
 use p2panda_core::cbor::encode_cbor;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
@@ -11,9 +10,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::held_topic::DirectChatId;
 use super::witness::AcceptedContact;
+use crate::node::streams::TopicOperation;
 use crate::{
-    AcceptedChatAction, AckedOp, ChatAction, ChatId, ChatRef, ContactExchangeOp,
-    DeviceGroupPayload, DirectChatAction, GroupChatAction, InboxPlaintext, ScopedOp, WireBody,
+    AcceptedChatAction, AckedOp, ChatAction, ChatId, ChatRef, ContactExchangeOp, DeviceGroupAction,
+    DirectChatAction, GroupChatAction, InboxPlaintext, ScopedOp,
     topic::{InboxId, StoredTopic},
 };
 use crate::{
@@ -128,7 +128,7 @@ const MIGRATIONS: &[&str] = &[
         ON op_references (hash_fn, digest)",
 ];
 
-fn operation_timestamp(operation: &ProcessedOperation<WireBody>) -> u64 {
+fn operation_timestamp(operation: &TopicOperation) -> u64 {
     operation.processed().header().extensions.timestamp().into()
 }
 
@@ -756,7 +756,7 @@ impl OpProjection {
     pub async fn reduce(
         &self,
         me: AgentId,
-        operation: &ProcessedOperation<WireBody>,
+        operation: &TopicOperation,
         op: &ScopedOp,
         // XXX: once refined operation logs (e.g. `all_valid_ops`) are moved
         //      to the projection layer, this Node injection must be removed.
@@ -801,7 +801,7 @@ impl OpProjection {
     async fn reduce_chat_action(
         &self,
         topic: TopicId,
-        operation: &ProcessedOperation<WireBody>,
+        operation: &TopicOperation,
         action: &ChatAction,
         preaccept: bool,
         node: BadUseOfNode,
@@ -875,7 +875,7 @@ impl OpProjection {
 
     async fn reduce_accepted_chat(
         &self,
-        operation: &ProcessedOperation<WireBody>,
+        operation: &TopicOperation,
         action: &AcceptedChatAction,
         node: BadUseOfNode,
     ) -> Result<Vec<SystemNotification>, ProjectionError> {
@@ -932,18 +932,18 @@ impl OpProjection {
     async fn reduce_device_group(
         &self,
         me: AgentId,
-        operation: &ProcessedOperation<WireBody>,
-        payload: &DeviceGroupPayload,
+        operation: &TopicOperation,
+        payload: &DeviceGroupAction,
         node: BadUseOfNode,
     ) -> Result<Vec<SystemNotification>, ProjectionError> {
         let author = DeviceId::from(operation.author());
         let mut events = self.record_stored_reference(operation, &node).await?;
         let event = match payload {
-            DeviceGroupPayload::SetProfile(profile) => {
+            DeviceGroupAction::SetProfile(profile) => {
                 self.save_agent_mapping(author, me).await?;
                 self.reduce_profile(author, profile, operation).await?
             }
-            DeviceGroupPayload::AddContact {
+            DeviceGroupAction::AddContact {
                 agent_id,
                 direct_chat_topic_id,
                 device_pubkey,
@@ -953,20 +953,20 @@ impl OpProjection {
                     .await?;
                 None
             }
-            DeviceGroupPayload::PendingContactRequest(request) => {
+            DeviceGroupAction::PendingContactRequest(request) => {
                 self.register_contact_request(node.device_id(), author, request.device_pubkey)
                     .await?;
                 None
             }
-            DeviceGroupPayload::BlockAgent(agent_id) => {
+            DeviceGroupAction::BlockAgent(agent_id) => {
                 self.block_agent(*agent_id).await?;
                 None
             }
-            DeviceGroupPayload::UnblockAgent(agent_id) => {
+            DeviceGroupAction::UnblockAgent(agent_id) => {
                 self.unblock_agent(*agent_id).await?;
                 None
             }
-            DeviceGroupPayload::DeleteForMe(delete) => {
+            DeviceGroupAction::DeleteForMe(delete) => {
                 let chat_id = self.chat_id_of_ref(node.device_id(), delete.chat).await?;
                 let hashes = self
                     .tombstone_message_for_me(chat_id, &delete.message, node)
@@ -987,7 +987,7 @@ impl OpProjection {
     //             This needs to be limited to only accepted requests.
     async fn reduce_contact_exchange(
         &self,
-        operation: &ProcessedOperation<WireBody>,
+        operation: &TopicOperation,
         exchange: &ContactExchangeOp,
         node: BadUseOfNode,
     ) -> Result<Vec<SystemNotification>, ProjectionError> {
@@ -1057,7 +1057,7 @@ impl OpProjection {
         &self,
         author: DeviceId,
         profile: &Profile,
-        operation: &ProcessedOperation<WireBody>,
+        operation: &TopicOperation,
     ) -> anyhow::Result<Option<SystemNotification>> {
         let changed = self
             .save_profile(author, profile.clone(), operation_timestamp(operation))
@@ -1075,7 +1075,7 @@ impl OpProjection {
     /// taken from the body as it is stored.
     async fn record_stored_reference(
         &self,
-        operation: &ProcessedOperation<WireBody>,
+        operation: &TopicOperation,
         node: &BadUseOfNode,
     ) -> Result<Vec<SystemNotification>, ProjectionError> {
         let topic = operation.topic();
@@ -1095,7 +1095,7 @@ impl OpProjection {
     /// Record an operation in a chat's space that leaves nothing else here.
     async fn record_chat_op(
         &self,
-        operation: &ProcessedOperation<WireBody>,
+        operation: &TopicOperation,
         node: &BadUseOfNode,
     ) -> Result<Vec<SystemNotification>, ProjectionError> {
         let events = self.record_stored_reference(operation, node).await?;
@@ -1103,10 +1103,7 @@ impl OpProjection {
         Ok(events)
     }
 
-    async fn record_log_head(
-        &self,
-        operation: &ProcessedOperation<WireBody>,
-    ) -> anyhow::Result<()> {
+    async fn record_log_head(&self, operation: &TopicOperation) -> anyhow::Result<()> {
         let header = operation.processed().header();
         let author = DeviceId::from(operation.author());
         self.record_chat_log_head(operation.topic(), author, header.seq_num, header.hash())
@@ -1508,7 +1505,7 @@ impl OpProjection {
         device_id: DeviceId,
         agent_id: AgentId,
         profile: &Profile,
-        operation: &ProcessedOperation<WireBody>,
+        operation: &TopicOperation,
     ) -> anyhow::Result<SystemNotification> {
         self.save_agent_mapping(device_id, agent_id).await?;
         self.save_profile(device_id, profile.clone(), operation_timestamp(operation))
@@ -1662,7 +1659,7 @@ impl OpProjection {
     async fn record_op_reference(
         &self,
         topic: TopicId,
-        operation: &ProcessedOperation<WireBody>,
+        operation: &TopicOperation,
         content: &[u8],
         preaccept: bool,
     ) -> anyhow::Result<OpReference> {

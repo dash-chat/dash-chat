@@ -1,5 +1,8 @@
 use tracing::debug;
 
+use crate::TopicBody;
+use crate::node::streams::StreamsError;
+
 use super::*;
 
 impl Node {
@@ -62,27 +65,8 @@ impl Node {
             .topic_role(topic)
             .await?
             .ok_or_else(|| anyhow::anyhow!("publishing to a topic held with no role"))?;
-        self.publish_body_at(topic, path, payload.to_wire(role)?)
-            .await
-    }
+        let body = payload.to_wire(role)?;
 
-    /// Publish a body as it is, whatever its topic carries.
-    #[cfg(any(test, feature = "testing"))]
-    pub async fn publish_body(
-        &self,
-        topic: impl Into<TopicId>,
-        body: WireBody,
-    ) -> Result<Header, anyhow::Error> {
-        self.publish_body_at(topic, None, body).await
-    }
-
-    async fn publish_body_at(
-        &self,
-        topic: impl Into<TopicId>,
-        path: Option<&str>,
-        body: WireBody,
-    ) -> Result<Header, anyhow::Error> {
-        let topic: TopicId = topic.into();
         // This only means the operation has been handed to the pipeline, not that it has been
         // published or processed yet.
         let process_fut = warn_if_slow(
@@ -90,9 +74,12 @@ impl Node {
             // Boxed: this future is inlined into every caller of `publish`, and p2panda's
             // space futures make it large enough to overflow their stacks.
             Box::pin(async {
-                match path {
-                    Some(path) => self.streams.publish_to_path(topic, path, body).await,
-                    None => self.streams.publish(topic, body).await,
+                match (path, body) {
+                    (Some(path), TopicBody::Inbox(sealed)) => {
+                        self.streams.publish_to_path(topic, path, sealed).await
+                    }
+                    (Some(_), _) => Err(StreamsError::NotAPlainTopic(topic)),
+                    (None, body) => self.streams.publish(topic, body).await,
                 }
             }),
         )

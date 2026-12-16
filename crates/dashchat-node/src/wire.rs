@@ -8,10 +8,13 @@ use p2panda_core::cbor::{decode_cbor, encode_cbor};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::payload::{
+    DeleteForMePayload, PendingContactRequest, ReadMessagesPayload, ReportContactPayload,
+};
 use crate::stores::{SpaceRole, TopicRole};
 use crate::{
-    AckedOp, ChatId, ChatMessageContent, ChatPayload, ChatReaction, DeviceGroupPayload, DeviceId,
-    GroupInfo, InboxPayload, OpReference, Payload, Profile, Secret,
+    AckedOp, AgentId, ChatId, ChatMessageContent, ChatPayload, ChatReaction, DeviceId, GroupInfo,
+    InboxPayload, OpReference, Payload, Profile, Secret,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -24,36 +27,18 @@ pub enum WireError {
     Decode(String),
 }
 
-/// An operation's body before it is read as what its topic carries. Every
-/// stream publishes and receives this one type, and [`Payload::from_wire`]
-/// reads it by the role its topic is held with.
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct WireBody(ciborium::Value);
-
-impl std::fmt::Debug for WireBody {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("WireBody(..)")
-    }
+/// An operation's body, as the kind of topic it is written to carries it.
+/// Each kind of topic has a stream of its own body type.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TopicBody {
+    Inbox(InboxPayload),
+    DeviceGroup(DeviceGroupAction),
+    DirectChat(DirectChatAction),
+    GroupChat(GroupChatAction),
 }
 
-impl WireBody {
-    /// Read back from the bytes of `body`, so that it equals the body a
-    /// receiver decodes.
-    pub fn encode<T: Serialize>(body: &T) -> Result<Self, WireError> {
-        let bytes = encode_cbor(body).map_err(|err| WireError::Encode(err.to_string()))?;
-        Self::from_bytes(&bytes)
-    }
-
-    pub fn decode<T: DeserializeOwned>(&self) -> Result<T, WireError> {
-        self.0
-            .deserialized()
-            .map_err(|err| WireError::Decode(err.to_string()))
-    }
-
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, WireError> {
-        decode_cbor(bytes).map_err(|err| WireError::Decode(err.to_string()))
-    }
+fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, WireError> {
+    decode_cbor(bytes).map_err(|err| WireError::Decode(err.to_string()))
 }
 
 /// What a person writes in a chat. This is all that may be written to
@@ -102,6 +87,31 @@ impl crate::Cbor for DirectChatAction {}
 pub enum GroupChatAction {
     Accepted(AcceptedChatAction),
     GroupInfo(GroupInfo),
+}
+
+/// The body of an operation in our device group's space, which only our
+/// own devices write.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "payload")]
+pub enum DeviceGroupAction {
+    /// My own profile, the record of truth that my devices share. The copies
+    /// in [`ChatPayload::SetProfile`] are how it reaches other people.
+    SetProfile(Profile),
+    AddContact {
+        agent_id: AgentId,
+        direct_chat_topic_id: ChatId,
+        /// The contact's device that the direct chat is with, so the marker
+        /// says whose chat `direct_chat_topic_id` is whatever was replayed
+        /// before it.
+        device_pubkey: DeviceId,
+    },
+    PendingContactRequest(PendingContactRequest),
+    RejectContactRequest(AgentId),
+    BlockAgent(AgentId),
+    UnblockAgent(AgentId),
+    ReadMessages(ReadMessagesPayload),
+    DeleteForMe(DeleteForMePayload),
+    ReportContact(ReportContactPayload),
 }
 
 impl From<ChatAction> for ChatPayload {
@@ -210,40 +220,50 @@ impl TryFrom<ChatPayload> for GroupChatAction {
 
 impl Payload {
     /// The body that carries this payload on a topic held with `role`.
-    pub fn to_wire(self, role: TopicRole) -> Result<WireBody, WireError> {
+    pub fn to_wire(self, role: TopicRole) -> Result<TopicBody, WireError> {
         match (role, self) {
-            (TopicRole::Inbox(_), Payload::Inbox(sealed)) => WireBody::encode(&sealed),
+            (TopicRole::Inbox(_), Payload::Inbox(sealed)) => Ok(TopicBody::Inbox(sealed)),
             (TopicRole::Space(SpaceRole::DeviceGroup), Payload::DeviceGroup(payload)) => {
-                WireBody::encode(&payload)
+                Ok(TopicBody::DeviceGroup(payload))
             }
             (TopicRole::Space(SpaceRole::DirectChat), Payload::Chat(payload)) => {
-                WireBody::encode(&DirectChatAction::try_from(payload)?)
+                Ok(TopicBody::DirectChat(payload.try_into()?))
             }
             (TopicRole::Space(SpaceRole::GroupChat), Payload::Chat(payload)) => {
-                WireBody::encode(&GroupChatAction::try_from(payload)?)
+                Ok(TopicBody::GroupChat(payload.try_into()?))
             }
             _ => Err(WireError::OutOfScope),
         }
     }
 
-    /// Read `body` as what a topic held with `role` carries.
-    pub fn from_wire(role: TopicRole, body: &WireBody) -> Result<Self, WireError> {
+    /// Read the stored `bytes` of a body as what a topic held with `role`
+    /// carries.
+    pub fn from_wire_bytes(role: TopicRole, bytes: &[u8]) -> Result<Self, WireError> {
         Ok(match role {
-            TopicRole::Inbox(_) => Payload::Inbox(body.decode::<InboxPayload>()?),
+            TopicRole::Inbox(_) => Payload::Inbox(decode::<InboxPayload>(bytes)?),
             TopicRole::Space(SpaceRole::DeviceGroup) => {
-                Payload::DeviceGroup(body.decode::<DeviceGroupPayload>()?)
+                Payload::DeviceGroup(decode::<DeviceGroupAction>(bytes)?)
             }
             TopicRole::Space(SpaceRole::DirectChat) => {
-                Payload::Chat(body.decode::<DirectChatAction>()?.into())
+                Payload::Chat(decode::<DirectChatAction>(bytes)?.into())
             }
             TopicRole::Space(SpaceRole::GroupChat) => {
-                Payload::Chat(body.decode::<GroupChatAction>()?.into())
+                Payload::Chat(decode::<GroupChatAction>(bytes)?.into())
             }
         })
     }
+}
 
-    pub fn from_wire_bytes(role: TopicRole, bytes: &[u8]) -> Result<Self, WireError> {
-        Self::from_wire(role, &WireBody::from_bytes(bytes)?)
+impl TopicBody {
+    /// The bytes p2panda writes for this body.
+    pub fn to_bytes(&self) -> Result<Vec<u8>, WireError> {
+        match self {
+            Self::Inbox(body) => encode_cbor(body),
+            Self::DeviceGroup(body) => encode_cbor(body),
+            Self::DirectChat(body) => encode_cbor(body),
+            Self::GroupChat(body) => encode_cbor(body),
+        }
+        .map_err(|err| WireError::Encode(err.to_string()))
     }
 }
 
@@ -309,13 +329,13 @@ mod tests {
             (GROUP, group_info()),
             (
                 DEVICES,
-                Payload::DeviceGroup(DeviceGroupPayload::BlockAgent(
+                Payload::DeviceGroup(DeviceGroupAction::BlockAgent(
                     DeviceId::from(p2panda::SigningKey::generate().verifying_key()).into(),
                 )),
             ),
         ] {
-            let body = payload.clone().to_wire(role).unwrap();
-            assert_eq!(Payload::from_wire(role, &body).unwrap(), payload);
+            let bytes = payload.clone().to_wire(role).unwrap().to_bytes().unwrap();
+            assert_eq!(Payload::from_wire_bytes(role, &bytes).unwrap(), payload);
         }
     }
 
@@ -333,30 +353,14 @@ mod tests {
 
     #[test]
     fn a_body_does_not_read_under_another_role() {
-        let invitation = invitation().to_wire(DIRECT).unwrap();
-        let info = group_info().to_wire(GROUP).unwrap();
+        let invitation = invitation().to_wire(DIRECT).unwrap().to_bytes().unwrap();
+        let info = group_info().to_wire(GROUP).unwrap().to_bytes().unwrap();
 
-        assert!(Payload::from_wire(GROUP, &invitation).is_err());
-        assert!(Payload::from_wire(DIRECT, &info).is_err());
+        assert!(Payload::from_wire_bytes(GROUP, &invitation).is_err());
+        assert!(Payload::from_wire_bytes(DIRECT, &info).is_err());
         for role in [DEVICES, TopicRole::Inbox(InboxRole::Advertised)] {
-            assert!(Payload::from_wire(role, &invitation).is_err());
-            assert!(Payload::from_wire(role, &info).is_err());
+            assert!(Payload::from_wire_bytes(role, &invitation).is_err());
+            assert!(Payload::from_wire_bytes(role, &info).is_err());
         }
-    }
-
-    /// An operation's reference is taken from its body's bytes, so the body
-    /// has to encode the same way whether or not it passed through
-    /// [`WireBody`].
-    #[test]
-    fn a_body_encodes_as_the_action_it_holds() {
-        let Payload::Chat(payload) = message() else {
-            unreachable!()
-        };
-        let action = DirectChatAction::try_from(payload).unwrap();
-        let body = WireBody::encode(&action).unwrap();
-
-        let bytes = encode_cbor(&body).unwrap();
-        assert_eq!(bytes, encode_cbor(&action).unwrap());
-        assert_eq!(WireBody::from_bytes(&bytes).unwrap(), body);
     }
 }

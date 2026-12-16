@@ -140,7 +140,7 @@ async fn published_profiles(node: &TestNode, topic: TopicId) -> Vec<Profile> {
         .filter_map(|body| Payload::from_wire_bytes(role, &body.to_bytes()).ok())
         .filter_map(|payload| match payload {
             Payload::Chat(ChatPayload::SetProfile(profile))
-            | Payload::DeviceGroup(DeviceGroupPayload::SetProfile(profile)) => Some(profile),
+            | Payload::DeviceGroup(DeviceGroupAction::SetProfile(profile)) => Some(profile),
             _ => None,
         })
         .collect()

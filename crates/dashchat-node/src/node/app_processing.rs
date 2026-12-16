@@ -3,7 +3,7 @@ use derive_more::derive::From;
 use futures::StreamExt;
 use p2panda::NodeId;
 use p2panda::operation::Header;
-use p2panda::streams::{ProcessedOperation, Source};
+use p2panda::streams::Source;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio_stream::wrappers::ReceiverStream;
@@ -14,7 +14,9 @@ use crate::Log;
 use crate::OpReference;
 use crate::forward_edit_closure;
 use crate::node::publish::warn_if_slow;
-use crate::node::streams::{ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain};
+use crate::node::streams::{
+    ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain, TopicOperation,
+};
 use crate::stores::{BadUseOfNode, InboxRole, ProjectionError, TombstoneReason};
 use crate::topic::SpaceTopicId;
 use crate::{AcceptedChatAction, ContactExchangeOp, DirectChatAction, ScopedOp};
@@ -115,7 +117,7 @@ impl Node {
         self.local_store
             .register_space_as_subscribed(topic, role)
             .await?;
-        self.initialize_space(topic.into()).await?;
+        self.initialize_space(topic.into(), role).await?;
         Ok(())
     }
 
@@ -124,7 +126,7 @@ impl Node {
         &self,
         role: SpaceRole,
     ) -> anyhow::Result<(ChatId, Space)> {
-        let (chat_id, space) = self.streams.create_space().await?;
+        let (chat_id, space) = self.streams.create_space(role).await?;
         self.register_created_space(ChatId::from_topic_id(chat_id), space, role)
             .await
     }
@@ -135,7 +137,7 @@ impl Node {
         chat_id: ChatId,
         role: SpaceRole,
     ) -> anyhow::Result<(ChatId, Space)> {
-        let (_, space) = self.streams.create_space_at(*chat_id).await?;
+        let (_, space) = self.streams.create_space_at(*chat_id, role).await?;
         self.register_created_space(chat_id, space, role).await
     }
 
@@ -181,11 +183,15 @@ impl Node {
 
     /// Rejoin a registered space on node startup and import its mailbox stream.
     #[tracing::instrument(skip(self), fields(topic = ?topic.aliased()))]
-    pub(crate) async fn initialize_space(&self, topic: TopicId) -> anyhow::Result<()> {
+    pub(crate) async fn initialize_space(
+        &self,
+        topic: TopicId,
+        role: SpaceRole,
+    ) -> anyhow::Result<()> {
         topic.alias_numbered();
         tracing::info!(topic = ?topic.aliased(), "initialize space");
 
-        self.streams.join_space(topic).await?;
+        self.streams.join_space(topic, role).await?;
         self.import_mailbox_stream(topic).await?;
         self.notify_topic_subscribed(topic).await;
         Ok(())
@@ -286,7 +292,7 @@ impl Node {
     /// it if processing succeeded so that a failed operation is replayed another time.
     async fn process_operation(
         &self,
-        operation: ProcessedOperation<WireBody>,
+        operation: TopicOperation,
         source: Source,
         processed_tx: Option<ProcessedTx>,
     ) {
@@ -329,7 +335,7 @@ impl Node {
     /// processing it, so the record outlives the extension being killed
     /// mid-way; returns whether to go on processing, since acknowledging an
     /// unrecorded operation would hide it from the app for good.
-    async fn recorded_for_app(&self, operation: &ProcessedOperation<WireBody>) -> bool {
+    async fn recorded_for_app(&self, operation: &TopicOperation) -> bool {
         if !self.config.record_processed_operations {
             return true;
         }
@@ -364,7 +370,7 @@ impl Node {
         }
     }
 
-    async fn ack_operation(&self, operation: &ProcessedOperation<WireBody>) -> anyhow::Result<()> {
+    async fn ack_operation(&self, operation: &TopicOperation) -> anyhow::Result<()> {
         // Mark the operation as processed so it can be awaited by
         // [`crate::testing::PollConfig::consistency`]
         #[cfg(feature = "testing")]
@@ -513,11 +519,7 @@ impl Node {
         Ok(())
     }
 
-    async fn process_app(
-        &self,
-        operation: &ProcessedOperation<WireBody>,
-        source: &Source,
-    ) -> anyhow::Result<()> {
+    async fn process_app(&self, operation: &TopicOperation, source: &Source) -> anyhow::Result<()> {
         self.register_bootstrap(operation, source).await?;
         let header = operation.processed().header();
 
@@ -601,7 +603,7 @@ impl Node {
                 }
             }
 
-            ScopedOp::DeviceGroup(DeviceGroupPayload::DeleteForMe(delete)) => {
+            ScopedOp::DeviceGroup(DeviceGroupAction::DeleteForMe(delete)) => {
                 // Drop the payloads referenced by the delete.
                 //
                 // Unlike `DeleteForEveryone`, a `DeleteForMe` op is never shared with the
@@ -794,7 +796,7 @@ impl Node {
 
     async fn register_bootstrap(
         &self,
-        operation: &ProcessedOperation<WireBody>,
+        operation: &TopicOperation,
         source: &Source,
     ) -> anyhow::Result<()> {
         // Dash Chat relies on mailbox servers for discovering bootstrap

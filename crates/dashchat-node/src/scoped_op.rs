@@ -4,7 +4,7 @@
 
 use crate::stores::{DirectChatId, GroupChatId, HeldInbox};
 use crate::{
-    AcceptedChatAction, ChatAction, ChatId, DeviceGroupPayload, DeviceId, DirectChatAction,
+    AcceptedChatAction, ChatAction, ChatId, DeviceGroupAction, DeviceId, DirectChatAction,
     GroupChatAction, InboxPayload, InboxPlaintext, Payload,
 };
 
@@ -13,7 +13,7 @@ pub enum ScopedOp {
     Preaccept(PreacceptOp),
     DirectChat(DirectChatId, DirectChatAction),
     GroupChat(GroupChatId, GroupChatAction),
-    DeviceGroup(DeviceGroupPayload),
+    DeviceGroup(DeviceGroupAction),
 }
 
 /// A contact request or its acceptance, on an inbox we hold, that this

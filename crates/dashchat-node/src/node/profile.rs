@@ -5,7 +5,7 @@ use p2panda::operation::Header;
 use tracing::warn;
 
 use crate::topic::application_log_id;
-use crate::{AgentId, ChatId, ChatPayload, DeviceGroupPayload, Error, Payload, Profile, TopicId};
+use crate::{AgentId, ChatId, ChatPayload, DeviceGroupAction, Error, Payload, Profile, TopicId};
 
 impl crate::Node {
     /// Record my profile in my device group, and push it to every chat it
@@ -15,7 +15,7 @@ impl crate::Node {
         let header = self
             .publish(
                 self.device_group_topic(),
-                Payload::DeviceGroup(DeviceGroupPayload::SetProfile(profile.clone())),
+                Payload::DeviceGroup(DeviceGroupAction::SetProfile(profile.clone())),
                 Some(&format!("set_profile({:?})", self.device_id().aliased())),
             )
             .await
@@ -136,7 +136,7 @@ impl crate::Node {
             .await?
         {
             let Ok(Some(body)) = op.body else { continue };
-            if let Ok(Payload::DeviceGroup(DeviceGroupPayload::AddContact {
+            if let Ok(Payload::DeviceGroup(DeviceGroupAction::AddContact {
                 agent_id,
                 direct_chat_topic_id,
                 ..

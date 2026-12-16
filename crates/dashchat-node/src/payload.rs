@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::chat::ChatId;
 use crate::topic::InboxId;
+use crate::wire::DeviceGroupAction;
 use crate::{
     AgentId, Cbor, ChatMessageContent, ChatReaction, DeviceId, OpReference, Sealed, Secret,
 };
@@ -272,29 +273,6 @@ pub struct PendingContactRequest {
     pub direct_chat_topic_id: ChatId,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", content = "payload")]
-pub enum DeviceGroupPayload {
-    /// My own profile, the record of truth that my devices share. The copies
-    /// in [`ChatPayload::SetProfile`] are how it reaches other people.
-    SetProfile(Profile),
-    AddContact {
-        agent_id: AgentId,
-        direct_chat_topic_id: ChatId,
-        /// The contact's device that the direct chat is with, so the marker
-        /// says whose chat `direct_chat_topic_id` is whatever was replayed
-        /// before it.
-        device_pubkey: DeviceId,
-    },
-    PendingContactRequest(PendingContactRequest),
-    RejectContactRequest(AgentId),
-    BlockAgent(AgentId),
-    UnblockAgent(AgentId),
-    ReadMessages(ReadMessagesPayload),
-    DeleteForMe(DeleteForMePayload),
-    ReportContact(ReportContactPayload),
-}
-
 /// Records that this device reported a contact to one or more mailboxes.
 ///
 /// Written only after at least one mailbox accepted the report, so the presence
@@ -323,7 +301,7 @@ pub enum Payload {
 
     /// Data only seen within your private device group.
     /// No other person sees these.
-    DeviceGroup(DeviceGroupPayload),
+    DeviceGroup(DeviceGroupAction),
 }
 
 impl From<InboxPayload> for Payload {
@@ -338,8 +316,8 @@ impl From<ChatPayload> for Payload {
     }
 }
 
-impl From<DeviceGroupPayload> for Payload {
-    fn from(payload: DeviceGroupPayload) -> Self {
+impl From<DeviceGroupAction> for Payload {
+    fn from(payload: DeviceGroupAction) -> Self {
         Payload::DeviceGroup(payload)
     }
 }

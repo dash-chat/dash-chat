@@ -1,5 +1,4 @@
 mod app_processing;
-mod device_group;
 mod message_acks;
 mod preaccept;
 mod profile;
@@ -62,10 +61,10 @@ use crate::stores::{
     OpStore, ReadOperation, SpaceRole, TopicRole,
 };
 use crate::topic::{InboxId, TopicId};
-use crate::wire::{ChatAction, WireBody};
+use crate::wire::ChatAction;
 use crate::{
-    AgentId, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupId,
-    DeviceGroupPayload, DeviceId, EditMessageError, MediaBundle, MediaMetadata, OutgoingFile,
+    AgentId, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupAction,
+    DeviceGroupId, DeviceId, EditMessageError, MediaBundle, MediaMetadata, OutgoingFile,
     OutgoingMedia, PendingContactRequest, SealContext, SealError, Sealed, SendMessageError,
 };
 use crate::{Cbor, NodeBlobSource, Secret};
@@ -455,7 +454,7 @@ impl Node {
                     !config.read_only,
                     "a read-only node cannot start before the device group exists"
                 );
-                let (topic, _) = streams.create_space().await?;
+                let (topic, _) = streams.create_space(SpaceRole::DeviceGroup).await?;
                 storage
                     .local_store
                     .set_device_group_topic(DeviceGroupId::from_topic_id(topic))
@@ -1551,7 +1550,7 @@ impl Node {
         for author in self.op_store.get_authors(log_id).await? {
             for op in self.op_store.get_log(&author, &log_id, None).await? {
                 let Ok(Some(body)) = op.body else { continue };
-                let Ok(Payload::DeviceGroup(DeviceGroupPayload::PendingContactRequest(request))) =
+                let Ok(Payload::DeviceGroup(DeviceGroupAction::PendingContactRequest(request))) =
                     self.decode_payload(*self.device_group_topic(), &body).await
                 else {
                     continue;
@@ -1813,7 +1812,7 @@ impl Node {
     #[cfg(any(test, feature = "testing"))]
     pub async fn publish_device_group_raw(
         &self,
-        payload: DeviceGroupPayload,
+        payload: DeviceGroupAction,
     ) -> anyhow::Result<Header> {
         self.publish(
             self.device_group_topic(),
@@ -1922,7 +1921,7 @@ impl Node {
         let header = self
             .publish(
                 self.device_group_topic(),
-                Payload::DeviceGroup(DeviceGroupPayload::DeleteForMe(
+                Payload::DeviceGroup(DeviceGroupAction::DeleteForMe(
                     crate::payload::DeleteForMePayload { chat, message },
                 )),
                 Some(&format!("delete_message_for_me({:?})", chat_id.aliased())),
@@ -2418,7 +2417,7 @@ impl Node {
         // device pubkey, since we don't know their agent id yet.
         self.publish(
             self.device_group_topic(),
-            Payload::DeviceGroup(DeviceGroupPayload::PendingContactRequest(
+            Payload::DeviceGroup(DeviceGroupAction::PendingContactRequest(
                 PendingContactRequest {
                     device_pubkey: contact.device_pubkey,
                     profile_name: contact.profile_name,
@@ -2447,7 +2446,7 @@ impl Node {
     ) -> Result<(), Error> {
         self.publish(
             self.device_group_topic(),
-            Payload::DeviceGroup(DeviceGroupPayload::AddContact {
+            Payload::DeviceGroup(DeviceGroupAction::AddContact {
                 agent_id,
                 direct_chat_topic_id,
                 device_pubkey: peer,
@@ -2727,7 +2726,7 @@ impl Node {
 
         self.publish(
             self.device_group_topic(),
-            Payload::DeviceGroup(DeviceGroupPayload::RejectContactRequest(agent_id)),
+            Payload::DeviceGroup(DeviceGroupAction::RejectContactRequest(agent_id)),
             Some(&format!("reject_contact_request({:?})", agent_id.aliased())),
         )
         .await
@@ -2745,7 +2744,7 @@ impl Node {
 
         self.publish(
             self.device_group_topic(),
-            Payload::DeviceGroup(DeviceGroupPayload::BlockAgent(agent_id)),
+            Payload::DeviceGroup(DeviceGroupAction::BlockAgent(agent_id)),
             Some(&format!("block_contact({:?})", agent_id.aliased())),
         )
         .await
@@ -2779,7 +2778,7 @@ impl Node {
 
         self.publish(
             self.device_group_topic(),
-            Payload::DeviceGroup(DeviceGroupPayload::UnblockAgent(agent_id)),
+            Payload::DeviceGroup(DeviceGroupAction::UnblockAgent(agent_id)),
             Some(&format!("unblock_contact({:?})", agent_id.aliased())),
         )
         .await
@@ -2860,7 +2859,7 @@ impl Node {
 
         self.publish(
             self.device_group_topic(),
-            Payload::DeviceGroup(DeviceGroupPayload::ReadMessages(ReadMessagesPayload {
+            Payload::DeviceGroup(DeviceGroupAction::ReadMessages(ReadMessagesPayload {
                 chat,
                 messages,
             })),
@@ -3034,7 +3033,10 @@ impl Node {
         }
 
         for topic in subscribed_spaces.iter() {
-            if let Err(err) = self.initialize_space(*topic).await {
+            let Some(TopicRole::Space(role)) = self.local_store.topic_role(*topic).await? else {
+                continue;
+            };
+            if let Err(err) = self.initialize_space(*topic, role).await {
                 error!(topic = ?topic.aliased(), ?err, "failed to initialize subscribed space");
                 failures += 1;
             }
