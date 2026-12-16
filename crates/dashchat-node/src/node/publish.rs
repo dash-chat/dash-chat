@@ -1,6 +1,9 @@
 use tracing::debug;
 
-use crate::node::streams::{ProcessFuture, StreamsError};
+use p2panda_core::Timestamp;
+
+use crate::node::streams::{Body, ProcessFuture, StreamsError};
+use crate::topics::TopicBody;
 use crate::{CodeInboxEntry, CodeInboxLog, ReplyInboxLog, SealedEnvelope};
 
 use super::*;
@@ -35,9 +38,10 @@ impl Node {
     ) -> Result<Header, anyhow::Error> {
         self.warn_if_read_only(inbox.into());
         let path = log.path();
-        let publishing = self
-            .streams
-            .publish_code_inbox(inbox.into(), &path, envelope);
+        let publishing = async {
+            let stream = self.streams.stream::<SealedEnvelope>(inbox.into()).await?;
+            stream.publish_to_path(&path, envelope).await
+        };
         self.processed(publishing).await
     }
 
@@ -48,7 +52,10 @@ impl Node {
     ) -> Result<Header, anyhow::Error> {
         self.warn_if_read_only(inbox.into());
         let path = ReplyInboxLog::ContactAccepts.path();
-        let publishing = self.streams.publish_reply_inbox(inbox.into(), path, sealed);
+        let publishing = async {
+            let stream = self.streams.stream(inbox.into()).await?;
+            stream.publish_to_path(path, sealed).await
+        };
         self.processed(publishing).await
     }
 
@@ -72,8 +79,34 @@ impl Node {
 
         // Boxed: this future is inlined into every caller of `publish`, and p2panda's
         // space futures make it large enough to overflow their stacks.
-        self.processed(Box::pin(self.streams.publish(topic, body)))
+        self.processed(Box::pin(self.publish_body(topic, body, None)))
             .await
+    }
+
+    /// Publish `body` into the space `topic`, whose stream has to carry
+    /// bodies of its type. With a `timestamp`, the body is one its author
+    /// first wrote elsewhere, at that time.
+    pub(super) async fn publish_body(
+        &self,
+        topic: TopicId,
+        body: TopicBody,
+        timestamp: Option<Timestamp>,
+    ) -> Result<ProcessFuture, StreamsError> {
+        match body {
+            TopicBody::DeviceGroup(body) => self.publish_into(topic, body, timestamp).await,
+            TopicBody::DirectChat(body) => self.publish_into(topic, body, timestamp).await,
+            TopicBody::GroupChat(body) => self.publish_into(topic, body, timestamp).await,
+        }
+    }
+
+    async fn publish_into<M: Body>(
+        &self,
+        topic: TopicId,
+        body: M,
+        timestamp: Option<Timestamp>,
+    ) -> Result<ProcessFuture, StreamsError> {
+        let stream = self.streams.stream::<M>(topic.into()).await?;
+        stream.publish(body, timestamp).await
     }
 
     /// A read-only node (the push extension) must never publish: what it

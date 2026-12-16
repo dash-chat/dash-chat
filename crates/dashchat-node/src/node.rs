@@ -276,8 +276,10 @@ pub struct Node {
     topic_subscribed_tx: Option<mpsc::Sender<TopicId>>,
 
     streams: Arc<TopicStreams>,
-    processor_cancel_tx: mpsc::Sender<()>,
-    processor_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
+    /// Held while handling what a topic's stream received. Every stream is
+    /// read by a task of its own, and the handling of one operation reads
+    /// and writes state that operations of other topics do too.
+    processing: Arc<Mutex<()>>,
     stored_topics_init_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
 
     /// All bootstrap nodes we have registered on our node.
@@ -442,8 +444,9 @@ impl Node {
             false => Some(p2panda_node.endpoint()?),
         };
 
-        let (streams, drain) = TopicStreams::new(p2panda_node, config.stream_cursor_prefix.clone());
+        let streams = TopicStreams::new(p2panda_node, config.stream_cursor_prefix.clone());
         let streams = Arc::new(streams);
+        let mut created_device_group = None;
 
         let device_group_topic = match storage.local_store.device_group_topic().await? {
             Some(topic) => topic,
@@ -453,7 +456,9 @@ impl Node {
                     !config.read_only,
                     "a read-only node cannot start before the device group exists"
                 );
-                let (topic, _) = streams.create_space(SpaceType::DeviceGroup).await?;
+                let created = streams.create_space::<DeviceGroupAction>().await?;
+                let topic = created.topic();
+                created_device_group = Some(created);
                 storage
                     .local_store
                     .set_device_group_topic(DeviceGroupId::from_topic_id(topic))
@@ -526,7 +531,6 @@ impl Node {
 
         // === node === //
 
-        let (processor_cancel_tx, processor_cancel_rx) = mpsc::channel(1);
         let online_peers =
             OnlinePeers::new(node_keys.device_id(), projection.clone(), streams.clone());
         let node = Self {
@@ -544,8 +548,7 @@ impl Node {
             notification_tx,
             topic_subscribed_tx,
             streams,
-            processor_cancel_tx,
-            processor_handle: Default::default(),
+            processing: Default::default(),
             stored_topics_init_handle: Default::default(),
             registered_bootstraps: Default::default(),
             blob_sync,
@@ -563,10 +566,11 @@ impl Node {
             dirty_ack_topics: Default::default(),
         };
 
-        // === application processor task === //
+        // === application processing === //
 
-        let processor_handle = node.spawn_application_processor_task(drain, processor_cancel_rx);
-        node.processor_handle.lock().await.replace(processor_handle);
+        if let Some(created) = created_device_group {
+            node.streams.start(created, node.clone()).await?;
+        }
 
         // === blob fetch loop === //
 
@@ -1029,7 +1033,7 @@ impl Node {
         // TODO(ACID): Ensure the self-demotion happens ASAP if interrupted.
         let myself = *self.device_id();
         space
-            .run(async move |s| s.demote(myself, AccessLevel::Write).await)
+            .run(async move |s| s.demote(myself.into(), AccessLevel::Write).await)
             .await??;
         self.publish_my_profile_to(chat_id).await?;
         tracing::info!(chat_id = ?chat_id.aliased(), "created direct chat space");
@@ -1166,7 +1170,7 @@ impl Node {
         initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
     ) -> anyhow::Result<()> {
         let (chat_id, space) =
-            Box::pin(self.create_and_register_space_at(chat_id, space_type)).await?;
+            Box::pin(self.create_and_register_space_at(Some(chat_id), space_type)).await?;
         Box::pin(self.add_initial_members(chat_id, &space, initial_members)).await?;
         Ok(())
     }
@@ -1201,7 +1205,7 @@ impl Node {
         access: AccessLevel,
     ) -> anyhow::Result<Hash> {
         let hashes = space
-            .run(async move |space| space.add(member, access).await)
+            .run(async move |space| space.add(member.into(), access).await)
             .await??;
         for hash in hashes {
             let Some(operation) = self.op_store.get_operation(&hash).await? else {
@@ -1285,7 +1289,7 @@ impl Node {
         self.streams
             .space((*group).into())
             .await?
-            .run(async move |space| space.remove(member.id()).await)
+            .run(async move |space| space.remove(member.id().into()).await)
             .await??;
         Ok(())
     }
@@ -1357,7 +1361,7 @@ impl Node {
         self.streams
             .space((*group).into())
             .await?
-            .run(async move |space| space.promote(member.id(), AccessLevel::Manage).await)
+            .run(async move |space| space.promote(member.id().into(), AccessLevel::Manage).await)
             .await??;
         Ok(())
     }
@@ -2152,20 +2156,9 @@ impl Node {
         self.mailboxes.clear().await;
 
         // Drops the p2panda node, stopping its network actors before the pool
-        // they share with the op store closes below.
+        // they share with the op store closes below, and waits for every
+        // topic stream's task to finish what it is processing.
         self.streams.shutdown().await;
-
-        if let Err(err) = self.processor_cancel_tx.send(()).await {
-            tracing::warn!(
-                "failed to send cancel signal to application processor: {}",
-                err
-            );
-            return Err(ShutdownError::ProcessorCancel(Box::new(err)));
-        }
-
-        if let Some(handle) = self.processor_handle.lock().await.take() {
-            let _ = handle.await;
-        }
 
         if let Some(handle) = self.blob_fetch_handle.lock().await.take() {
             handle.abort();

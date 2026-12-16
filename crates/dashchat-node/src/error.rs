@@ -131,9 +131,6 @@ impl From<anyhow::Error> for RemoveGroupMemberError {
 
 #[derive(Debug, Error)]
 pub enum ShutdownError {
-    #[error("Error closing down the processor task: {0:?}")]
-    ProcessorCancel(Box<dyn std::any::Any + Send + 'static>),
-
     #[error(transparent)]
     Receive(#[from] RecvError),
 }

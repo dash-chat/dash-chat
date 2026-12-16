@@ -1,55 +1,150 @@
 use p2panda::operation::LogId as P2pandaLogId;
 use p2panda_core::Body;
 
-use crate::node::streams::TopicOperation;
+use crate::node::streams::{Body as StreamedBody, TopicOperation};
 use crate::stores::{CodeInboxId, DirectChatId, GroupChatId, HeldTopic, ReplyInboxId};
 use crate::{
-    CodeInboxEntry, CodeInboxLog, CodeInboxOp, ContactAcceptOp, ContactRequestOp, DeviceGroupLog,
-    DirectChatLog, GroupChatLog, ReplyInboxLog, SealedEnvelope, TopicOp,
+    CodeInboxEntry, CodeInboxLog, CodeInboxOp, ContactAcceptOp, ContactRequestOp,
+    DeviceGroupAction, DeviceGroupLog, DirectChatAction, DirectChatLog, GroupChatAction,
+    GroupChatLog, ReplyInboxLog, SealedEnvelope, TopicOp,
 };
 
 use super::*;
 
+/// A body the stream of one of our topic types carries.
+pub(crate) trait StreamBody: StreamedBody {
+    /// Read an operation carrying this body, in the topic we hold as `held`,
+    /// as what the topic's type and the operation's log let it be. `None`
+    /// for anything else.
+    fn topic_op(
+        &self,
+        node: &Node,
+        held: HeldTopic,
+        operation: &TopicOperation,
+    ) -> impl Future<Output = anyhow::Result<Option<TopicOp>>> + Send;
+}
+
+/// A body the stream of one of our space types carries.
+pub(crate) trait SpaceBody: StreamBody {
+    const SPACE_TYPE: SpaceType;
+}
+
+impl SpaceBody for DirectChatAction {
+    const SPACE_TYPE: SpaceType = SpaceType::DirectChat;
+}
+
+impl SpaceBody for GroupChatAction {
+    const SPACE_TYPE: SpaceType = SpaceType::GroupChat;
+}
+
+impl SpaceBody for DeviceGroupAction {
+    const SPACE_TYPE: SpaceType = SpaceType::DeviceGroup;
+}
+
+fn log_id(operation: &TopicOperation) -> P2pandaLogId {
+    operation.processed().header().extensions.log_id()
+}
+
+impl StreamBody for DirectChatAction {
+    async fn topic_op(
+        &self,
+        _node: &Node,
+        held: HeldTopic,
+        operation: &TopicOperation,
+    ) -> anyhow::Result<Option<TopicOp>> {
+        let HeldTopic::DirectChat(chat) = held else {
+            return Ok(None);
+        };
+        Ok(DirectChatLog::parse(*chat, log_id(operation))
+            .map(|DirectChatLog::Actions| TopicOp::DirectChat(chat, self.clone())))
+    }
+}
+
+impl StreamBody for GroupChatAction {
+    async fn topic_op(
+        &self,
+        _node: &Node,
+        held: HeldTopic,
+        operation: &TopicOperation,
+    ) -> anyhow::Result<Option<TopicOp>> {
+        let HeldTopic::GroupChat(chat) = held else {
+            return Ok(None);
+        };
+        Ok(GroupChatLog::parse(*chat, log_id(operation))
+            .map(|GroupChatLog::Actions| TopicOp::GroupChat(chat, self.clone())))
+    }
+}
+
+impl StreamBody for DeviceGroupAction {
+    async fn topic_op(
+        &self,
+        node: &Node,
+        held: HeldTopic,
+        operation: &TopicOperation,
+    ) -> anyhow::Result<Option<TopicOp>> {
+        let HeldTopic::DeviceGroup(group) = held else {
+            return Ok(None);
+        };
+        let author = DeviceId::from(operation.author());
+        let in_its_log = DeviceGroupLog::parse(group, log_id(operation)).is_some();
+        let written_by_my_device = in_its_log
+            && node
+                .is_device_group_member(operation.topic(), author)
+                .await?;
+        Ok(written_by_my_device.then(|| TopicOp::DeviceGroup(group, self.clone())))
+    }
+}
+
+impl StreamBody for SealedEnvelope {
+    async fn topic_op(
+        &self,
+        node: &Node,
+        held: HeldTopic,
+        operation: &TopicOperation,
+    ) -> anyhow::Result<Option<TopicOp>> {
+        let HeldTopic::CodeInbox(inbox, side) = held else {
+            return Ok(None);
+        };
+        let author = DeviceId::from(operation.author());
+        Ok(node
+            .code_inbox_op(inbox, author, log_id(operation), self)?
+            .map(|op| TopicOp::CodeInbox(inbox, side, op)))
+    }
+}
+
+impl StreamBody for Sealed<ContactRequestAccept> {
+    async fn topic_op(
+        &self,
+        node: &Node,
+        held: HeldTopic,
+        operation: &TopicOperation,
+    ) -> anyhow::Result<Option<TopicOp>> {
+        let HeldTopic::ReplyInbox(inbox, side) = held else {
+            return Ok(None);
+        };
+        let author = DeviceId::from(operation.author());
+        Ok(node
+            .contact_accept_op(inbox, author, log_id(operation), self)?
+            .map(|op| TopicOp::ReplyInbox(inbox, side, op)))
+    }
+}
+
 impl Node {
-    /// Read `operation` as what its topic type and its log let it be. `None`
-    /// for anything else, which is dropped.
+    /// Read an operation and the body it carries as what its topic type and
+    /// its log let it be. `None` for anything else, which is dropped.
     ///
     /// The body is already of the type the topic's stream carries: p2panda
     /// checked the topic level. The log level is checked here, by the log
     /// types of the topic's type.
-    pub(super) async fn topic_op(
+    pub(super) async fn topic_op<M: StreamBody>(
         &self,
         operation: &TopicOperation,
+        body: &M,
     ) -> anyhow::Result<Option<TopicOp>> {
         let Some(held) = self.local_store.held_topic(operation.topic()).await? else {
             return Ok(None);
         };
-        let header = operation.processed().header();
-        let author = DeviceId::from(header.verifying_key);
-        let log_id = header.extensions.log_id();
-        Ok(match (held, operation) {
-            (HeldTopic::DirectChat(chat), TopicOperation::DirectChat(op)) => {
-                DirectChatLog::parse(*chat, log_id)
-                    .map(|DirectChatLog::Actions| TopicOp::DirectChat(chat, op.message().clone()))
-            }
-            (HeldTopic::GroupChat(chat), TopicOperation::GroupChat(op)) => {
-                GroupChatLog::parse(*chat, log_id)
-                    .map(|GroupChatLog::Actions| TopicOp::GroupChat(chat, op.message().clone()))
-            }
-            (HeldTopic::DeviceGroup(group), TopicOperation::DeviceGroup(op)) => {
-                let in_its_log = DeviceGroupLog::parse(group, log_id).is_some();
-                let written_by_my_device =
-                    in_its_log && self.is_device_group_member(op.topic(), author).await?;
-                written_by_my_device.then(|| TopicOp::DeviceGroup(group, op.message().clone()))
-            }
-            (HeldTopic::CodeInbox(inbox, side), TopicOperation::CodeInbox(op)) => self
-                .code_inbox_op(inbox, author, log_id, op.message())?
-                .map(|op| TopicOp::CodeInbox(inbox, side, op)),
-            (HeldTopic::ReplyInbox(inbox, side), TopicOperation::ReplyInbox(op)) => self
-                .contact_accept_op(inbox, author, log_id, op.message())?
-                .map(|op| TopicOp::ReplyInbox(inbox, side, op)),
-            _ => None,
-        })
+        body.topic_op(self, held, operation).await
     }
 
     /// Only my own devices write to my device group, and the space's

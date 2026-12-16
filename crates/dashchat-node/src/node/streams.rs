@@ -1,3 +1,4 @@
+use std::any::Any;
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -6,13 +7,12 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use aliased::Aliasing;
-use derive_more::derive::From;
 use futures::future::{BoxFuture, Shared, join};
 use futures::{FutureExt, Stream, StreamExt};
 use p2panda::network::NetworkError;
 use p2panda::node::{CreateSpaceError, CreateStreamError, SubscribeSpaceError};
 use p2panda::operation::{Header, Operation};
-use p2panda::spaces::{PendingSpace, PublishSpaceError, SpaceSubscription};
+use p2panda::spaces::{AccessLevel, ActorId, PendingSpace, PublishSpaceError, SpaceSubscription};
 use p2panda::streams::{
     AckedError, EphemeralStreamPublisher, EphemeralStreamSubscription, ImportError,
     ProcessedOperation, PublishError, Source, StreamEvent, StreamFrom, StreamPublisher,
@@ -27,270 +27,516 @@ use p2panda_spaces::{SecretsError, SpaceSecrets};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::select;
-use tokio::sync::{RwLockReadGuard, mpsc, oneshot};
-use tokio::task::JoinSet;
-use tokio_stream::StreamMap;
+use tokio::sync::{RwLockReadGuard, oneshot, watch};
+use tokio::task::{JoinHandle, JoinSet};
 use tracing::{error, warn};
-
-use crate::stores::SpaceType;
-use crate::topics::TopicBody;
-use crate::{
-    ContactRequestAccept, DeviceGroupAction, DirectChatAction, GroupChatAction, Sealed,
-    SealedEnvelope,
-};
 
 const SPACE_JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 
 type P2pandaSpace<M> = Arc<p2panda::spaces::Space<M>>;
+type Joining<M> = Shared<BoxFuture<'static, Option<P2pandaSpace<M>>>>;
 type Event =
     p2panda::processor::Event<p2panda::operation::LogId, p2panda::operation::Extensions, Topic>;
+type OperationStream = Pin<Box<dyn Stream<Item = Operation> + Send>>;
 
-/// The body type of one kind of space. p2panda decodes every operation of a
-/// space's stream as this type, so a body that is not one never reaches us.
-trait SpaceBody:
-    Serialize + for<'a> Deserialize<'a> + std::fmt::Debug + Clone + Send + Sync + 'static
+pub(crate) type ProcessedTx = oneshot::Sender<Result<Header, ProcessorError>>;
+type ProcessedRx = oneshot::Receiver<Result<Header, ProcessorError>>;
+
+/// Senders for locally authored operations awaiting application processing, keyed by
+/// operation hash. When the operation has been fully processed, we remove the sender from
+/// the map and fire its signal.
+type InProcess = Arc<std::sync::Mutex<HashMap<Hash, ProcessedTx>>>;
+
+/// What the operations of one topic's stream carry. p2panda decodes every
+/// operation of a stream as the body type the stream was opened with, so a
+/// body that is not one never reaches us.
+pub(crate) trait Body:
+    Serialize + DeserializeOwned + std::fmt::Debug + Clone + Send + Sync + 'static
 {
-    fn operation(operation: ProcessedOperation<Self>) -> TopicOperation;
-    fn joined(space: P2pandaSpace<Self>) -> JoinedSpace;
-    fn typed(space: SpaceOf<Self>) -> TypedSpace;
 }
 
-macro_rules! space_body {
-    ($body:ty, $variant:ident) => {
-        impl SpaceBody for $body {
-            fn operation(operation: ProcessedOperation<Self>) -> TopicOperation {
-                TopicOperation::$variant(operation)
-            }
-
-            fn joined(space: P2pandaSpace<Self>) -> JoinedSpace {
-                JoinedSpace::$variant(space)
-            }
-
-            fn typed(space: SpaceOf<Self>) -> TypedSpace {
-                TypedSpace::$variant(space)
-            }
-        }
-    };
+impl<M> Body for M where
+    M: Serialize + DeserializeOwned + std::fmt::Debug + Clone + Send + Sync + 'static
+{
 }
 
-space_body!(DirectChatAction, DirectChat);
-space_body!(GroupChatAction, GroupChat);
-space_body!(DeviceGroupAction, DeviceGroup);
-
-/// A processed operation, with its body decoded as what its topic's stream
-/// carries.
+/// What a processed operation says apart from its body.
 #[derive(Clone, Debug)]
-pub enum TopicOperation {
-    CodeInbox(ProcessedOperation<SealedEnvelope>),
-    ReplyInbox(ProcessedOperation<Sealed<ContactRequestAccept>>),
-    DirectChat(ProcessedOperation<DirectChatAction>),
-    GroupChat(ProcessedOperation<GroupChatAction>),
-    DeviceGroup(ProcessedOperation<DeviceGroupAction>),
-}
-
-macro_rules! each_operation {
-    ($operation:expr, $op:ident => $body:expr) => {
-        match $operation {
-            TopicOperation::CodeInbox($op) => $body,
-            TopicOperation::ReplyInbox($op) => $body,
-            TopicOperation::DirectChat($op) => $body,
-            TopicOperation::GroupChat($op) => $body,
-            TopicOperation::DeviceGroup($op) => $body,
-        }
-    };
+pub struct TopicOperation {
+    topic: Topic,
+    event: Event,
 }
 
 impl TopicOperation {
+    pub(crate) fn of<M>(operation: &ProcessedOperation<M>) -> Self {
+        Self {
+            topic: operation.topic(),
+            event: operation.processed().clone(),
+        }
+    }
+
     pub fn topic(&self) -> Topic {
-        each_operation!(self, op => op.topic())
+        self.topic
     }
 
     pub fn id(&self) -> Hash {
-        each_operation!(self, op => op.id())
+        self.event.hash()
     }
 
     pub fn author(&self) -> p2panda::VerifyingKey {
-        each_operation!(self, op => op.author())
+        self.event.header().verifying_key
     }
 
     pub fn processed(&self) -> &Event {
-        each_operation!(self, op => op.processed())
-    }
-
-    pub async fn ack(&self) -> Result<(), p2panda::streams::AckedError> {
-        each_operation!(self, op => op.ack().await)
+        &self.event
     }
 }
 
-/// A space of one body type: its publisher and, once p2panda reports us
-/// joined, the space itself.
-#[derive(Clone)]
-struct SpaceOf<M: Serialize> {
+/// What a [`TopicStream`] of bodies `M` hands everything it receives to, from
+/// the stream's own task.
+///
+/// `process` must never await a publish into the topic it is processing:
+/// p2panda's per-topic pipeline is bounded all the way through to the
+/// subscription, so such a publish can wait on the very task it is blocking
+/// (see `late_joiner_syncing_crossing_replies_can_hit_target_not_found` in
+/// `tests/reply_messages.rs`, which hangs this way).
+pub(crate) trait Processor<M>: Send + Sync + 'static {
+    /// Process an operation. `processed_tx` is set when a local publish is
+    /// awaiting it, and must be resolved once processing is done.
+    fn process(
+        &self,
+        operation: ProcessedOperation<M>,
+        source: Source,
+        processed_tx: Option<ProcessedTx>,
+    ) -> impl Future<Output = ()> + Send;
+
+    /// The membership of the space `topic` changed.
+    fn space_members_changed(&self, topic: Topic) -> impl Future<Output = ()> + Send;
+
+    /// A group-auth operation on `topic`'s space was processed.
+    fn group_membership_op(&self, topic: Topic, header: Header);
+}
+
+/// One topic's p2panda stream, whose operations carry an `M`.
+///
+/// For a space, the publisher is available from the start, so operations can
+/// be imported into the topic before we are admitted. The space API itself
+/// waits for p2panda to report us joined, which for a subscribed space
+/// happens once the admitting control messages arrive.
+pub struct TopicStream<M: Body> {
+    topic: Topic,
     tx: StreamPublisher<M>,
-    joined: Shared<BoxFuture<'static, Option<P2pandaSpace<M>>>>,
+    /// Set if the topic is a space: the space, once p2panda reports us joined.
+    joining: Option<Joining<M>>,
+    in_process: InProcess,
 }
 
-#[derive(Clone)]
-enum TypedSpace {
-    DirectChat(SpaceOf<DirectChatAction>),
-    GroupChat(SpaceOf<GroupChatAction>),
-    DeviceGroup(SpaceOf<DeviceGroupAction>),
+/// A [`TopicStream`] that is open, with nothing reading its subscription yet.
+pub(crate) struct Unstarted<M: Body, S> {
+    stream: TopicStream<M>,
+    subscription: S,
 }
 
-macro_rules! each_space {
-    ($space:expr, $s:ident => $body:expr) => {
-        match $space {
-            TypedSpace::DirectChat($s) => $body,
-            TypedSpace::GroupChat($s) => $body,
-            TypedSpace::DeviceGroup($s) => $body,
+impl<M: Body, S> Unstarted<M, S> {
+    pub(crate) fn topic(&self) -> Topic {
+        self.stream.topic
+    }
+}
+
+impl<M: Body> TopicStream<M> {
+    fn plain(topic: Topic, tx: StreamPublisher<M>) -> Self {
+        Self {
+            topic,
+            tx,
+            joining: None,
+            in_process: Default::default(),
         }
-    };
-}
-
-/// A space we are joined to, for what does not depend on the body its
-/// operations carry.
-pub enum JoinedSpace {
-    DirectChat(P2pandaSpace<DirectChatAction>),
-    GroupChat(P2pandaSpace<GroupChatAction>),
-    DeviceGroup(P2pandaSpace<DeviceGroupAction>),
-}
-
-macro_rules! each_joined {
-    ($space:expr, $s:ident => $body:expr) => {
-        match $space {
-            JoinedSpace::DirectChat($s) => $body,
-            JoinedSpace::GroupChat($s) => $body,
-            JoinedSpace::DeviceGroup($s) => $body,
-        }
-    };
-}
-
-impl JoinedSpace {
-    pub async fn add(
-        &self,
-        actor: impl Into<p2panda::spaces::ActorId>,
-        access: p2panda::spaces::AccessLevel,
-    ) -> anyhow::Result<Vec<Hash>> {
-        each_joined!(self, space => Ok(space.add(actor, access).await?))
     }
 
-    pub async fn remove(
-        &self,
-        actor: impl Into<p2panda::spaces::ActorId>,
-    ) -> anyhow::Result<Vec<Hash>> {
-        each_joined!(self, space => Ok(space.remove(actor).await?))
-    }
-
-    pub async fn promote(
-        &self,
-        actor: impl Into<p2panda::spaces::ActorId>,
-        access: p2panda::spaces::AccessLevel,
-    ) -> anyhow::Result<Vec<Hash>> {
-        each_joined!(self, space => Ok(space.promote(actor, access).await?))
-    }
-
-    pub async fn demote(
-        &self,
-        actor: impl Into<p2panda::spaces::ActorId>,
-        access: p2panda::spaces::AccessLevel,
-    ) -> anyhow::Result<Vec<Hash>> {
-        each_joined!(self, space => Ok(space.demote(actor, access).await?))
-    }
-
-    pub async fn with_secrets<T>(
-        &self,
-        f: impl FnOnce(&SpaceSecrets<'_>) -> T,
-    ) -> anyhow::Result<T> {
-        each_joined!(self, space => Ok(space.with_secrets(f).await?))
-    }
-}
-
-impl<M: SpaceBody> SpaceOf<M> {
     fn created(space: p2panda::spaces::Space<M>) -> Self {
         Self {
+            topic: Topic::from(space.id()),
             tx: space.publisher().clone(),
-            joined: futures::future::ready(Some(Arc::new(space)))
-                .boxed()
-                .shared(),
+            joining: Some(
+                futures::future::ready(Some(Arc::new(space)))
+                    .boxed()
+                    .shared(),
+            ),
+            in_process: Default::default(),
         }
     }
 
     fn pending(topic: Topic, space: PendingSpace<M>) -> Self {
         Self {
+            topic,
             tx: space.publisher().clone(),
-            joined: async move {
-                match space.joined().await {
-                    Ok(space) => Some(Arc::new(space)),
-                    Err(err) => {
-                        warn!(topic = ?topic.aliased(), ?err, "waiting to join space failed");
-                        None
+            joining: Some(
+                async move {
+                    match space.joined().await {
+                        Ok(space) => Some(Arc::new(space)),
+                        Err(err) => {
+                            warn!(topic = ?topic.aliased(), ?err, "waiting to join space failed");
+                            None
+                        }
                     }
                 }
-            }
-            .boxed()
-            .shared(),
+                .boxed()
+                .shared(),
+            ),
+            in_process: Default::default(),
         }
     }
 
-    /// The space, once p2panda reports us joined, or `None` if that takes
+    /// The space, once p2panda reports us joined, or an error if that takes
     /// longer than [`SPACE_JOIN_TIMEOUT`].
-    async fn joined_in_time(&self) -> Option<P2pandaSpace<M>> {
-        tokio::time::timeout(SPACE_JOIN_TIMEOUT, self.joined.clone())
+    async fn joined_in_time(&self) -> Result<P2pandaSpace<M>, StreamsError> {
+        let joining = self
+            .joining
+            .clone()
+            .ok_or(StreamsError::NotASpace(self.topic))?;
+        tokio::time::timeout(SPACE_JOIN_TIMEOUT, joining)
             .await
             .ok()
             .flatten()
+            .ok_or(StreamsError::SpaceNotJoined(self.topic))
     }
-}
 
-/// A space we created or subscribed to.
-///
-/// The topic publisher is available from the start, so operations can be imported into the
-/// topic before we are admitted. The space API itself (`run`) waits for p2panda to report us
-/// joined, which for a subscribed space happens once the admitting control messages arrive.
-#[derive(Clone)]
-pub struct Space {
-    topic: Topic,
-    typed: TypedSpace,
-}
+    /// Publish a body into the log at `path` of the topic, as it is.
+    pub(crate) async fn publish_to_path(
+        &self,
+        path: &str,
+        body: M,
+    ) -> Result<ProcessFuture, StreamsError> {
+        let (processed_tx, processed_rx) = oneshot::channel();
+        let mut registered = None;
+        // `publish_with` calls back before the operation enters the pipeline, so the entry
+        // is in place before the stream's task can see the operation.
+        let published = self
+            .tx
+            .publish_to_path_with(path, body, |hash| {
+                self.in_process.lock().unwrap().insert(hash, processed_tx);
+                registered = Some(hash);
+            })
+            .await;
 
-impl Space {
-    /// Wait, for as long as it takes, until p2panda reports us joined.
-    pub async fn joined(&self) -> Result<(), StreamsError> {
-        let joined = each_space!(&self.typed, space => space.joined.clone().await.is_some());
-        if joined {
-            Ok(())
-        } else {
-            Err(StreamsError::SpaceNotJoined(self.topic))
+        match published {
+            Ok(publish_fut) => {
+                publish_fut.hash().alias_numbered();
+                Ok(ProcessFuture::new(
+                    publish_fut
+                        .map(|published| published.map(|_| ()).map_err(|err| err.to_string())),
+                    processed_rx,
+                ))
+            }
+            Err(err) => {
+                if let Some(hash) = registered {
+                    self.in_process.lock().unwrap().remove(&hash);
+                }
+                Err(err.into())
+            }
         }
     }
 
+    /// Publish a body into the space, encrypted towards it. With a
+    /// `timestamp`, the body is one its author first wrote elsewhere, at
+    /// that time.
+    pub(crate) async fn publish(
+        &self,
+        body: M,
+        timestamp: Option<Timestamp>,
+    ) -> Result<ProcessFuture, StreamsError> {
+        let (processed_tx, processed_rx) = oneshot::channel();
+        let in_process = self.in_process.clone();
+        let space = self.joined_in_time().await?;
+        // p2panda's state futures are deep, so this runs on its own task.
+        let published = tokio::spawn(async move {
+            let mut registered = None;
+            let before_send = |hash| {
+                in_process.lock().unwrap().insert(hash, processed_tx);
+                registered = Some(hash);
+            };
+            let published = match timestamp {
+                Some(timestamp) => space.publish_at_with(body, timestamp, before_send).await,
+                None => space.publish_with(body, before_send).await,
+            };
+            published.map_err(|err| (err, registered))
+        })
+        .await?;
+
+        match published {
+            Ok(space_fut) => {
+                space_fut.hash().alias_numbered();
+                Ok(ProcessFuture::new(
+                    space_fut.map(|published| published.map_err(|err| err.to_string())),
+                    processed_rx,
+                ))
+            }
+            Err((err, registered)) => {
+                if let Some(hash) = registered {
+                    self.in_process.lock().unwrap().remove(&hash);
+                }
+                Err(Box::new(err).into())
+            }
+        }
+    }
+
+    /// Fail the local publish awaiting `hash`, if any.
+    fn fail(in_process: &InProcess, hash: Hash, reason: String) {
+        if let Some(processed_tx) = in_process.lock().unwrap().remove(&hash) {
+            let _ = processed_tx.send(Err(ProcessorError::System(reason)));
+        }
+    }
+
+    /// Read `subscription` until it ends or `stop` fires, handing what it
+    /// yields to `processor`.
+    ///
+    /// An operation whose body does not decode as `M` is not one the topic
+    /// carries. p2panda never acks it, so it is acked here: unacked, it would
+    /// be replayed on every start.
+    async fn run(
+        topic: Topic,
+        mut subscription: impl Subscription<M>,
+        in_process: InProcess,
+        processor: impl Processor<M>,
+        mut stop: watch::Receiver<bool>,
+    ) {
+        loop {
+            let event = tokio::select! {
+                biased;
+                _ = stop.wait_for(|stop| *stop) => break,
+                event = subscription.next() => event,
+            };
+            let Some(event) = event else { break };
+            match event {
+                StreamEvent::Processed { operation, source } => {
+                    let processed_tx = in_process.lock().unwrap().remove(&operation.id());
+                    processor.process(operation, source, processed_tx).await;
+                }
+                StreamEvent::DecodeFailed { event, error } => {
+                    warn!(op = ?event.hash().aliased(), ?error, "dropping an operation its topic does not carry");
+                    if let Err(err) = subscription.ack(event.hash()).await {
+                        warn!(?err, "failed to ack an operation that does not decode");
+                    }
+                    Self::fail(
+                        &in_process,
+                        event.hash(),
+                        format!("decoding failed: {error}"),
+                    );
+                }
+                StreamEvent::ProcessingFailed { event, error, .. } => {
+                    warn!("error processing operation: {error:?}");
+                    Self::fail(
+                        &in_process,
+                        event.hash(),
+                        format!("processing failed: {error}"),
+                    );
+                }
+                StreamEvent::AckFailed { event, error } => {
+                    warn!("error acking operation: {error:?}");
+                    Self::fail(&in_process, event.hash(), format!("acking failed: {error}"));
+                }
+                StreamEvent::ReplayFailed { error } => {
+                    warn!("error replaying stream: {error:?}");
+                }
+                StreamEvent::Space { .. } => processor.space_members_changed(topic).await,
+                StreamEvent::Group { event, .. } => {
+                    processor.group_membership_op(topic, event.header().clone());
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// A p2panda subscription whose operations can be acked by hash.
+pub(crate) trait Subscription<M>:
+    Stream<Item = StreamEvent<M>> + Unpin + Send + Sync + 'static
+{
+    fn ack(&self, id: Hash) -> impl Future<Output = Result<(), AckedError>> + Send;
+}
+
+impl<M> Subscription<M> for StreamSubscription<M>
+where
+    M: std::fmt::Debug + Serialize + for<'a> Deserialize<'a> + Send + Sync + 'static,
+{
+    fn ack(&self, id: Hash) -> impl Future<Output = Result<(), AckedError>> + Send {
+        StreamSubscription::ack(self, id)
+    }
+}
+
+impl<M> Subscription<M> for SpaceSubscription<M>
+where
+    M: std::fmt::Debug + Serialize + for<'a> Deserialize<'a> + Send + Sync + 'static,
+{
+    fn ack(&self, id: Hash) -> impl Future<Output = Result<(), AckedError>> + Send {
+        SpaceSubscription::ack(self, id)
+    }
+}
+
+/// A space we are joined to, for what does not depend on the body its
+/// operations carry.
+pub trait JoinedSpace: Send + Sync {
+    fn add(&self, actor: ActorId, access: AccessLevel) -> BoxFuture<'_, anyhow::Result<Vec<Hash>>>;
+
+    fn remove(&self, actor: ActorId) -> BoxFuture<'_, anyhow::Result<Vec<Hash>>>;
+
+    fn promote(
+        &self,
+        actor: ActorId,
+        access: AccessLevel,
+    ) -> BoxFuture<'_, anyhow::Result<Vec<Hash>>>;
+
+    fn demote(
+        &self,
+        actor: ActorId,
+        access: AccessLevel,
+    ) -> BoxFuture<'_, anyhow::Result<Vec<Hash>>>;
+
+    fn read_secrets<'a>(
+        &'a self,
+        f: Box<dyn FnOnce(&SpaceSecrets<'_>) + Send + 'a>,
+    ) -> BoxFuture<'a, anyhow::Result<()>>;
+}
+
+impl<M: Body> JoinedSpace for p2panda::spaces::Space<M> {
+    fn add(&self, actor: ActorId, access: AccessLevel) -> BoxFuture<'_, anyhow::Result<Vec<Hash>>> {
+        async move { Ok(self.add(actor, access).await?) }.boxed()
+    }
+
+    fn remove(&self, actor: ActorId) -> BoxFuture<'_, anyhow::Result<Vec<Hash>>> {
+        async move { Ok(self.remove(actor).await?) }.boxed()
+    }
+
+    fn promote(
+        &self,
+        actor: ActorId,
+        access: AccessLevel,
+    ) -> BoxFuture<'_, anyhow::Result<Vec<Hash>>> {
+        async move { Ok(self.promote(actor, access).await?) }.boxed()
+    }
+
+    fn demote(
+        &self,
+        actor: ActorId,
+        access: AccessLevel,
+    ) -> BoxFuture<'_, anyhow::Result<Vec<Hash>>> {
+        async move { Ok(self.demote(actor, access).await?) }.boxed()
+    }
+
+    fn read_secrets<'a>(
+        &'a self,
+        f: Box<dyn FnOnce(&SpaceSecrets<'_>) + Send + 'a>,
+    ) -> BoxFuture<'a, anyhow::Result<()>> {
+        async move { Ok(self.with_secrets(f).await?) }.boxed()
+    }
+}
+
+impl dyn JoinedSpace {
+    pub async fn with_secrets<T: Send>(
+        &self,
+        f: impl FnOnce(&SpaceSecrets<'_>) -> T + Send,
+    ) -> anyhow::Result<T> {
+        let mut read = None;
+        self.read_secrets(Box::new(|secrets| read = Some(f(secrets))))
+            .await?;
+        read.ok_or_else(|| anyhow::anyhow!("the space's secrets were not read"))
+    }
+}
+
+/// The stream of a space we created or subscribed to, for what does not
+/// depend on the body its operations carry.
+pub trait SpaceStream: Send + Sync {
+    /// Wait, for as long as it takes, until p2panda reports us joined.
+    fn joined(&self) -> BoxFuture<'_, Result<(), StreamsError>>;
+
+    /// The space, or an error if we are not joined within [`SPACE_JOIN_TIMEOUT`].
+    fn joined_space(&self) -> BoxFuture<'_, Result<Arc<dyn JoinedSpace>, StreamsError>>;
+}
+
+pub type Space = Arc<dyn SpaceStream>;
+
+impl<M: Body> SpaceStream for TopicStream<M> {
+    fn joined(&self) -> BoxFuture<'_, Result<(), StreamsError>> {
+        async move {
+            let joining = self
+                .joining
+                .clone()
+                .ok_or(StreamsError::NotASpace(self.topic))?;
+            match joining.await {
+                Some(_) => Ok(()),
+                None => Err(StreamsError::SpaceNotJoined(self.topic)),
+            }
+        }
+        .boxed()
+    }
+
+    fn joined_space(&self) -> BoxFuture<'_, Result<Arc<dyn JoinedSpace>, StreamsError>> {
+        async move {
+            let space: Arc<dyn JoinedSpace> = self.joined_in_time().await?;
+            Ok(space)
+        }
+        .boxed()
+    }
+}
+
+impl dyn SpaceStream {
     /// Run a Space function on its own task and await it.
     ///
     /// p2panda's state futures are deep and can easily overflow the stack.
     /// Therefore, we require any state operation to be run on its own task.
     pub async fn run<T, E, F>(
         &self,
-        f: impl FnOnce(Arc<JoinedSpace>) -> F + Send + 'static,
+        f: impl FnOnce(Arc<dyn JoinedSpace>) -> F + Send + 'static,
     ) -> Result<Result<T, E>, StreamsError>
     where
         T: Send + 'static,
         E: Send + 'static,
         F: Future<Output = Result<T, E>> + Send + 'static,
     {
-        let space = each_space!(&self.typed, space => {
-            space.joined_in_time().await.map(SpaceBody::joined)
-        })
-        .ok_or(StreamsError::SpaceNotJoined(self.topic))?;
-        let space = Arc::new(space);
+        let space = self.joined_space().await?;
         Ok(tokio::spawn(async move { f(space).await }).await?)
     }
+}
 
-    async fn import(
-        &self,
-        stream: Pin<Box<dyn Stream<Item = Operation> + Send>>,
-    ) -> Result<(), ImportError> {
-        each_space!(&self.typed, space => space.tx.import(stream).await.map(|_| ()))
+/// An open [`TopicStream`] of any body type.
+trait OpenStream: Any + Send + Sync {
+    fn import(&self, stream: OperationStream) -> BoxFuture<'_, Result<(), ImportError>>;
+
+    /// The stream as a space's, if its topic is one.
+    fn space(self: Arc<Self>) -> Option<Space>;
+
+    /// Fail every publish still awaiting processing.
+    fn fail_in_process(&self);
+}
+
+impl<M: Body> OpenStream for TopicStream<M> {
+    fn import(&self, stream: OperationStream) -> BoxFuture<'_, Result<(), ImportError>> {
+        async move { self.tx.import(stream).await.map(|_| ()) }.boxed()
+    }
+
+    fn space(self: Arc<Self>) -> Option<Space> {
+        match self.joining {
+            Some(_) => Some(self),
+            None => None,
+        }
+    }
+
+    fn fail_in_process(&self) {
+        self.in_process.lock().unwrap().clear();
+    }
+}
+
+struct Open {
+    stream: Arc<dyn OpenStream>,
+    task: JoinHandle<()>,
+}
+
+impl Open {
+    fn typed<M: Body>(&self, topic: Topic) -> Result<Arc<TopicStream<M>>, StreamsError> {
+        let stream: Arc<dyn Any + Send + Sync> = self.stream.clone();
+        stream
+            .downcast()
+            .map_err(|_| StreamsError::WrongBody(topic))
     }
 }
 
@@ -326,41 +572,10 @@ impl EncryptedMessage {
     }
 }
 
-pub(crate) type ProcessedTx = oneshot::Sender<Result<Header, ProcessorError>>;
-type ProcessedRx = oneshot::Receiver<Result<Header, ProcessorError>>;
-
-/// Something [`Drain::next`] hands to the application processor.
-pub enum ProcessorEvent {
-    /// An operation ready for application processing. `processed_tx` is set when a local
-    /// `publish` is awaiting it, and must be resolved once processing is done.
-    Operation {
-        operation: TopicOperation,
-        source: Source,
-        processed_tx: Option<ProcessedTx>,
-    },
-
-    ImportFailed {
-        topic: Topic,
-        error: ImportError,
-    },
-
-    /// A space's membership changed.
-    SpaceMembersChanged {
-        topic: Topic,
-    },
-
-    /// A group-auth operation on `topic`'s space was processed.
-    GroupMembershipOp {
-        topic: Topic,
-        header: Header,
-    },
-}
-
-/// Per-topic p2panda streams.
+/// The open topic streams of a node, each a [`TopicStream`] of the body type
+/// its topic carries, read by a task of its own.
 ///
-/// This is a thin wrapper around the p2panda node API which holds all publish handles.
-/// Every subscription stream is merged into the [`Drain`], which is created at the same
-/// time as `Streams`.
+/// This is a thin wrapper around the p2panda node API.
 pub struct TopicStreams {
     /// p2panda node. Taken by [`shutdown`](Self::shutdown): dropping it stops p2panda's
     /// network actors, which share the operation store's pool.
@@ -370,194 +585,29 @@ pub struct TopicStreams {
     /// default per-topic cursor (`"{topic}"`);
     stream_cursor_prefix: Option<String>,
 
-    /// All publishing channel senders.
-    ///
     /// Held across opening a new topic's stream so two callers racing on the same new topic
     /// can't open it twice.
-    publishers: tokio::sync::Mutex<HashMap<Topic, Publisher>>,
+    open: tokio::sync::Mutex<HashMap<Topic, Open>>,
 
-    /// Senders for locally authored operations awaiting application processing, keyed by
-    /// operation hash. When the operation has been fully processed, we remove the sender from
-    /// the map and fire its signal.
-    in_process: Arc<std::sync::Mutex<HashMap<Hash, ProcessedTx>>>,
+    /// Import tasks, spawned so an import does not block its caller.
+    imports: std::sync::Mutex<JoinSet<()>>,
 
-    drain_tx: mpsc::UnboundedSender<DrainCommand>,
+    /// Tells every stream's task to finish what it is processing and stop.
+    stop: watch::Sender<bool>,
 
     shut_down: AtomicBool,
 }
 
-#[derive(Clone, From)]
-pub enum Publisher {
-    CodeInbox(StreamPublisher<SealedEnvelope>),
-    ReplyInbox(StreamPublisher<Sealed<ContactRequestAccept>>),
-    Space(Space),
-}
-
-impl Publisher {
-    async fn import(
-        &self,
-        stream: Pin<Box<dyn Stream<Item = Operation> + Send>>,
-    ) -> Result<(), ImportError> {
-        match self {
-            Publisher::CodeInbox(tx) => tx.import(stream).await.map(|_| ()),
-            Publisher::ReplyInbox(tx) => tx.import(stream).await.map(|_| ()),
-            Publisher::Space(space) => space.import(stream).await,
-        }
-    }
-}
-
-/// What a topic's subscription hands to the [`TopicDrain`].
-enum TopicEvent {
-    Operation {
-        operation: TopicOperation,
-        source: Source,
-    },
-    /// A local publish of the operation `hash` must be told it failed.
-    Failed {
-        hash: Hash,
-        reason: String,
-    },
-    SpaceMembersChanged {
-        topic: Topic,
-    },
-    GroupMembershipOp {
-        header: Header,
-    },
-}
-
-type Subscriber = Pin<Box<dyn Stream<Item = TopicEvent> + Send>>;
-
-/// A p2panda subscription whose operations can be acked by hash.
-trait Subscription<M>: Stream<Item = StreamEvent<M>> + Unpin + Send + Sync + 'static {
-    fn ack(&self, id: Hash) -> impl Future<Output = Result<(), AckedError>> + Send;
-}
-
-impl<M> Subscription<M> for StreamSubscription<M>
-where
-    M: std::fmt::Debug + Serialize + for<'a> Deserialize<'a> + Send + Sync + 'static,
-{
-    fn ack(&self, id: Hash) -> impl Future<Output = Result<(), AckedError>> + Send {
-        StreamSubscription::ack(self, id)
-    }
-}
-
-impl<M> Subscription<M> for SpaceSubscription<M>
-where
-    M: std::fmt::Debug + Serialize + for<'a> Deserialize<'a> + Send + Sync + 'static,
-{
-    fn ack(&self, id: Hash) -> impl Future<Output = Result<(), AckedError>> + Send {
-        SpaceSubscription::ack(self, id)
-    }
-}
-
-/// The events of a p2panda subscription of bodies `M`, with each processed
-/// operation wrapped by `operation`.
-///
-/// An operation whose body does not decode as `M` is not one its topic
-/// carries. p2panda never acks it, so it is acked here: unacked, it would be
-/// replayed on every start.
-fn topic_events<M: Send + 'static>(
-    subscription: impl Subscription<M>,
-    operation: fn(ProcessedOperation<M>) -> TopicOperation,
-) -> Subscriber {
-    futures::stream::unfold(subscription, move |mut subscription| async move {
-        loop {
-            let event = subscription.next().await?;
-            if let StreamEvent::DecodeFailed { event, error } = &event {
-                warn!(op = ?event.hash().aliased(), ?error, "dropping an operation its topic does not carry");
-                if let Err(err) = subscription.ack(event.hash()).await {
-                    warn!(?err, "failed to ack an operation that does not decode");
-                }
-            }
-            if let Some(event) = topic_event(event, operation) {
-                return Some((event, subscription));
-            }
-        }
-    })
-    .boxed()
-}
-
-fn topic_event<M>(
-    event: StreamEvent<M>,
-    wrap: fn(ProcessedOperation<M>) -> TopicOperation,
-) -> Option<TopicEvent> {
-    let failed = |event: &Event, reason: String| TopicEvent::Failed {
-        hash: event.hash(),
-        reason,
-    };
-    match event {
-        StreamEvent::Processed { operation, source } => Some(TopicEvent::Operation {
-            operation: wrap(operation),
-            source,
-        }),
-        StreamEvent::ProcessingFailed { event, error, .. } => {
-            warn!("error processing operation: {error:?}");
-            Some(failed(&event, format!("processing failed: {error}")))
-        }
-        StreamEvent::DecodeFailed { event, error } => {
-            Some(failed(&event, format!("decoding failed: {error}")))
-        }
-        StreamEvent::ReplayFailed { error } => {
-            warn!("error replaying stream: {error:?}");
-            None
-        }
-        StreamEvent::AckFailed { event, error } => {
-            warn!("error acking operation: {error:?}");
-            Some(failed(&event, format!("acking failed: {error}")))
-        }
-        StreamEvent::Space { space_id, .. } => Some(TopicEvent::SpaceMembersChanged {
-            topic: Topic::from(space_id),
-        }),
-        StreamEvent::Group { event, .. } => Some(TopicEvent::GroupMembershipOp {
-            header: event.header().clone(),
-        }),
-        _ => None,
-    }
-}
-
-#[derive(Clone)]
-enum StreamIntent {
-    JoinSpace(SpaceType),
-    SubscribeCodeInbox,
-    SubscribeReplyInbox,
-    ExistingOnly,
-}
-
-enum DrainCommand {
-    Subscribe(Topic, Subscriber),
-    Unsubscribe(Topic),
-    Import {
-        topic: Topic,
-        publisher: Publisher,
-        stream: Pin<Box<dyn Stream<Item = Operation> + Send>>,
-    },
-}
-
 impl TopicStreams {
-    pub(crate) fn new(
-        node: p2panda::Node,
-        stream_cursor_prefix: Option<String>,
-    ) -> (Self, TopicDrain) {
-        let (drain_tx, command_rx) = mpsc::unbounded_channel();
-        let processed = Arc::new(std::sync::Mutex::new(HashMap::new()));
-
-        let drain = TopicDrain {
-            streams: Default::default(),
-            processed: processed.clone(),
-            command_rx,
-            import_tasks: JoinSet::new(),
-        };
-
-        let streams = Self {
+    pub(crate) fn new(node: p2panda::Node, stream_cursor_prefix: Option<String>) -> Self {
+        Self {
             node: tokio::sync::RwLock::new(Some(node)),
             stream_cursor_prefix,
-            publishers: Default::default(),
-            in_process: processed,
-            drain_tx,
+            open: Default::default(),
+            imports: Default::default(),
+            stop: watch::Sender::new(false),
             shut_down: AtomicBool::new(false),
-        };
-
-        (streams, drain)
+        }
     }
 
     /// The cursor `topic`'s stream or space is subscribed under: `"{prefix}:{topic}"`, or the
@@ -566,27 +616,6 @@ impl TopicStreams {
         self.stream_cursor_prefix
             .as_ref()
             .map(|prefix| format!("{prefix}:{topic}"))
-    }
-
-    /// Open a topic stream, tracking its ack cursor under a per-topic name. With
-    /// a cursor prefix set (the iOS push extension) the name is
-    /// `"{prefix}:{topic}"`, so each topic keeps its own cursor while staying
-    /// distinct from the app's default `"{topic}"` cursor: the two processes
-    /// share one database and must not advance each other's cursors.
-    async fn open_stream<M>(
-        &self,
-        topic: Topic,
-    ) -> Result<(StreamPublisher<M>, StreamSubscription<M>), StreamsError>
-    where
-        M: Serialize + DeserializeOwned + Send + 'static,
-    {
-        let cursor_name = self.cursor_name(topic);
-        Ok(self
-            .with_node(async |node| {
-                node.stream_from(topic, StreamFrom::Frontier, cursor_name)
-                    .await
-            })
-            .await??)
     }
 
     #[deprecated = "direct p2panda node access is bad encapsulation for TopicStreams (private access is fine, public access needs to be removed)"]
@@ -607,114 +636,65 @@ impl TopicStreams {
         }
     }
 
-    /// The topic's publisher, creating the stream/space if this is the first use of the topic.
-    ///
-    /// Returns whether the stream was newly created.
-    async fn publisher(
+    /// Open a topic stream, tracking its ack cursor under a per-topic name. With
+    /// a cursor prefix set (the iOS push extension) the name is
+    /// `"{prefix}:{topic}"`, so each topic keeps its own cursor while staying
+    /// distinct from the app's default `"{topic}"` cursor: the two processes
+    /// share one database and must not advance each other's cursors.
+    async fn open_stream<M: Body>(
         &self,
         topic: Topic,
-        space: StreamIntent,
-    ) -> Result<(Publisher, bool), StreamsError> {
-        self.ensure_node()?;
-        let mut pubs = self.publishers.lock().await;
-        if let Some(sub) = pubs.get(&topic) {
-            return Ok((sub.clone(), false));
-        }
-
-        let (publisher, subscriber) = match space {
-            StreamIntent::JoinSpace(space_type) => {
-                let (space, subscriber) = match space_type {
-                    SpaceType::DirectChat => self.open_space::<DirectChatAction>(topic).await?,
-                    SpaceType::GroupChat => self.open_space::<GroupChatAction>(topic).await?,
-                    SpaceType::DeviceGroup => self.open_space::<DeviceGroupAction>(topic).await?,
-                };
-                (Publisher::Space(space), subscriber)
-            }
-            StreamIntent::SubscribeCodeInbox => {
-                let (tx, rx) = self.open_stream(topic).await?;
-                (
-                    Publisher::CodeInbox(tx),
-                    topic_events(rx, TopicOperation::CodeInbox),
-                )
-            }
-            StreamIntent::SubscribeReplyInbox => {
-                let (tx, rx) = self.open_stream(topic).await?;
-                (
-                    Publisher::ReplyInbox(tx),
-                    topic_events(rx, TopicOperation::ReplyInbox),
-                )
-            }
-            StreamIntent::ExistingOnly => return Err(StreamsError::NotSubscribed(topic)),
-        };
-
-        pubs.insert(topic, publisher.clone());
-        self.send_to_drain(DrainCommand::Subscribe(topic, subscriber))?;
-        Ok((publisher, true))
+    ) -> Result<Unstarted<M, StreamSubscription<M>>, StreamsError> {
+        let cursor_name = self.cursor_name(topic);
+        #[allow(deprecated)]
+        let (tx, subscription) = self
+            .with_node(async |node| {
+                node.stream_from(topic, StreamFrom::Frontier, cursor_name)
+                    .await
+            })
+            .await??;
+        Ok(Unstarted {
+            stream: TopicStream::plain(topic, tx),
+            subscription,
+        })
     }
 
     /// Subscribe to the space `topic`, whose operations carry an `M`.
-    async fn open_space<M: SpaceBody>(
+    async fn open_space<M: Body>(
         &self,
         topic: Topic,
-    ) -> Result<(Space, Subscriber), StreamsError> {
+    ) -> Result<Unstarted<M, SpaceSubscription<M>>, StreamsError> {
         let cursor_name = self.cursor_name(topic);
-        let (space, subscriber) = self
+        #[allow(deprecated)]
+        let (space, subscription) = self
             .with_node(async |node| {
                 node.space_from::<M>(topic, StreamFrom::Frontier, cursor_name)
                     .await
             })
             .await??;
-        let typed = M::typed(SpaceOf::pending(topic, space));
-        Ok((
-            Space { topic, typed },
-            topic_events(subscriber, M::operation),
-        ))
+        Ok(Unstarted {
+            stream: TopicStream::pending(topic, space),
+            subscription,
+        })
     }
 
-    fn send_to_drain(&self, command: DrainCommand) -> Result<(), StreamsError> {
-        self.drain_tx
-            .send(command)
-            .map_err(|_| StreamsError::DrainClosed)
-    }
-
-    /// Create a space with only us in it, at an id p2panda generates. Its
-    /// operations carry what a space of `space_type` carries.
-    pub(crate) async fn create_space(
+    /// Create a space with only us in it, at an id p2panda generates, whose
+    /// operations carry an `M`. Nothing reads it until it is [started](Self::start).
+    pub(crate) async fn create_space<M: Body>(
         &self,
-        space_type: SpaceType,
-    ) -> Result<(Topic, Space), StreamsError> {
-        match space_type {
-            SpaceType::DirectChat => self.create_space_of::<DirectChatAction>(None).await,
-            SpaceType::GroupChat => self.create_space_of::<GroupChatAction>(None).await,
-            SpaceType::DeviceGroup => self.create_space_of::<DeviceGroupAction>(None).await,
-        }
+    ) -> Result<Unstarted<M, SpaceSubscription<M>>, StreamsError> {
+        self.create_space_at(None).await
     }
 
-    /// Create a space at an id of our choosing, as someone publishing their own
-    /// create for an id that is already taken would.
-    #[cfg(feature = "testing")]
-    pub(crate) async fn create_space_at(
-        &self,
-        topic: Topic,
-        space_type: SpaceType,
-    ) -> Result<(Topic, Space), StreamsError> {
-        let at = Some(topic);
-        match space_type {
-            SpaceType::DirectChat => self.create_space_of::<DirectChatAction>(at).await,
-            SpaceType::GroupChat => self.create_space_of::<GroupChatAction>(at).await,
-            SpaceType::DeviceGroup => self.create_space_of::<DeviceGroupAction>(at).await,
-        }
-    }
-
-    async fn create_space_of<M: SpaceBody>(
+    /// Create a space, at an id of our choosing if `at` is set, as someone
+    /// publishing their own create for an id that is already taken would.
+    pub(crate) async fn create_space_at<M: Body>(
         &self,
         at: Option<Topic>,
-    ) -> Result<(Topic, Space), StreamsError> {
-        let mut pubs = self.publishers.lock().await;
-        if self.shut_down.load(Ordering::Acquire) {
-            return Err(StreamsError::ShutDown);
-        }
-        let (space, subscriber) = self
+    ) -> Result<Unstarted<M, SpaceSubscription<M>>, StreamsError> {
+        self.ensure_node()?;
+        #[allow(deprecated)]
+        let (space, subscription) = self
             .with_node(async |node| match at {
                 #[cfg(feature = "testing")]
                 Some(topic) => node.create_space_with_id::<M>(topic).await,
@@ -723,58 +703,146 @@ impl TopicStreams {
                 None => node.create_space::<M>().await,
             })
             .await??;
-        let topic = Topic::from(space.id());
-        tracing::info!(topic = ?topic.aliased(), "create_space");
-        let space = Space {
-            topic,
-            typed: M::typed(SpaceOf::created(space)),
-        };
-        pubs.insert(topic, Publisher::Space(space.clone()));
-        self.send_to_drain(DrainCommand::Subscribe(
-            topic,
-            topic_events(subscriber, M::operation),
-        ))?;
-        Ok((topic, space))
+        let stream = TopicStream::created(space);
+        tracing::info!(topic = ?stream.topic.aliased(), "create_space");
+        Ok(Unstarted {
+            stream,
+            subscription,
+        })
     }
 
-    /// Subscribe to the space `topic`, whose operations carry what a space
-    /// of `space_type` carries.
-    pub(crate) async fn join_space(
+    /// Start reading an open stream on a task of its own, handing what it
+    /// receives to `processor`.
+    pub(crate) async fn start<M: Body>(
+        &self,
+        unstarted: Unstarted<M, impl Subscription<M>>,
+        processor: impl Processor<M>,
+    ) -> Result<Arc<TopicStream<M>>, StreamsError> {
+        let mut open = self.open.lock().await;
+        self.ensure_node()?;
+        Ok(self.start_in(&mut open, unstarted, processor))
+    }
+
+    fn start_in<M: Body>(
+        &self,
+        open: &mut HashMap<Topic, Open>,
+        unstarted: Unstarted<M, impl Subscription<M>>,
+        processor: impl Processor<M>,
+    ) -> Arc<TopicStream<M>> {
+        let Unstarted {
+            stream,
+            subscription,
+        } = unstarted;
+        let topic = stream.topic;
+        let stream = Arc::new(stream);
+        let task = tokio::spawn(TopicStream::run(
+            topic,
+            subscription,
+            stream.in_process.clone(),
+            processor,
+            self.stop.subscribe(),
+        ));
+        let started = Open {
+            stream: stream.clone(),
+            task,
+        };
+        if let Some(replaced) = open.insert(topic, started) {
+            replaced.task.abort();
+        }
+        stream
+    }
+
+    /// Subscribe to the space `topic`, whose operations carry an `M`, unless
+    /// we already are.
+    pub(crate) async fn join_space<M: Body>(
         &self,
         topic: Topic,
-        space_type: SpaceType,
-    ) -> Result<Space, StreamsError> {
-        let (publisher, _) = self
-            .publisher(topic, StreamIntent::JoinSpace(space_type))
-            .await?;
-        match publisher {
-            Publisher::Space(space) => Ok(space),
-            _ => Err(StreamsError::NotASpace(topic)),
+        processor: impl Processor<M>,
+    ) -> Result<Arc<TopicStream<M>>, StreamsError> {
+        let mut open = self.open.lock().await;
+        self.ensure_node()?;
+        if let Some(existing) = open.get(&topic) {
+            return existing.typed(topic);
         }
+        let unstarted = self.open_space::<M>(topic).await?;
+        Ok(self.start_in(&mut open, unstarted, processor))
     }
 
-    /// Subscribe to a code inbox. Returns `false` if already subscribed.
-    #[tracing::instrument(skip(self), fields(topic = ?topic.aliased()))]
-    pub(crate) async fn subscribe_code_inbox(&self, topic: Topic) -> Result<bool, StreamsError> {
-        let intent = StreamIntent::SubscribeCodeInbox;
-        let (_, opened) = self.publisher(topic, intent).await?;
-        tracing::info!(topic = ?topic.aliased(), ?opened, "code inbox subscribed");
-        Ok(opened)
-    }
-
-    /// Subscribe to a reply inbox. Returns `false` if already subscribed.
-    #[tracing::instrument(skip(self), fields(topic = ?topic.aliased()))]
-    pub(crate) async fn subscribe_reply_inbox(&self, topic: Topic) -> Result<bool, StreamsError> {
-        let intent = StreamIntent::SubscribeReplyInbox;
-        let (_, opened) = self.publisher(topic, intent).await?;
-        tracing::info!(topic = ?topic.aliased(), ?opened, "reply inbox subscribed");
-        Ok(opened)
+    /// Subscribe to the plain topic `topic`, whose operations carry an `M`.
+    /// Returns `false` if already subscribed.
+    #[tracing::instrument(skip(self, processor), fields(topic = ?topic.aliased()))]
+    pub(crate) async fn subscribe<M: Body>(
+        &self,
+        topic: Topic,
+        processor: impl Processor<M>,
+    ) -> Result<bool, StreamsError> {
+        let mut open = self.open.lock().await;
+        self.ensure_node()?;
+        if let Some(existing) = open.get(&topic) {
+            existing.typed::<M>(topic)?;
+            return Ok(false);
+        }
+        let unstarted = self.open_stream::<M>(topic).await?;
+        self.start_in(&mut open, unstarted, processor);
+        tracing::info!(topic = ?topic.aliased(), "topic subscribed");
+        Ok(true)
     }
 
     #[allow(unused)]
     pub(crate) async fn unsubscribe(&self, topic: Topic) {
-        self.publishers.lock().await.remove(&topic);
-        let _ = self.send_to_drain(DrainCommand::Unsubscribe(topic));
+        if let Some(closed) = self.open.lock().await.remove(&topic) {
+            closed.task.abort();
+        }
+    }
+
+    /// The open stream of `topic`, which has to carry an `M`.
+    pub(crate) async fn stream<M: Body>(
+        &self,
+        topic: Topic,
+    ) -> Result<Arc<TopicStream<M>>, StreamsError> {
+        self.ensure_node()?;
+        let open = self.open.lock().await;
+        open.get(&topic)
+            .ok_or(StreamsError::NotSubscribed(topic))?
+            .typed(topic)
+    }
+
+    /// The open stream of the space `topic`, whatever its operations carry.
+    pub(crate) async fn space(&self, topic: Topic) -> Result<Space, StreamsError> {
+        self.any_stream(topic)
+            .await?
+            .space()
+            .ok_or(StreamsError::NotASpace(topic))
+    }
+
+    async fn any_stream(&self, topic: Topic) -> Result<Arc<dyn OpenStream>, StreamsError> {
+        self.ensure_node()?;
+        let open = self.open.lock().await;
+        let stream = open.get(&topic).ok_or(StreamsError::NotSubscribed(topic))?;
+        Ok(stream.stream.clone())
+    }
+
+    /// Import an external stream of operations into a subscribed topic, on a
+    /// task of its own. `on_failure` runs if the import fails.
+    pub(crate) async fn import<F>(
+        &self,
+        topic: Topic,
+        stream: OperationStream,
+        on_failure: impl FnOnce(ImportError) -> F + Send + 'static,
+    ) -> Result<(), StreamsError>
+    where
+        F: Future<Output = ()> + Send,
+    {
+        let target = self.any_stream(topic).await?;
+        let mut imports = self.imports.lock().unwrap();
+        while imports.try_join_next().is_some() {}
+        imports.spawn(async move {
+            if let Err(err) = target.import(stream).await {
+                error!(topic = ?topic.aliased(), ?err, "import stream failed; topic will not receive further mailbox deliveries until unsubscribed");
+                on_failure(err).await;
+            }
+        });
+        Ok(())
     }
 
     /// Decrypt messages published into a space, with the secrets p2panda holds for it.
@@ -809,185 +877,6 @@ impl TopicStreams {
         .await?
     }
 
-    pub(crate) async fn space(&self, topic: Topic) -> Result<Space, StreamsError> {
-        let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
-        match publisher {
-            Publisher::Space(space) => Ok(space),
-            _ => Err(StreamsError::NotSubscribed(topic)),
-        }
-    }
-
-    /// Import an external stream of operations into a subscribed topic.
-    pub(crate) async fn import(
-        &self,
-        topic: Topic,
-        stream: Pin<Box<dyn Stream<Item = Operation> + Send>>,
-    ) -> Result<(), StreamsError> {
-        let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
-        self.send_to_drain(DrainCommand::Import {
-            topic,
-            publisher,
-            stream,
-        })
-    }
-
-    /// Publish a body into a subscribed space, encrypted towards it. The body has to be
-    /// of the kind the space's stream carries.
-    pub(crate) async fn publish(
-        &self,
-        topic: Topic,
-        body: TopicBody,
-    ) -> Result<ProcessFuture, StreamsError> {
-        let space = self.space(topic).await?;
-        let process_fut = self.publish_encrypted(&space, body, None).await?;
-        process_fut.hash().alias_numbered();
-        Ok(process_fut)
-    }
-
-    /// Publish into a space a body its author first wrote elsewhere, dated `timestamp`.
-    pub(crate) async fn republish(
-        &self,
-        topic: Topic,
-        body: TopicBody,
-        timestamp: Timestamp,
-    ) -> Result<ProcessFuture, StreamsError> {
-        let space = self.space(topic).await?;
-        let process_fut = self
-            .publish_encrypted(&space, body, Some(timestamp))
-            .await?;
-        process_fut.hash().alias_numbered();
-        Ok(process_fut)
-    }
-
-    /// Publish a sealed value into the log at `path` of a subscribed code inbox.
-    pub(crate) async fn publish_code_inbox(
-        &self,
-        topic: Topic,
-        path: &str,
-        body: SealedEnvelope,
-    ) -> Result<ProcessFuture, StreamsError> {
-        let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
-        let Publisher::CodeInbox(tx) = publisher else {
-            return Err(StreamsError::WrongBody(topic));
-        };
-        let process_fut = self.publish_plain(&tx, path, body).await?;
-        process_fut.hash().alias_numbered();
-        Ok(process_fut)
-    }
-
-    /// Publish a sealed acceptance into the log at `path` of a subscribed reply inbox.
-    pub(crate) async fn publish_reply_inbox(
-        &self,
-        topic: Topic,
-        path: &str,
-        body: Sealed<ContactRequestAccept>,
-    ) -> Result<ProcessFuture, StreamsError> {
-        let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
-        let Publisher::ReplyInbox(tx) = publisher else {
-            return Err(StreamsError::WrongBody(topic));
-        };
-        let process_fut = self.publish_plain(&tx, path, body).await?;
-        process_fut.hash().alias_numbered();
-        Ok(process_fut)
-    }
-
-    async fn publish_plain<M: Serialize>(
-        &self,
-        tx: &StreamPublisher<M>,
-        path: &str,
-        payload: M,
-    ) -> Result<ProcessFuture, StreamsError> {
-        let (processed_tx, processed_rx) = oneshot::channel();
-        let mut registered = None;
-        // `publish_with` calls back before the operation enters the pipeline, so the entry
-        // is in place before the drain can see the operation.
-        let published = tx
-            .publish_to_path_with(path, payload, |hash| {
-                self.in_process.lock().unwrap().insert(hash, processed_tx);
-                registered = Some(hash);
-            })
-            .await;
-
-        match published {
-            Ok(publish_fut) => Ok(ProcessFuture::new(
-                publish_fut.hash(),
-                publish_fut.map(|published| published.map(|_| ()).map_err(|err| err.to_string())),
-                processed_rx,
-            )),
-            Err(err) => {
-                if let Some(hash) = registered {
-                    self.in_process.lock().unwrap().remove(&hash);
-                }
-                Err(err.into())
-            }
-        }
-    }
-
-    async fn publish_encrypted(
-        &self,
-        space: &Space,
-        body: TopicBody,
-        timestamp: Option<Timestamp>,
-    ) -> Result<ProcessFuture, StreamsError> {
-        match (&space.typed, body) {
-            (TypedSpace::DirectChat(typed), TopicBody::DirectChat(body)) => {
-                self.publish_into(space.topic, typed, body, timestamp).await
-            }
-            (TypedSpace::GroupChat(typed), TopicBody::GroupChat(body)) => {
-                self.publish_into(space.topic, typed, body, timestamp).await
-            }
-            (TypedSpace::DeviceGroup(typed), TopicBody::DeviceGroup(body)) => {
-                self.publish_into(space.topic, typed, body, timestamp).await
-            }
-            _ => Err(StreamsError::WrongBody(space.topic)),
-        }
-    }
-
-    async fn publish_into<M: SpaceBody>(
-        &self,
-        topic: Topic,
-        space: &SpaceOf<M>,
-        payload: M,
-        timestamp: Option<Timestamp>,
-    ) -> Result<ProcessFuture, StreamsError> {
-        let (processed_tx, processed_rx) = oneshot::channel();
-        let in_process = self.in_process.clone();
-        let space = space
-            .joined_in_time()
-            .await
-            .ok_or(StreamsError::SpaceNotJoined(topic))?;
-        // p2panda's state futures are deep, so this runs on its own task.
-        let published = tokio::spawn(async move {
-            let mut registered = None;
-            let before_send = |hash| {
-                in_process.lock().unwrap().insert(hash, processed_tx);
-                registered = Some(hash);
-            };
-            let published = match timestamp {
-                Some(timestamp) => space.publish_at_with(payload, timestamp, before_send).await,
-                None => space.publish_with(payload, before_send).await,
-            };
-            published.map_err(|err| (err, registered))
-        })
-        .await?;
-
-        match published {
-            Ok(space_fut) => Ok(ProcessFuture::new(
-                space_fut.hash(),
-                space_fut.map(|published| published.map_err(|err| err.to_string())),
-                processed_rx,
-            )),
-            Err((err, registered)) => {
-                // Remove the operation from the in-process map if it was registered
-                // before returning.
-                if let Some(hash) = registered {
-                    self.in_process.lock().unwrap().remove(&hash);
-                }
-                Err(Box::new(err).into())
-            }
-        }
-    }
-
     /// Open an ephemeral (gossip-only) stream on a topic.
     pub(crate) async fn ephemeral_stream<M>(
         &self,
@@ -996,6 +885,7 @@ impl TopicStreams {
     where
         M: Serialize + for<'a> Deserialize<'a>,
     {
+        #[allow(deprecated)]
         Ok(self
             .with_node(async |node| node.ephemeral_stream(topic).await)
             .await??)
@@ -1048,129 +938,29 @@ impl TopicStreams {
         Ok(())
     }
 
-    /// Drop every publisher and the p2panda node, refuse to open any more streams, and fail
-    /// every publish still awaiting processing. Still-parked imports are aborted when the
-    /// [`Drain`] is dropped.
+    /// Refuse to open any more streams, fail every publish still awaiting
+    /// processing, drop the p2panda node, and wait for every stream's task
+    /// to finish the operation it is processing. Still-parked imports are
+    /// aborted.
     pub(crate) async fn shutdown(&self) {
-        let mut publishers = self.publishers.lock().await;
-        self.shut_down.store(true, Ordering::Release);
-        publishers.clear();
-        self.in_process.lock().unwrap().clear();
+        let closed: Vec<Open> = {
+            let mut open = self.open.lock().await;
+            self.shut_down.store(true, Ordering::Release);
+            open.drain().map(|(_, open)| open).collect()
+        };
+        for open in &closed {
+            open.stream.fail_in_process();
+        }
         self.node.write().await.take();
-    }
-}
-
-/// Every subscription stream merged into one, pulled by the application processor.
-///
-/// The application processor must never await a publish into a subscribed topic while it is
-/// pulling from here: p2panda's per-topic pipeline is bounded all the way through to the
-/// subscription, so such a publish can wait on the very drain it is blocking (see
-/// `late_joiner_syncing_crossing_replies_can_hit_target_not_found` in `tests/reply_messages.rs`,
-/// which hangs this way).
-pub(crate) struct TopicDrain {
-    /// All subscription streams.
-    streams: StreamMap<Topic, Subscriber>,
-
-    processed: Arc<std::sync::Mutex<HashMap<Hash, ProcessedTx>>>,
-
-    command_rx: mpsc::UnboundedReceiver<DrainCommand>,
-
-    /// Import tasks spawned so an import does not block the drain.
-    /// Dropped with the drain, aborting any still-parked imports.
-    import_tasks: JoinSet<Option<(Topic, ImportError)>>,
-}
-
-impl TopicDrain {
-    /// Wait for the next event to process, handling subscription changes in the meantime.
-    ///
-    /// Returns `None` once [`Streams`] has been dropped. Cancel safe.
-    pub(crate) async fn next(&mut self) -> Option<ProcessorEvent> {
-        loop {
-            select!(
-                command = self.command_rx.recv() => {
-                    let Some(command) = command else {
-                        warn!("streams dropped, exiting drain");
-                        return None;
-                    };
-                    self.handle_command(command);
-                }
-                Some((topic, event)) = self.streams.next() => {
-                    if let Some(event) = self.processor_event(topic, event) {
-                        return Some(event);
-                    }
-                }
-                Some(result) = self.import_tasks.join_next() => {
-                    match result {
-                        Ok(Some((topic, error))) => {
-                            return Some(ProcessorEvent::ImportFailed { topic, error });
-                        }
-                        Ok(None) => {}
-                        Err(err) => error!(?err, "import task panicked"),
-                    }
-                }
-            );
-        }
-    }
-
-    fn handle_command(&mut self, command: DrainCommand) {
-        match command {
-            DrainCommand::Subscribe(topic, rx) => {
-                self.streams.insert(topic, rx);
+        let mut imports = std::mem::take(&mut *self.imports.lock().unwrap());
+        imports.shutdown().await;
+        self.stop.send_replace(true);
+        for open in closed {
+            if let Err(err) = open.task.await
+                && err.is_panic()
+            {
+                error!(?err, "a topic stream's task panicked");
             }
-            DrainCommand::Unsubscribe(topic) => {
-                self.streams.remove(&topic);
-            }
-            DrainCommand::Import {
-                topic,
-                publisher,
-                stream,
-            } => {
-                self.spawn_import(topic, publisher, stream);
-            }
-        }
-    }
-
-    fn spawn_import(
-        &mut self,
-        topic: Topic,
-        publisher: Publisher,
-        stream: Pin<Box<dyn Stream<Item = Operation> + Send>>,
-    ) {
-        self.import_tasks.spawn(async move {
-            let err = publisher.import(stream).await.err()?;
-            error!(topic = ?topic.aliased(), ?err, "import stream failed; topic will not receive further mailbox deliveries until unsubscribed");
-            Some((topic, err))
-        });
-    }
-
-    /// The event to hand to the application processor, if `event` is for it.
-    fn processor_event(&mut self, topic: Topic, event: TopicEvent) -> Option<ProcessorEvent> {
-        match event {
-            TopicEvent::Operation { operation, source } => {
-                let processed_tx = self.processed.lock().unwrap().remove(&operation.id());
-                Some(ProcessorEvent::Operation {
-                    operation,
-                    source,
-                    processed_tx,
-                })
-            }
-            TopicEvent::Failed { hash, reason } => {
-                self.fail(hash, reason);
-                None
-            }
-            TopicEvent::SpaceMembersChanged { topic } => {
-                Some(ProcessorEvent::SpaceMembersChanged { topic })
-            }
-            TopicEvent::GroupMembershipOp { header } => {
-                Some(ProcessorEvent::GroupMembershipOp { topic, header })
-            }
-        }
-    }
-
-    /// Fail the local publish awaiting `hash`, if any.
-    fn fail(&mut self, hash: Hash, reason: String) {
-        if let Some(processed_tx) = self.processed.lock().unwrap().remove(&hash) {
-            let _ = processed_tx.send(Err(ProcessorError::System(reason)));
         }
     }
 }
@@ -1178,13 +968,11 @@ impl TopicDrain {
 /// Future which can be awaited to find out when a locally published operation has finished
 /// system and application layer processing.
 pub struct ProcessFuture {
-    hash: Hash,
     inner: Pin<Box<dyn Future<Output = Result<Header, ProcessError>> + Send>>,
 }
 
 impl ProcessFuture {
     pub fn new(
-        hash: Hash,
         published_fut: impl Future<Output = Result<(), String>> + Send + 'static,
         processed_rx: ProcessedRx,
     ) -> Self {
@@ -1195,13 +983,8 @@ impl ProcessFuture {
                 Err(_) => Err(ProcessError::ProcessorGone),
             });
         Self {
-            hash,
             inner: Box::pin(inner),
         }
-    }
-
-    pub fn hash(&self) -> Hash {
-        self.hash
     }
 }
 
@@ -1248,9 +1031,6 @@ pub enum StreamsError {
     #[error("space task failed: {0}")]
     SpaceTask(#[from] tokio::task::JoinError),
 
-    #[error("stream drain is gone")]
-    DrainClosed,
-
     #[error("streams are shut down")]
     ShutDown,
 
@@ -1286,15 +1066,17 @@ mod tests {
     use std::time::Duration;
 
     use futures::future::join_all;
-    use p2panda::operation::LogId;
+    use p2panda::operation::{Header, LogId};
+    use p2panda::streams::{ProcessedOperation, Source};
     use p2panda::{Node, Topic};
+    use tokio::sync::mpsc;
 
-    use crate::node::streams::{ProcessError, ProcessorEvent, StreamsError, TopicDrain};
+    use crate::node::streams::{ProcessError, StreamsError};
     use crate::sealed::SealContext;
     use crate::testing::setup_tracing;
     use crate::{ChatAction, ChatMessageContent, DeviceId, Sealed, SealedEnvelope};
 
-    use super::{TopicOperation, TopicStreams};
+    use super::{ProcessedTx, Processor, TopicStreams};
 
     /// What a plain topic's stream carries: a sealed value.
     fn sealed(message: &str) -> SealedEnvelope {
@@ -1309,11 +1091,31 @@ mod tests {
         Sealed::seal(&action, &key, &context).unwrap().envelope()
     }
 
-    fn carries(operation: &TopicOperation, body: &SealedEnvelope) -> bool {
-        match operation {
-            TopicOperation::CodeInbox(operation) => operation.message() == body,
-            _ => false,
+    /// Reports every operation as processed, and passes its body on.
+    #[derive(Clone)]
+    struct Received(mpsc::UnboundedSender<SealedEnvelope>);
+
+    fn received() -> (Received, mpsc::UnboundedReceiver<SealedEnvelope>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        (Received(tx), rx)
+    }
+
+    impl Processor<SealedEnvelope> for Received {
+        async fn process(
+            &self,
+            operation: ProcessedOperation<SealedEnvelope>,
+            _source: Source,
+            processed_tx: Option<ProcessedTx>,
+        ) {
+            if let Some(processed_tx) = processed_tx {
+                let _ = processed_tx.send(Ok(operation.processed().header().clone()));
+            }
+            let _ = self.0.send(operation.message().clone());
         }
+
+        async fn space_members_changed(&self, _topic: Topic) {}
+
+        fn group_membership_op(&self, _topic: Topic, _header: Header) {}
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1336,13 +1138,17 @@ mod tests {
             .await
             .unwrap();
 
-        let (alice_streams, alice_drain) = TopicStreams::new(alice, None);
-        let (bobbi_streams, bobbi_drain) = TopicStreams::new(bobbi, None);
+        let alice_streams = TopicStreams::new(alice, None);
+        let bobbi_streams = TopicStreams::new(bobbi, None);
+        let (alice_received, alice_rx) = received();
+        let (bobbi_received, bobbi_rx) = received();
 
         // Both alice and bobbi subscribe to topics a & b.
         for topic in [topic_a, topic_b] {
-            assert!(alice_streams.subscribe_code_inbox(topic).await.unwrap());
-            assert!(bobbi_streams.subscribe_code_inbox(topic).await.unwrap());
+            let subscribed = alice_streams.subscribe(topic, alice_received.clone());
+            assert!(subscribed.await.unwrap());
+            let subscribed = bobbi_streams.subscribe(topic, bobbi_received.clone());
+            assert!(subscribed.await.unwrap());
         }
 
         // Alice sends a message into each topic.
@@ -1354,32 +1160,21 @@ mod tests {
             (topic_a, topic_a_message.clone()),
             (topic_b, topic_b_message.clone()),
         ] {
-            let processed_future = alice_streams
-                .publish_code_inbox(topic, "", payload)
-                .await
-                .unwrap();
+            let stream = alice_streams.stream(topic).await.unwrap();
+            let processed_future = stream.publish_to_path("", payload).await.unwrap();
             processed_futures.push(processed_future);
         }
 
-        // Both alice and bobbi receive the messages on their events stream.
-        for mut drain in [alice_drain, bobbi_drain] {
+        // Both alice and bobbi receive the messages from their streams.
+        for mut rx in [alice_rx, bobbi_rx] {
             let mut topic_a_message_received = false;
             let mut topic_b_message_received = false;
-            while let Some(ProcessorEvent::Operation {
-                operation,
-                processed_tx,
-                ..
-            }) = drain.next().await
-            {
-                if let Some(processed_tx) = processed_tx {
-                    let _ = processed_tx.send(Ok(operation.processed().header().clone()));
-                }
-
-                if carries(&operation, &topic_a_message) {
+            while let Some(body) = rx.recv().await {
+                if body == topic_a_message {
                     topic_a_message_received = true;
                 }
 
-                if carries(&operation, &topic_b_message) {
+                if body == topic_b_message {
                     topic_b_message_received = true;
                 }
 
@@ -1413,26 +1208,42 @@ mod tests {
             .stream_from::<String>(topic, p2panda::streams::StreamFrom::Frontier, None)
             .await
             .unwrap();
-        let (alice, _alice_drain) = TopicStreams::new(node().await, None);
-        let (bobbi, mut bobbi_drain) = TopicStreams::new(node().await, None);
-        alice.subscribe_code_inbox(topic).await.unwrap();
-        bobbi.subscribe_code_inbox(topic).await.unwrap();
+        let alice = TopicStreams::new(node().await, None);
+        let bobbi = TopicStreams::new(node().await, None);
+        let (alice_received, _alice_rx) = received();
+        let (bobbi_received, mut bobbi_rx) = received();
+        alice.subscribe(topic, alice_received).await.unwrap();
+        bobbi.subscribe(topic, bobbi_received).await.unwrap();
 
         let _ = mallory_tx.publish("not sealed".to_string()).await.unwrap();
         tokio::time::sleep(Duration::from_secs(2)).await;
         let message = sealed("hi");
-        let _published = alice
-            .publish_code_inbox(topic, "", message.clone())
-            .await
-            .unwrap();
+        let stream = alice.stream(topic).await.unwrap();
+        let _published = stream.publish_to_path("", message.clone()).await.unwrap();
 
-        let received = tokio::time::timeout(Duration::from_secs(30), bobbi_drain.next())
+        let received = tokio::time::timeout(Duration::from_secs(30), bobbi_rx.recv())
             .await
             .unwrap();
-        let Some(ProcessorEvent::Operation { operation, .. }) = received else {
-            panic!("expected an operation");
-        };
-        assert!(carries(&operation, &message));
+        assert_eq!(received, Some(message));
+    }
+
+    /// A topic's stream carries one body type, and is not handed out as
+    /// the stream of another.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stream_is_only_handed_out_as_the_type_it_was_opened_with() {
+        let topic = Topic::random();
+        let streams = TopicStreams::new(spawn_node().await, None);
+        streams.subscribe(topic, received().0).await.unwrap();
+
+        assert!(streams.stream::<SealedEnvelope>(topic).await.is_ok());
+        assert!(matches!(
+            streams.stream::<String>(topic).await,
+            Err(StreamsError::WrongBody(_))
+        ));
+        assert!(matches!(
+            streams.space(topic).await,
+            Err(StreamsError::NotASpace(_))
+        ));
     }
 
     async fn spawn_node() -> Node {
@@ -1443,36 +1254,19 @@ mod tests {
             .unwrap()
     }
 
-    /// Pull the drain forever, acknowledging every operation as processed.
-    fn spawn_acking_drain(mut drain: TopicDrain) -> tokio::task::JoinHandle<()> {
-        tokio::spawn(async move {
-            while let Some(event) = drain.next().await {
-                if let ProcessorEvent::Operation {
-                    operation,
-                    processed_tx: Some(processed_tx),
-                    ..
-                } = event
-                {
-                    let _ = processed_tx.send(Ok(operation.processed().header().clone()));
-                }
-            }
-        })
-    }
-
     #[tokio::test(flavor = "multi_thread")]
     async fn concurrent_publishes_form_one_log() {
         setup_tracing(&["dashchat=info"], true);
         let topic = Topic::random();
-        let (streams, drain) = TopicStreams::new(spawn_node().await, None);
-        let streams = Arc::new(streams);
-        let drain_task = spawn_acking_drain(drain);
-        streams.subscribe_code_inbox(topic).await.unwrap();
+        let streams = TopicStreams::new(spawn_node().await, None);
+        streams.subscribe(topic, received().0).await.unwrap();
+        let stream = streams.stream::<SealedEnvelope>(topic).await.unwrap();
 
         let publishes = (0..10).map(|i| {
-            let streams = streams.clone();
+            let stream = stream.clone();
             tokio::spawn(async move {
-                streams
-                    .publish_code_inbox(topic, "", sealed(&format!("message {i}")))
+                stream
+                    .publish_to_path("", sealed(&format!("message {i}")))
                     .await
                     .unwrap()
                     .await
@@ -1491,7 +1285,6 @@ mod tests {
             assert_eq!(pair[1].backlink, Some(pair[0].hash()));
         }
         assert_eq!(headers.len(), 10);
-        drain_task.abort();
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -1499,16 +1292,13 @@ mod tests {
         let topic = Topic::random();
         let other_log = LogId::from_topic_and_path(topic, "/other");
         let node = Node::builder().offline().spawn().await.unwrap();
-        let (streams, drain) = TopicStreams::new(node, None);
-        let drain_task = spawn_acking_drain(drain);
-        streams.subscribe_code_inbox(topic).await.unwrap();
+        let streams = TopicStreams::new(node, None);
+        streams.subscribe(topic, received().0).await.unwrap();
+        let stream = streams.stream::<SealedEnvelope>(topic).await.unwrap();
 
         let mut published = Vec::new();
-        for path in [None, Some("/other"), Some("/other"), None] {
-            let process_fut = match path {
-                Some(path) => streams.publish_code_inbox(topic, path, sealed("hi")).await,
-                None => streams.publish_code_inbox(topic, "", sealed("hi")).await,
-            };
+        for path in ["", "/other", "/other", ""] {
+            let process_fut = stream.publish_to_path(path, sealed("hi")).await;
             let header = process_fut.unwrap().await.unwrap();
             published.push((header.extensions.log_id(), header.seq_num));
         }
@@ -1523,18 +1313,16 @@ mod tests {
                 (default_log, 1)
             ]
         );
-        drain_task.abort();
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn racing_subscribes_open_a_topic_once() {
         let topic = Topic::random();
-        let (streams, _drain) = TopicStreams::new(spawn_node().await, None);
-        let streams = Arc::new(streams);
+        let streams = Arc::new(TopicStreams::new(spawn_node().await, None));
 
         let subscribes = (0..4).map(|_| {
             let streams = streams.clone();
-            tokio::spawn(async move { streams.subscribe_code_inbox(topic).await.unwrap() })
+            tokio::spawn(async move { streams.subscribe(topic, received().0).await.unwrap() })
         });
         let opened = join_all(subscribes)
             .await
@@ -1544,28 +1332,45 @@ mod tests {
         assert_eq!(opened, 1);
     }
 
+    /// Holds on to every operation without reporting it as processed.
+    #[derive(Default)]
+    struct Stalled(std::sync::Mutex<Vec<ProcessedTx>>);
+
+    impl Processor<SealedEnvelope> for Stalled {
+        async fn process(
+            &self,
+            _operation: ProcessedOperation<SealedEnvelope>,
+            _source: Source,
+            processed_tx: Option<ProcessedTx>,
+        ) {
+            self.0.lock().unwrap().extend(processed_tx);
+        }
+
+        async fn space_members_changed(&self, _topic: Topic) {}
+
+        fn group_membership_op(&self, _topic: Topic, _header: Header) {}
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn shutdown_fails_in_flight_publish_and_refuses_new_ones() {
         let topic = Topic::random();
-        let (streams, drain) = TopicStreams::new(spawn_node().await, None);
-        streams.subscribe_code_inbox(topic).await.unwrap();
+        let streams = TopicStreams::new(spawn_node().await, None);
+        streams.subscribe(topic, Stalled::default()).await.unwrap();
+        let stream = streams.stream::<SealedEnvelope>(topic).await.unwrap();
 
-        let in_flight = streams
-            .publish_code_inbox(topic, "", sealed("never processed"))
+        let in_flight = stream
+            .publish_to_path("", sealed("never processed"))
             .await
             .unwrap();
         streams.shutdown().await;
-        drop(drain);
 
         assert!(matches!(in_flight.await, Err(ProcessError::ProcessorGone)));
         assert!(matches!(
-            streams
-                .publish_code_inbox(topic, "", sealed("after shutdown"))
-                .await,
+            streams.stream::<SealedEnvelope>(topic).await,
             Err(StreamsError::ShutDown)
         ));
         assert!(matches!(
-            streams.subscribe_code_inbox(topic).await,
+            streams.subscribe(topic, received().0).await,
             Err(StreamsError::ShutDown)
         ));
     }

@@ -272,12 +272,8 @@ impl Node {
         op: PreacceptOp,
     ) -> anyhow::Result<()> {
         let body = Payload::Chat(op.action.into()).to_wire(TopicType::DirectChat)?;
-        let process_fut = Box::pin(self.streams.republish(
-            space.into(),
-            body,
-            header.extensions.timestamp(),
-        ))
-        .await?;
+        let timestamp = Some(header.extensions.timestamp());
+        let process_fut = Box::pin(self.publish_body(space.into(), body, timestamp)).await?;
         process_fut.await?;
         Ok(())
     }

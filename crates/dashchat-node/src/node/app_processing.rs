@@ -3,7 +3,7 @@ use derive_more::derive::From;
 use futures::StreamExt;
 use p2panda::NodeId;
 use p2panda::operation::Header;
-use p2panda::streams::Source;
+use p2panda::streams::{ProcessedOperation, Source};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio_stream::wrappers::ReceiverStream;
@@ -14,15 +14,15 @@ use crate::Log;
 use crate::OpReference;
 use crate::forward_edit_closure;
 use crate::node::publish::warn_if_slow;
-use crate::node::streams::{
-    ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain, TopicOperation,
-};
+use crate::node::streams::{ProcessedTx, Processor, ProcessorError, Space, TopicOperation};
+use crate::node::topic_ops::{SpaceBody, StreamBody};
 use crate::stores::{
     BadUseOfNode, CodeInboxSide, ProjectionError, ReplyInboxSide, TombstoneReason,
 };
 use crate::topic::SpaceTopicId;
 use crate::{
-    AcceptedChatAction, CodeInboxOp, ContactAcceptOp, ContactRequestOp, DirectChatAction, TopicOp,
+    AcceptedChatAction, CodeInboxOp, ContactAcceptOp, ContactRequestOp, DeviceGroupAction,
+    DirectChatAction, GroupChatAction, SealedEnvelope, TopicOp,
 };
 
 use super::*;
@@ -121,7 +121,12 @@ impl Node {
         self.local_store
             .register_space_as_subscribed(topic, space_type)
             .await?;
-        self.initialize_space(topic.into(), space_type).await?;
+        // A topic keeps the type it was first stored with, and its stream
+        // carries what that type does.
+        let topic: TopicId = topic.into();
+        let stored = self.local_store.topic_type(topic).await?;
+        let space_type = stored.and_then(TopicType::as_space).unwrap_or(space_type);
+        self.initialize_space(topic, space_type).await?;
         Ok(())
     }
 
@@ -130,32 +135,38 @@ impl Node {
         &self,
         space_type: SpaceType,
     ) -> anyhow::Result<(ChatId, Space)> {
-        let (chat_id, space) = self.streams.create_space(space_type).await?;
-        self.register_created_space(ChatId::from_topic_id(chat_id), space, space_type)
-            .await
+        self.create_and_register_space_at(None, space_type).await
     }
 
-    #[cfg(feature = "testing")]
+    /// As [`Self::create_and_register_space`], at an id of our choosing if
+    /// `at` is set.
     pub(crate) async fn create_and_register_space_at(
         &self,
-        chat_id: ChatId,
+        at: Option<ChatId>,
         space_type: SpaceType,
     ) -> anyhow::Result<(ChatId, Space)> {
-        let (_, space) = self.streams.create_space_at(*chat_id, space_type).await?;
-        self.register_created_space(chat_id, space, space_type)
-            .await
+        match space_type {
+            SpaceType::DirectChat => self.create_space_of::<DirectChatAction>(at).await,
+            SpaceType::GroupChat => self.create_space_of::<GroupChatAction>(at).await,
+            SpaceType::DeviceGroup => self.create_space_of::<DeviceGroupAction>(at).await,
+        }
     }
 
-    async fn register_created_space(
+    /// Create a space whose operations carry an `M`. Its stream is read only
+    /// once the topic is stored with its type, which is what reading an
+    /// operation of it goes by.
+    async fn create_space_of<M: SpaceBody>(
         &self,
-        chat_id: ChatId,
-        space: Space,
-        space_type: SpaceType,
+        at: Option<ChatId>,
     ) -> anyhow::Result<(ChatId, Space)> {
+        let at = at.map(|chat_id| *chat_id);
+        let created = self.streams.create_space_at::<M>(at).await?;
+        let chat_id = ChatId::from_topic_id(created.topic());
         let topic: TopicId = chat_id.into();
         self.local_store
-            .register_space_as_subscribed(chat_id, space_type)
+            .register_space_as_subscribed(chat_id, M::SPACE_TYPE)
             .await?;
+        let space = self.streams.start(created, self.clone()).await?;
         self.import_mailbox_stream(topic).await?;
         self.notify_topic_subscribed(topic).await;
         Ok((chat_id, space))
@@ -196,7 +207,22 @@ impl Node {
         topic.alias_numbered();
         tracing::info!(topic = ?topic.aliased(), "initialize space");
 
-        self.streams.join_space(topic, space_type).await?;
+        let topic_id = topic.into();
+        let node = self.clone();
+        match space_type {
+            SpaceType::DirectChat => {
+                let joining = self.streams.join_space::<DirectChatAction>(topic_id, node);
+                joining.await?;
+            }
+            SpaceType::GroupChat => {
+                let joining = self.streams.join_space::<GroupChatAction>(topic_id, node);
+                joining.await?;
+            }
+            SpaceType::DeviceGroup => {
+                let joining = self.streams.join_space::<DeviceGroupAction>(topic_id, node);
+                joining.await?;
+            }
+        };
         self.import_mailbox_stream(topic).await?;
         self.notify_topic_subscribed(topic).await;
         Ok(())
@@ -207,9 +233,18 @@ impl Node {
     async fn subscribe_to_stream(&self, topic: TopicId) -> anyhow::Result<()> {
         debug!(topic = ?topic.aliased(), "subscribe to stream");
 
+        let node = self.clone();
         match self.local_store.topic_type(topic).await? {
-            Some(TopicType::CodeInbox) => self.streams.subscribe_code_inbox(topic).await?,
-            Some(TopicType::ReplyInbox) => self.streams.subscribe_reply_inbox(topic).await?,
+            Some(TopicType::CodeInbox) => {
+                let subscribing = self.streams.subscribe::<SealedEnvelope>(topic.into(), node);
+                subscribing.await?
+            }
+            Some(TopicType::ReplyInbox) => {
+                let subscribing = self
+                    .streams
+                    .subscribe::<Sealed<ContactRequestAccept>>(topic.into(), node);
+                subscribing.await?
+            }
             held => anyhow::bail!("{topic:?} is not an inbox we hold: {held:?}"),
         };
         self.notify_topic_subscribed(topic).await;
@@ -244,72 +279,33 @@ impl Node {
         topic: TopicId,
         stream: std::pin::Pin<Box<dyn futures::Stream<Item = Operation> + Send>>,
     ) -> anyhow::Result<()> {
-        self.streams.import(topic.into(), stream).await?;
-        Ok(())
-    }
-
-    /// Spawn a task for application layer processing of received operations.
-    #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, fields(me=?self.device_id().aliased())))]
-    pub(super) fn spawn_application_processor_task(
-        &self,
-        mut drain: TopicDrain,
-        mut cancel_rx: mpsc::Receiver<()>,
-    ) -> tokio::task::JoinHandle<()> {
         let node = self.clone();
-
-        tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    event = drain.next() => match event {
-                        Some(ProcessorEvent::Operation { operation, source, processed_tx }) => {
-                            // A stalled processor stalls p2panda's bounded pipeline, so this
-                            // is the only early warning that it has fallen behind.
-                            warn_if_slow(
-                                "processing an operation",
-                                node.process_operation(operation, source, processed_tx),
-                            )
-                            .await;
-                        }
-                        Some(ProcessorEvent::GroupMembershipOp { topic, header }) => {
-                            node.notify(SystemNotification::Membership { topic: topic.into(), header }.into());
-                        }
-                        Some(ProcessorEvent::SpaceMembersChanged { topic }) => {
-                            if let Err(err) = node.notify_group_members_changed(topic).await {
-                                warn!(topic = ?topic.aliased(), ?err, "failed to announce a membership change");
-                            }
-                            node.spawn_missing_profile_push(ChatId::from_topic_id(topic.into()));
-                        }
-                        Some(ProcessorEvent::ImportFailed { topic, error }) => {
-                            error!(topic = ?topic.aliased(), ?error, "import failed; unsubscribing topic from mailbox so it can be re-imported on retry");
-                            if let Err(err) = node.mailboxes.unsubscribe(topic).await {
-                                error!(topic = ?topic.aliased(), ?err, "failed to unsubscribe topic after import failure");
-                            }
-                        }
-                        None => break,
-                    },
-                    Some(()) = cancel_rx.recv() => {
-                        tracing::info!("stream processing loop cancelled");
-                        break;
-                    }
-                }
+        let unsubscribe_from_mailbox = move |_| async move {
+            let topic: p2panda::Topic = topic.into();
+            error!(topic = ?topic.aliased(), "import failed; unsubscribing topic from mailbox so it can be re-imported on retry");
+            if let Err(err) = node.mailboxes.unsubscribe(topic).await {
+                error!(topic = ?topic.aliased(), ?err, "failed to unsubscribe topic after import failure");
             }
-
-            tracing::info!("stream processing loop finished");
-        })
+        };
+        self.streams
+            .import(topic.into(), stream, unsubscribe_from_mailbox)
+            .await?;
+        Ok(())
     }
 
     /// Process one received operation, resolve its `processed_tx` with the result, and acknowledge
     /// it if processing succeeded so that a failed operation is replayed another time.
-    async fn process_operation(
+    async fn process_operation<M: StreamBody>(
         &self,
-        operation: TopicOperation,
+        processed: ProcessedOperation<M>,
         source: Source,
         processed_tx: Option<ProcessedTx>,
     ) {
+        let operation = TopicOperation::of(&processed);
         tracing::info!(op = ?operation.id().aliased(), topic = ?operation.topic().aliased(), "operation processing");
 
         let result = if self.recorded_for_app(&operation).await {
-            self.process_app(&operation, &source)
+            self.process_app(&operation, processed.message(), &source)
                 .await
                 .map_err(|err| ProcessorError::App(err.to_string()))
         } else {
@@ -335,7 +331,7 @@ impl Node {
             return;
         }
 
-        if let Err(err) = self.ack_operation(&operation).await {
+        if let Err(err) = self.ack_operation(&operation, &processed).await {
             error!(?err, "failed to acknowledge operation");
         }
     }
@@ -380,7 +376,11 @@ impl Node {
         }
     }
 
-    async fn ack_operation(&self, operation: &TopicOperation) -> anyhow::Result<()> {
+    async fn ack_operation<M>(
+        &self,
+        operation: &TopicOperation,
+        processed: &ProcessedOperation<M>,
+    ) -> anyhow::Result<()> {
         // Mark the operation as processed so it can be awaited by
         // [`crate::testing::PollConfig::consistency`]
         #[cfg(feature = "testing")]
@@ -392,7 +392,7 @@ impl Node {
         // ack policy, so this persisted ack is what makes the
         // operation eligible for mailbox transmission (see
         // `OpStore::acked_log_height`).
-        operation.ack().await?;
+        processed.ack().await?;
         if self.config.import_recorded_operations
             && let Err(err) = self
                 .local_store
@@ -529,14 +529,26 @@ impl Node {
         Ok(())
     }
 
-    async fn process_app(&self, operation: &TopicOperation, source: &Source) -> anyhow::Result<()> {
+    async fn process_app<M: StreamBody>(
+        &self,
+        operation: &TopicOperation,
+        body: &M,
+        source: &Source,
+    ) -> anyhow::Result<()> {
         self.register_bootstrap(operation, source).await?;
-        let header = operation.processed().header();
-
-        let Some(op) = self.topic_op(operation).await? else {
+        let Some(op) = self.topic_op(operation, body).await? else {
             tracing::info!(op = ?operation.id().aliased(), "operation is out of scope");
             return Ok(());
         };
+        self.process_topic_op(operation, op).await
+    }
+
+    async fn process_topic_op(
+        &self,
+        operation: &TopicOperation,
+        op: TopicOp,
+    ) -> anyhow::Result<()> {
+        let header = operation.processed().header();
 
         // If an operation is invalidated by the projection layer, we don't process it,
         // but still allow it to be acknowledged as processed.
@@ -991,5 +1003,36 @@ impl Node {
             }
             Err(TrySendError::Closed(_)) => warn!("notification channel closed"),
         }
+    }
+}
+
+impl<M: StreamBody> Processor<M> for Node {
+    async fn process(
+        &self,
+        operation: ProcessedOperation<M>,
+        source: Source,
+        processed_tx: Option<ProcessedTx>,
+    ) {
+        let _processing = self.processing.lock().await;
+        // A stalled processor stalls p2panda's bounded pipeline, so this
+        // is the only early warning that it has fallen behind.
+        warn_if_slow(
+            "processing an operation",
+            self.process_operation(operation, source, processed_tx),
+        )
+        .await;
+    }
+
+    async fn space_members_changed(&self, topic: p2panda::Topic) {
+        let _processing = self.processing.lock().await;
+        if let Err(err) = self.notify_group_members_changed(topic).await {
+            warn!(topic = ?topic.aliased(), ?err, "failed to announce a membership change");
+        }
+        self.spawn_missing_profile_push(ChatId::from_topic_id(topic.into()));
+    }
+
+    fn group_membership_op(&self, topic: p2panda::Topic, header: Header) {
+        let topic = topic.into();
+        self.notify(SystemNotification::Membership { topic, header }.into());
     }
 }
