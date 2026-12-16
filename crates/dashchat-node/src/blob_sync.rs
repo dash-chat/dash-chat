@@ -24,7 +24,6 @@ use iroh_blobs::provider::events::{
 use mailboxes_manager::Mailboxes;
 use p2panda_store::SqliteStore;
 
-use crate::stores::FetchGrant;
 use dashchat_utils::FetchPool;
 
 pub use dashchat_utils::FetchConfig as BlobFetchConfig;
@@ -198,7 +197,6 @@ impl BlobSync {
 
     pub async fn add_to_fetch_pool(
         &self,
-        _grant: &FetchGrant,
         topic: TopicId,
         author: DeviceId,
         operation_hash: p2panda::Hash,
@@ -1054,7 +1052,6 @@ mod tests {
         bobbi
             .blob_sync()
             .add_to_fetch_pool(
-                &FetchGrant::testing(),
                 chat.into(),
                 alice.device_id(),
                 p2panda::Hash::from_bytes([0; 32]),
@@ -1123,7 +1120,6 @@ mod tests {
         bobbi
             .blob_sync()
             .add_to_fetch_pool(
-                &FetchGrant::testing(),
                 chat.into(),
                 alice.device_id(),
                 p2panda::Hash::from_bytes([0; 32]),
@@ -1208,7 +1204,6 @@ mod tests {
         bobbi
             .blob_sync()
             .add_to_fetch_pool(
-                &FetchGrant::testing(),
                 chat.into(),
                 alice.device_id(),
                 p2panda::Hash::from_bytes([0; 32]),

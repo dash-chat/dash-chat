@@ -10,7 +10,7 @@ use sqlx::SqlitePool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::held_topic::DirectChatId;
-use super::witness::{AcceptedContact, FetchGrant};
+use super::witness::AcceptedContact;
 use crate::{
     AcceptedChatAction, AckedOp, ChatAction, ChatId, ChatRef, ContactExchangeOp,
     DeviceGroupPayload, DirectChatAction, GroupChatAction, InboxPlaintext, ScopedOp, WireBody,
@@ -405,25 +405,26 @@ impl OpProjection {
         Ok(row.map(|(peer,)| AcceptedContact::new(peer)))
     }
 
-    /// The grant to fetch what `author` attached to `op`, if there is one.
-    /// Nothing is fetched for someone whose contact request is not accepted.
-    pub async fn fetch_grant(
+    /// Whether we fetch what `author` attached to `op`: it was written by
+    /// this device, by the accepted contact of a direct chat, or in a group
+    /// chat. Nothing is fetched for someone whose contact request is not
+    /// accepted.
+    pub async fn may_fetch_attachments(
         &self,
         me: DeviceId,
         author: DeviceId,
         op: &ScopedOp,
-    ) -> anyhow::Result<Option<FetchGrant>> {
+    ) -> anyhow::Result<bool> {
         if author == me {
-            return Ok(Some(FetchGrant::new()));
+            return Ok(true);
         }
         Ok(match op {
             ScopedOp::DirectChat(space, _) => self
                 .accepted_contact_in(*space)
                 .await?
-                .filter(|contact| contact.peer() == author)
-                .map(|contact| contact.fetch_grant()),
-            ScopedOp::GroupChat(..) => Some(FetchGrant::new()),
-            _ => None,
+                .is_some_and(|contact| contact.peer() == author),
+            ScopedOp::GroupChat(..) => true,
+            _ => false,
         })
     }
 

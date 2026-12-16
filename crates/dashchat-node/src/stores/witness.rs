@@ -23,23 +23,4 @@ impl AcceptedContact {
     pub fn peer(&self) -> DeviceId {
         self.peer
     }
-
-    pub fn fetch_grant(&self) -> FetchGrant {
-        FetchGrant(())
-    }
-}
-
-/// Proof that we may fetch what an operation attaches: it was written by
-/// this device, by an accepted contact in our direct chat, or in a group chat.
-pub struct FetchGrant(());
-
-impl FetchGrant {
-    pub(super) fn new() -> Self {
-        Self(())
-    }
-
-    #[cfg(any(test, feature = "testing"))]
-    pub fn testing() -> Self {
-        Self(())
-    }
 }

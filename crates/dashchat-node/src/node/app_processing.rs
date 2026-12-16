@@ -641,17 +641,17 @@ impl Node {
                 // Nothing is fetched for someone whose request we have not
                 // accepted; the copy they publish into the space afterwards
                 // gets here again.
-                let grant = self
+                let may_fetch = self
                     .projection
-                    .fetch_grant(self.device_id(), author, &op)
+                    .may_fetch_attachments(self.device_id(), author, &op)
                     .await?;
-                if let (Some(media), Some(blob_sync), Some(grant)) =
-                    (m.media(), &self.blob_sync, &grant)
+                if let (Some(media), Some(blob_sync), true) =
+                    (m.media(), &self.blob_sync, may_fetch)
                 {
                     self.blob_decrypt_index.insert_blobs(topic.into(), media);
                     for item in media.iter() {
                         blob_sync
-                            .add_to_fetch_pool(grant, topic.into(), author, hash, item.hash())
+                            .add_to_fetch_pool(topic.into(), author, hash, item.hash())
                             .await?;
                     }
                 }

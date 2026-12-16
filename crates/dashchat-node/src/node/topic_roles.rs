@@ -253,7 +253,7 @@ mod tests {
     /// In a direct chat, media is fetched for the accepted contact and for
     /// ourselves, and for nobody before acceptance.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_fetch_is_granted_to_the_accepted_contact_only() {
+    async fn attachments_are_fetched_for_the_accepted_contact_only() {
         let mailbox = MemMailbox::<crate::mailbox::MailboxOperation>::new();
         let alice = node().await.add_mailbox_client(mailbox.client()).await;
         let bobbi = node().await.add_mailbox_client(mailbox.client()).await;
@@ -283,10 +283,9 @@ mod tests {
         let granted = async |author: DeviceId, op: &ScopedOp| {
             bobbi
                 .projection
-                .fetch_grant(bobbi.device_id(), author, op)
+                .may_fetch_attachments(bobbi.device_id(), author, op)
                 .await
                 .unwrap()
-                .is_some()
         };
         assert!(granted(alice.device_id(), &in_space).await);
         assert!(granted(bobbi.device_id(), &in_space).await);
