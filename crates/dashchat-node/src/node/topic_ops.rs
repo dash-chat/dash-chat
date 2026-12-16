@@ -1,49 +1,53 @@
+use p2panda::operation::LogId as P2pandaLogId;
 use p2panda_core::Body;
 
 use crate::node::streams::TopicOperation;
-use crate::stores::{DirectChatId, GroupChatId, HeldTopic};
-use crate::{ContactExchangeOp, ExchangeInbox, ScopedOp};
+use crate::stores::{CodeInboxId, DirectChatId, GroupChatId, HeldTopic, ReplyInboxId};
+use crate::{
+    CodeInboxEntry, CodeInboxLog, CodeInboxOp, ContactAcceptOp, ContactRequestOp, DeviceGroupLog,
+    DirectChatLog, GroupChatLog, ReplyInboxLog, SealedEnvelope, TopicOp,
+};
 
 use super::*;
 
 impl Node {
-    /// Read `operation` as what its topic, its log and its author let it be.
-    /// `None` for anything else, which is dropped.
+    /// Read `operation` as what its topic type and its log let it be. `None`
+    /// for anything else, which is dropped.
     ///
-    /// The body is already of the type its topic's stream carries. The type
-    /// we hold the topic with picked that type when the stream was opened and
-    /// never changes, so the two agree, and the row is read here only for
-    /// the proven id it gives.
-    pub(super) async fn classify(
+    /// The body is already of the type the topic's stream carries: p2panda
+    /// checked the topic level. The log level is checked here, by the log
+    /// types of the topic's type.
+    pub(super) async fn topic_op(
         &self,
         operation: &TopicOperation,
-    ) -> anyhow::Result<Option<ScopedOp>> {
+    ) -> anyhow::Result<Option<TopicOp>> {
         let Some(held) = self.local_store.held_topic(operation.topic()).await? else {
             return Ok(None);
         };
+        let header = operation.processed().header();
+        let author = DeviceId::from(header.verifying_key);
+        let log_id = header.extensions.log_id();
         Ok(match (held, operation) {
-            (HeldTopic::DirectChat(space), TopicOperation::DirectChat(op)) => {
-                Some(ScopedOp::DirectChat(space, op.message().clone()))
+            (HeldTopic::DirectChat(chat), TopicOperation::DirectChat(op)) => {
+                DirectChatLog::parse(*chat, log_id)
+                    .map(|DirectChatLog::Actions| TopicOp::DirectChat(chat, op.message().clone()))
             }
-            (HeldTopic::GroupChat(space), TopicOperation::GroupChat(op)) => {
-                Some(ScopedOp::GroupChat(space, op.message().clone()))
+            (HeldTopic::GroupChat(chat), TopicOperation::GroupChat(op)) => {
+                GroupChatLog::parse(*chat, log_id)
+                    .map(|GroupChatLog::Actions| TopicOp::GroupChat(chat, op.message().clone()))
             }
-            (HeldTopic::DeviceGroup(_), TopicOperation::DeviceGroup(op)) => {
-                let written_by_my_device = self
-                    .is_device_group_member(op.topic(), op.author().into())
-                    .await?;
-                written_by_my_device.then(|| ScopedOp::DeviceGroup(op.message().clone()))
+            (HeldTopic::DeviceGroup(group), TopicOperation::DeviceGroup(op)) => {
+                let in_its_log = DeviceGroupLog::parse(group, log_id).is_some();
+                let written_by_my_device =
+                    in_its_log && self.is_device_group_member(op.topic(), author).await?;
+                written_by_my_device.then(|| TopicOp::DeviceGroup(group, op.message().clone()))
             }
-            (HeldTopic::CodeInbox(inbox, side), TopicOperation::Inbox(op)) => {
-                let inbox = ExchangeInbox::Code(inbox, side);
-                let header = op.processed().header();
-                self.classify_inbox(inbox, header, op.message()).await?
-            }
-            (HeldTopic::ReplyInbox(inbox, side), TopicOperation::Inbox(op)) => {
-                let inbox = ExchangeInbox::Reply(inbox, side);
-                let header = op.processed().header();
-                self.classify_inbox(inbox, header, op.message()).await?
-            }
+            (HeldTopic::CodeInbox(inbox, side), TopicOperation::CodeInbox(op)) => self
+                .code_inbox_op(inbox, author, log_id, op.message())?
+                .map(|op| TopicOp::CodeInbox(inbox, side, op)),
+            (HeldTopic::ReplyInbox(inbox, side), TopicOperation::ReplyInbox(op)) => self
+                .contact_accept_op(inbox, author, log_id, op.message())?
+                .map(|op| TopicOp::ReplyInbox(inbox, side, op)),
             _ => None,
         })
     }
@@ -60,30 +64,57 @@ impl Node {
         Ok(members.iter().any(|(member, _)| *member == author))
     }
 
-    /// The log an inbox operation sits in says what it holds, and only what
-    /// this device wrote or can open is in scope.
-    async fn classify_inbox(
+    /// The log a code inbox operation sits in says what it holds, and only
+    /// what this device wrote or can open is read.
+    fn code_inbox_op(
         &self,
-        inbox: ExchangeInbox,
-        header: &Header,
-        sealed: &InboxPayload,
-    ) -> anyhow::Result<Option<ScopedOp>> {
-        let topic = *inbox.topic();
-        let author = DeviceId::from(header.verifying_key);
-        let log_id = header.extensions.log_id().into();
-        if let Some(op) = self.open_preaccept(topic, author, log_id, sealed).await? {
-            return Ok(Some(ScopedOp::Preaccept(op)));
+        inbox: CodeInboxId,
+        author: DeviceId,
+        log_id: P2pandaLogId,
+        envelope: &SealedEnvelope,
+    ) -> anyhow::Result<Option<CodeInboxOp>> {
+        let topic: TopicId = (*inbox).into();
+        let Some(log) = CodeInboxLog::parse(topic, author, log_id) else {
+            return Ok(None);
+        };
+        match log.entry(envelope.clone()) {
+            CodeInboxEntry::ContactRequest(sealed) => {
+                let Ok(request) = self.open_sealed_payload(topic, author, &sealed) else {
+                    return Ok(None);
+                };
+                let peer = self.sealed_peer(topic, author, &sealed)?;
+                Ok(Some(CodeInboxOp::ContactRequest(ContactRequestOp {
+                    peer,
+                    sealed,
+                    request,
+                })))
+            }
+            CodeInboxEntry::Preaccept(sealed) => Ok(self
+                .open_preaccept(topic, author, &sealed)?
+                .map(CodeInboxOp::Preaccept)),
         }
-        let Some(message) = self.open_inbox(topic, header, sealed) else {
+    }
+
+    fn contact_accept_op(
+        &self,
+        inbox: ReplyInboxId,
+        author: DeviceId,
+        log_id: P2pandaLogId,
+        sealed: &Sealed<ContactRequestAccept>,
+    ) -> anyhow::Result<Option<ContactAcceptOp>> {
+        let topic: TopicId = (*inbox).into();
+        let Some(ReplyInboxLog::ContactAccepts) = ReplyInboxLog::parse(topic, log_id) else {
+            return Ok(None);
+        };
+        let Ok(accept) = self.open_sealed_payload(topic, author, sealed) else {
             return Ok(None);
         };
         let peer = self.sealed_peer(topic, author, sealed)?;
-        Ok(Some(ScopedOp::ContactExchange(ContactExchangeOp {
-            inbox,
+        Ok(Some(ContactAcceptOp {
             peer,
             sealed: sealed.clone(),
-            message,
-        })))
+            accept,
+        }))
     }
 
     /// `chat` as the group chat we hold it as. An error if we hold it as
@@ -259,7 +290,7 @@ mod tests {
     /// The type a space was first subscribed with stands: an invitation that
     /// names our direct chat as a group does not turn it into one.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_space_keeps_the_role_it_was_subscribed_with() {
+    async fn a_space_keeps_the_type_it_was_subscribed_with() {
         let alice = node().await;
         let (chat, _) = alice
             .create_and_register_space(SpaceType::DirectChat)
@@ -296,17 +327,28 @@ mod tests {
         else {
             panic!("the direct chat is not held as one");
         };
-        let in_space = ScopedOp::DirectChat(
+        let inboxes = alice.local_store.get_advertised_inbox_topics().await;
+        let inbox = *inboxes.unwrap().first().unwrap().topic;
+        let Some(HeldTopic::CodeInbox(inbox, side)) =
+            alice.local_store.held_topic(inbox).await.unwrap()
+        else {
+            panic!("the code inbox is not held as one");
+        };
+        let in_space = TopicOp::DirectChat(
             space,
             DirectChatAction::Accepted(AcceptedChatAction::Chat(action.clone())),
         );
-        let before_acceptance = ScopedOp::Preaccept(PreacceptOp {
-            chat_id: direct,
-            peer: alice.device_id(),
-            action,
-        });
+        let before_acceptance = TopicOp::CodeInbox(
+            inbox,
+            side,
+            CodeInboxOp::Preaccept(PreacceptOp {
+                chat_id: direct,
+                peer: alice.device_id(),
+                action,
+            }),
+        );
 
-        let granted = async |author: DeviceId, op: &ScopedOp| {
+        let granted = async |author: DeviceId, op: &TopicOp| {
             bobbi
                 .projection
                 .may_fetch_attachments(bobbi.device_id(), author, op)

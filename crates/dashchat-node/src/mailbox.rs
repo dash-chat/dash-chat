@@ -18,7 +18,7 @@ pub struct MailboxOperation {
 
 /// The media blobs an operation's plaintext payload refers to.
 pub(crate) fn media_blob_hashes(payload: &[u8]) -> Vec<iroh_blobs::Hash> {
-    crate::wire::chat_message(payload)
+    crate::topics::chat_message(payload)
         .as_ref()
         .and_then(|m| m.media())
         .map(|items| items.iter().map(|item| item.hash()).collect())

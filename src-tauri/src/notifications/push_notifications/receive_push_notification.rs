@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use anyhow::{anyhow, Context};
-use dashchat_node::topic::{application_log_id, contact_requests_log_id};
+use dashchat_node::topic::application_log_id;
+use dashchat_node::CodeInboxLog;
 use dashchat_node::{ChatPayload, Payload, SeqNum, TopicId};
 #[cfg(target_os = "android")]
 use jni::objects::JClass;
@@ -283,9 +284,12 @@ fn notifiable_log(topic_id: TopicId, log_hex: &str) -> Option<LogId> {
     if log_hex.is_empty() {
         return Some(application_log);
     }
-    [application_log, contact_requests_log_id(topic_id)]
-        .into_iter()
-        .find(|log_id| dashchat_node::LogId::from(*log_id).to_hex() == log_hex)
+    [
+        application_log,
+        CodeInboxLog::ContactRequests.log_id(topic_id),
+    ]
+    .into_iter()
+    .find(|log_id| dashchat_node::LogId::from(*log_id).to_hex() == log_hex)
 }
 
 async fn wait_for_pushed_operation_notification(

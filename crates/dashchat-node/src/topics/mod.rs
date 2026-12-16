@@ -1,5 +1,14 @@
-//! What an operation's body holds on the wire. Each kind of topic has its
-//! own body type, so a body only decodes as something its topic may carry.
+//! What each type of topic carries. A topic type has its own body type, so
+//! a body only decodes as something its topic may carry, and its own set of
+//! logs, so an operation is only read as what its log holds.
+
+mod code_inbox;
+mod reply_inbox;
+mod space;
+
+pub use code_inbox::{CodeInboxEntry, CodeInboxLog};
+pub use reply_inbox::ReplyInboxLog;
+pub use space::{DeviceGroupLog, DirectChatLog, GroupChatLog};
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -14,7 +23,7 @@ use crate::payload::{
 use crate::stores::TopicType;
 use crate::{
     AckedOp, AgentId, ChatId, ChatMessageContent, ChatPayload, ChatReaction, DeviceId, GroupInfo,
-    InboxPayload, OpReference, Payload, Profile, Secret,
+    OpReference, Payload, Profile, SealedEnvelope, Secret,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -27,11 +36,10 @@ pub enum WireError {
     Decode(String),
 }
 
-/// An operation's body, as the kind of topic it is written to carries it.
-/// Each kind of topic has a stream of its own body type.
+/// A body published into a space, as the type of space it is written to
+/// carries it. Each topic type has a stream of its own body type.
 #[derive(Clone, Debug, PartialEq)]
 pub enum TopicBody {
-    Inbox(InboxPayload),
     DeviceGroup(DeviceGroupAction),
     DirectChat(DirectChatAction),
     GroupChat(GroupChatAction),
@@ -219,12 +227,9 @@ impl TryFrom<ChatPayload> for GroupChatAction {
 }
 
 impl Payload {
-    /// The body that carries this payload on a topic of `topic_type`.
+    /// The body that carries this payload in a space of `topic_type`.
     pub fn to_wire(self, topic_type: TopicType) -> Result<TopicBody, WireError> {
         match (topic_type, self) {
-            (TopicType::CodeInbox | TopicType::ReplyInbox, Payload::Inbox(sealed)) => {
-                Ok(TopicBody::Inbox(sealed))
-            }
             (TopicType::DeviceGroup, Payload::DeviceGroup(payload)) => {
                 Ok(TopicBody::DeviceGroup(payload))
             }
@@ -243,7 +248,7 @@ impl Payload {
     pub fn from_wire_bytes(topic_type: TopicType, bytes: &[u8]) -> Result<Self, WireError> {
         Ok(match topic_type {
             TopicType::CodeInbox | TopicType::ReplyInbox => {
-                Payload::Inbox(decode::<InboxPayload>(bytes)?)
+                Payload::Inbox(decode::<SealedEnvelope>(bytes)?)
             }
             TopicType::DeviceGroup => Payload::DeviceGroup(decode::<DeviceGroupAction>(bytes)?),
             TopicType::DirectChat => Payload::Chat(decode::<DirectChatAction>(bytes)?.into()),
@@ -256,7 +261,6 @@ impl TopicBody {
     /// The bytes p2panda writes for this body.
     pub fn to_bytes(&self) -> Result<Vec<u8>, WireError> {
         match self {
-            Self::Inbox(body) => encode_cbor(body),
             Self::DeviceGroup(body) => encode_cbor(body),
             Self::DirectChat(body) => encode_cbor(body),
             Self::GroupChat(body) => encode_cbor(body),

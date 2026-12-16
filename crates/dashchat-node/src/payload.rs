@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::chat::ChatId;
 use crate::topic::InboxId;
-use crate::wire::DeviceGroupAction;
+use crate::topics::DeviceGroupAction;
 use crate::{
-    AgentId, Cbor, ChatMessageContent, ChatReaction, DeviceId, OpReference, Sealed, Secret,
+    AgentId, Cbor, ChatMessageContent, ChatReaction, DeviceId, OpReference, SealedEnvelope, Secret,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,13 +35,6 @@ impl Profile {
         }
     }
 }
-
-/// What travels on an inbox topic: a value only its sender and the device it
-/// is addressed to can read. Inboxes are not spaces, so nothing else encrypts
-/// them. The log it sits in says what it holds: a [`ContactRequest`], a
-/// [`ContactRequestAccept`] or, in a preaccept log, a
-/// [`ChatAction`](crate::ChatAction).
-pub type InboxPayload = Sealed<InboxPlaintext>;
 
 /// The body of an operation in an inbox's log of contact requests, see
 /// [`InboxPlaintext::ContactRequest`].
@@ -294,7 +287,7 @@ pub struct ReportContactPayload {
 #[serde(tag = "type", content = "payload")]
 pub enum Payload {
     /// Data sent to someone who is not your contact
-    Inbox(InboxPayload),
+    Inbox(SealedEnvelope),
 
     /// Group chat data, including direct 1:1 chats
     Chat(ChatPayload),
@@ -304,8 +297,8 @@ pub enum Payload {
     DeviceGroup(DeviceGroupAction),
 }
 
-impl From<InboxPayload> for Payload {
-    fn from(payload: InboxPayload) -> Self {
+impl From<SealedEnvelope> for Payload {
+    fn from(payload: SealedEnvelope) -> Self {
         Payload::Inbox(payload)
     }
 }

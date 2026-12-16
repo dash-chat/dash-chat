@@ -1,5 +1,5 @@
 use dashchat_node::stores::{TombstoneReason, TopicType};
-use dashchat_node::topic::{application_log_id, contact_accepts_log_id, preaccept_log_path};
+use dashchat_node::topic::application_log_id;
 use dashchat_node::{testing::*, *};
 use mailbox_client::backends::mem::MemMailbox;
 use p2panda::operation::{Header, LogId};
@@ -294,11 +294,10 @@ async fn a_preaccept_message_sits_in_its_own_log_of_the_inbox() {
 
     let header = bobbi.send_message_raw(chat, "hello".into()).await.unwrap();
 
-    let path = preaccept_log_path(bobbi.device_id());
-    assert_eq!(
-        log_id(&header),
-        LogId::from_topic_and_path(inbox.into(), &path)
-    );
+    let log = CodeInboxLog::Preaccept {
+        sender: bobbi.device_id(),
+    };
+    assert_eq!(log_id(&header), log.log_id(inbox));
     assert_eq!(header.seq_num, 0);
 }
 
@@ -429,7 +428,7 @@ async fn assert_contacts_through_one_accept(alice: &TestNode, bobbi: &TestNode) 
             .await
             .unwrap();
         for reply in peer.local_store.get_reply_inbox_topics().await.unwrap() {
-            let log_id = contact_accepts_log_id(reply.topic.into());
+            let log_id = ReplyInboxLog::ContactAccepts.log_id(reply.topic);
             let author = node.device_id();
             let log = node.op_store.get_log(&author, &log_id, None).await;
             accepts += log.unwrap().len();

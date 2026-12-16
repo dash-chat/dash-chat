@@ -8,14 +8,14 @@ mod header_serde;
 mod network_change_notifier;
 pub mod node;
 mod payload;
-mod scoped_op;
 mod sealed;
 mod secret;
 pub mod stores;
 mod sync;
 pub mod topic;
+mod topic_op;
+mod topics;
 pub mod util;
-mod wire;
 
 mod id;
 pub mod mailbox;
@@ -48,11 +48,11 @@ pub use op_reference::{HashFnId, OpReference};
 pub use p2panda::SigningKey;
 pub use p2panda_spaces::ActorId;
 pub use payload::*;
-pub use scoped_op::{ContactExchangeOp, ExchangeInbox, PreacceptOp, ScopedOp};
-pub use sealed::{SealContext, SealError, Sealed};
+pub use sealed::{SealContext, SealError, Sealed, SealedEnvelope};
 pub use secret::Secret;
 pub use topic::{InboxId, TopicId};
-pub use wire::*;
+pub use topic_op::{CodeInboxOp, ContactAcceptOp, ContactRequestOp, PreacceptOp, TopicOp};
+pub use topics::*;
 
 pub trait Cbor: serde::Serialize + serde::de::DeserializeOwned {
     fn as_bytes(&self) -> Result<Vec<u8>, p2panda_core::cbor::EncodeError> {

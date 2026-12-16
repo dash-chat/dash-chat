@@ -640,7 +640,7 @@ impl BlobFetchPool {
             let Ok(Some(body)) = op.body else {
                 continue;
             };
-            let Some(m) = crate::wire::chat_message(&body.to_bytes()) else {
+            let Some(m) = crate::topics::chat_message(&body.to_bytes()) else {
                 continue;
             };
             let Some(media) = m.media() else {

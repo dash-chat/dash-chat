@@ -12,8 +12,9 @@ use super::held_topic::DirectChatId;
 use super::witness::AcceptedContact;
 use crate::node::streams::TopicOperation;
 use crate::{
-    AcceptedChatAction, AckedOp, ChatAction, ChatId, ChatRef, ContactExchangeOp, DeviceGroupAction,
-    DirectChatAction, GroupChatAction, InboxPlaintext, ScopedOp,
+    AcceptedChatAction, AckedOp, ChatAction, ChatId, ChatRef, CodeInboxOp, ContactAcceptOp,
+    ContactRequest, ContactRequestAccept, ContactRequestOp, DeviceGroupAction, DirectChatAction,
+    GroupChatAction, TopicOp,
     topic::{InboxId, StoredTopic},
 };
 use crate::{
@@ -37,12 +38,18 @@ pub struct PreacceptLog {
 }
 
 impl PreacceptLog {
+    fn log(&self) -> crate::CodeInboxLog {
+        crate::CodeInboxLog::Preaccept {
+            sender: self.sender,
+        }
+    }
+
     pub fn path(&self) -> String {
-        crate::topic::preaccept_log_path(self.sender)
+        self.log().path()
     }
 
     pub fn log_id(&self) -> crate::LogId {
-        crate::topic::preaccept_log_id(self.inbox, self.sender).into()
+        self.log().log_id(self.inbox).into()
     }
 }
 
@@ -413,17 +420,17 @@ impl OpProjection {
         &self,
         me: DeviceId,
         author: DeviceId,
-        op: &ScopedOp,
+        op: &TopicOp,
     ) -> anyhow::Result<bool> {
         if author == me {
             return Ok(true);
         }
         Ok(match op {
-            ScopedOp::DirectChat(space, _) => self
+            TopicOp::DirectChat(space, _) => self
                 .accepted_contact_in(*space)
                 .await?
                 .is_some_and(|contact| contact.peer() == author),
-            ScopedOp::GroupChat(..) => true,
+            TopicOp::GroupChat(..) => true,
             _ => false,
         })
     }
@@ -757,40 +764,42 @@ impl OpProjection {
         &self,
         me: AgentId,
         operation: &TopicOperation,
-        op: &ScopedOp,
+        op: &TopicOp,
         // XXX: once refined operation logs (e.g. `all_valid_ops`) are moved
         //      to the projection layer, this Node injection must be removed.
         node: BadUseOfNode,
     ) -> Result<Vec<SystemNotification>, ProjectionError> {
         let author = DeviceId::from(operation.author());
         // Group info messages are necessary to maintain group chats.
-        if !matches!(op, ScopedOp::GroupChat(_, GroupChatAction::GroupInfo(_))) {
+        if !matches!(op, TopicOp::GroupChat(_, GroupChatAction::GroupInfo(_))) {
             self.enforce_blocklist(author).await?;
         }
         match op {
-            ScopedOp::ContactExchange(exchange) => {
-                self.reduce_contact_exchange(operation, exchange, node)
-                    .await
+            TopicOp::CodeInbox(_, _, CodeInboxOp::ContactRequest(request)) => {
+                self.reduce_contact_request(operation, request, node).await
+            }
+            TopicOp::ReplyInbox(_, _, accept) => {
+                self.reduce_contact_accept(operation, accept, node).await
             }
             // A preaccept operation is reduced as the chat action it carries,
             // in the direct chat it was written for. It names that chat by a
             // placeholder id, which the chat no longer goes by once it has a space.
-            ScopedOp::Preaccept(preaccept) => {
+            TopicOp::CodeInbox(_, _, CodeInboxOp::Preaccept(preaccept)) => {
                 self.claim_preaccept_chat(node.device_id(), operation.topic(), author, preaccept)
                     .await?;
                 let chat = self.current_chat_id(preaccept.chat_id).await?;
                 self.reduce_chat_action(chat.into(), operation, &preaccept.action, true, node)
                     .await
             }
-            ScopedOp::DirectChat(_, DirectChatAction::Accepted(action))
-            | ScopedOp::GroupChat(_, GroupChatAction::Accepted(action)) => {
+            TopicOp::DirectChat(_, DirectChatAction::Accepted(action))
+            | TopicOp::GroupChat(_, GroupChatAction::Accepted(action)) => {
                 self.reduce_accepted_chat(operation, action, node).await
             }
-            ScopedOp::DirectChat(_, DirectChatAction::JoinGroup { .. })
-            | ScopedOp::GroupChat(_, GroupChatAction::GroupInfo(_)) => {
+            TopicOp::DirectChat(_, DirectChatAction::JoinGroup { .. })
+            | TopicOp::GroupChat(_, GroupChatAction::GroupInfo(_)) => {
                 self.record_chat_op(operation, &node).await
             }
-            ScopedOp::DeviceGroup(payload) => {
+            TopicOp::DeviceGroup(_, payload) => {
                 self.reduce_device_group(me, operation, payload, node).await
             }
         }
@@ -985,67 +994,74 @@ impl OpProjection {
 
     // ACID: TODO: it's not correct to unconditionally save contact info here.
     //             This needs to be limited to only accepted requests.
-    async fn reduce_contact_exchange(
+    async fn reduce_contact_request(
         &self,
         operation: &TopicOperation,
-        exchange: &ContactExchangeOp,
+        request: &ContactRequestOp,
+        node: BadUseOfNode,
+    ) -> Result<Vec<SystemNotification>, ProjectionError> {
+        let author = DeviceId::from(operation.author());
+        let me = node.device_id();
+        let peer = request.peer;
+        let ContactRequest {
+            profile,
+            expires_at,
+            reply_topic,
+            ..
+        } = &request.request;
+        let mut events = self.record_stored_reference(operation, &node).await?;
+        let recipient = if author == me { peer } else { me };
+        self.register_contact_request(me, author, recipient).await?;
+        let requested_at = operation_timestamp(operation);
+        self.record_contact_request(
+            peer,
+            author,
+            requested_at,
+            *expires_at,
+            (*reply_topic).into(),
+        )
+        .await?;
+        events.push(
+            self.introduce_agent(author, author.into(), profile, operation)
+                .await?,
+        );
+        Ok(events)
+    }
+
+    async fn reduce_contact_accept(
+        &self,
+        operation: &TopicOperation,
+        accept: &ContactAcceptOp,
         node: BadUseOfNode,
     ) -> Result<Vec<SystemNotification>, ProjectionError> {
         let topic = operation.topic();
         let author = DeviceId::from(operation.author());
         let me = node.device_id();
-        let peer = exchange.peer;
+        let peer = accept.peer;
+        let ContactRequestAccept {
+            profile,
+            direct_chat_id,
+            ..
+        } = &accept.accept;
         let mut events = self.record_stored_reference(operation, &node).await?;
-        match &exchange.message {
-            InboxPlaintext::ContactRequest {
-                agent_id,
-                profile,
-                expires_at,
-                reply_topic,
-                ..
-            } => {
-                let recipient = if author == me { peer } else { me };
-                self.register_contact_request(me, author, recipient).await?;
-                let requested_at = operation_timestamp(operation);
-                self.record_contact_request(
-                    peer,
-                    author,
-                    requested_at,
-                    *expires_at,
-                    (*reply_topic).into(),
-                )
-                .await?;
-                events.push(
-                    self.introduce_agent(author, *agent_id, profile, operation)
-                        .await?,
-                );
-            }
-            InboxPlaintext::ContactRequestAccept {
-                agent_id,
-                profile,
-                direct_chat_id,
-                ..
-            } => {
-                let requester = if author == me { peer } else { me };
-                if self
-                    .request_is_answered_on(me, peer, requester, topic)
-                    .await?
-                    && self.can_be_direct_chat_with(peer, *direct_chat_id).await?
-                {
-                    events.push(self.accept_direct_chat(peer, *direct_chat_id).await?);
-                } else {
-                    tracing::warn!(
-                        op = ?operation.id().aliased(),
-                        peer = ?peer.aliased(),
-                        "ignoring an acceptance: it answers no standing request, or names a chat in use"
-                    );
-                }
-                events.push(
-                    self.introduce_agent(author, *agent_id, profile, operation)
-                        .await?,
-                );
-            }
+        let requester = if author == me { peer } else { me };
+        if self
+            .request_is_answered_on(me, peer, requester, topic)
+            .await?
+            && self.can_be_direct_chat_with(peer, *direct_chat_id).await?
+        {
+            events.push(self.accept_direct_chat(peer, *direct_chat_id).await?);
+        } else {
+            tracing::warn!(
+                op = ?operation.id().aliased(),
+                peer = ?peer.aliased(),
+                "ignoring an acceptance: it answers no standing request, or names a chat in use"
+            );
         }
+        events.push(
+            self.introduce_agent(author, author.into(), profile, operation)
+                .await?,
+        );
         Ok(events)
     }
 

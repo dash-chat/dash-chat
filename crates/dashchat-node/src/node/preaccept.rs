@@ -1,7 +1,7 @@
 use p2panda_core::cbor::{decode_cbor, encode_cbor};
 
-use crate::PreacceptOp;
 use crate::stores::PreacceptLog;
+use crate::{CodeInboxLog, PreacceptOp};
 
 use super::*;
 
@@ -78,34 +78,23 @@ impl Node {
         peer: DeviceId,
         plaintext: &T,
     ) -> anyhow::Result<Header> {
-        let log = PreacceptLog {
-            inbox,
+        let log = CodeInboxLog::Preaccept {
             sender: self.device_id(),
         };
         let sealed = self.sealed_payload(inbox, peer, plaintext)?;
-        self.publish_to_path(inbox, &log.path(), sealed.retype::<InboxPlaintext>())
+        self.publish_code_inbox_envelope(inbox, log, sealed.envelope())
             .await
     }
 
-    /// The chat operation `sealed` carries, if `log_id` is the preaccept
-    /// log `author` writes on the inbox `topic` and we are one of its two
-    /// parties.
-    pub(super) async fn open_preaccept(
+    /// The chat operation `sealed` carries, read from the preaccept log
+    /// `author` writes on the inbox `topic`, if we are one of its two parties.
+    pub(super) fn open_preaccept(
         &self,
         topic: TopicId,
         author: DeviceId,
-        log_id: crate::LogId,
-        sealed: &Sealed<InboxPlaintext>,
+        sealed: &Sealed<ChatAction>,
     ) -> anyhow::Result<Option<PreacceptOp>> {
-        let log = PreacceptLog {
-            inbox: InboxId::from_topic_id(topic),
-            sender: author,
-        };
-        if log.log_id() != log_id {
-            return Ok(None);
-        }
-        let action = sealed.clone().retype::<ChatAction>();
-        let Ok(action) = self.open_sealed_payload(topic, author, &action) else {
+        let Ok(action) = self.open_sealed_payload(topic, author, sealed) else {
             return Ok(None);
         };
         let peer = self.sealed_peer(topic, author, sealed)?;
@@ -177,13 +166,11 @@ impl Node {
                 ops.push((op.header, None));
                 continue;
             };
-            let Ok(sealed) = decode_cbor::<crate::InboxPayload, _>(body.to_bytes().as_slice())
+            let Ok(sealed) = decode_cbor::<Sealed<ChatAction>, _>(body.to_bytes().as_slice())
             else {
                 continue;
             };
-            let opened = self
-                .open_preaccept(log.inbox.into(), log.sender, log.log_id(), &sealed)
-                .await?;
+            let opened = self.open_preaccept(log.inbox.into(), log.sender, &sealed)?;
             if let Some(preaccept) = opened {
                 ops.push((op.header, Some(preaccept)));
             }

@@ -24,6 +24,7 @@ use p2panda_core::traits::Digest;
 use p2panda_encryption::crypto::xchacha20::XAeadNonce;
 use p2panda_encryption::data_scheme::GroupSecretId;
 use p2panda_spaces::{SecretsError, SpaceSecrets};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::select;
@@ -33,8 +34,11 @@ use tokio_stream::StreamMap;
 use tracing::{error, warn};
 
 use crate::stores::SpaceType;
-use crate::wire::TopicBody;
-use crate::{DeviceGroupAction, DirectChatAction, GroupChatAction, InboxPayload};
+use crate::topics::TopicBody;
+use crate::{
+    ContactRequestAccept, DeviceGroupAction, DirectChatAction, GroupChatAction, Sealed,
+    SealedEnvelope,
+};
 
 const SPACE_JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -78,7 +82,8 @@ space_body!(DeviceGroupAction, DeviceGroup);
 /// carries.
 #[derive(Clone, Debug)]
 pub enum TopicOperation {
-    Inbox(ProcessedOperation<InboxPayload>),
+    CodeInbox(ProcessedOperation<SealedEnvelope>),
+    ReplyInbox(ProcessedOperation<Sealed<ContactRequestAccept>>),
     DirectChat(ProcessedOperation<DirectChatAction>),
     GroupChat(ProcessedOperation<GroupChatAction>),
     DeviceGroup(ProcessedOperation<DeviceGroupAction>),
@@ -87,7 +92,8 @@ pub enum TopicOperation {
 macro_rules! each_operation {
     ($operation:expr, $op:ident => $body:expr) => {
         match $operation {
-            TopicOperation::Inbox($op) => $body,
+            TopicOperation::CodeInbox($op) => $body,
+            TopicOperation::ReplyInbox($op) => $body,
             TopicOperation::DirectChat($op) => $body,
             TopicOperation::GroupChat($op) => $body,
             TopicOperation::DeviceGroup($op) => $body,
@@ -382,7 +388,8 @@ pub struct TopicStreams {
 
 #[derive(Clone, From)]
 pub enum Publisher {
-    Stream(StreamPublisher<InboxPayload>),
+    CodeInbox(StreamPublisher<SealedEnvelope>),
+    ReplyInbox(StreamPublisher<Sealed<ContactRequestAccept>>),
     Space(Space),
 }
 
@@ -392,7 +399,8 @@ impl Publisher {
         stream: Pin<Box<dyn Stream<Item = Operation> + Send>>,
     ) -> Result<(), ImportError> {
         match self {
-            Publisher::Stream(tx) => tx.import(stream).await.map(|_| ()),
+            Publisher::CodeInbox(tx) => tx.import(stream).await.map(|_| ()),
+            Publisher::ReplyInbox(tx) => tx.import(stream).await.map(|_| ()),
             Publisher::Space(space) => space.import(stream).await,
         }
     }
@@ -510,7 +518,8 @@ fn topic_event<M>(
 #[derive(Clone)]
 enum StreamIntent {
     JoinSpace(SpaceType),
-    SubscribeStream,
+    SubscribeCodeInbox,
+    SubscribeReplyInbox,
     ExistingOnly,
 }
 
@@ -564,16 +573,13 @@ impl TopicStreams {
     /// `"{prefix}:{topic}"`, so each topic keeps its own cursor while staying
     /// distinct from the app's default `"{topic}"` cursor: the two processes
     /// share one database and must not advance each other's cursors.
-    async fn open_stream(
+    async fn open_stream<M>(
         &self,
         topic: Topic,
-    ) -> Result<
-        (
-            StreamPublisher<InboxPayload>,
-            StreamSubscription<InboxPayload>,
-        ),
-        StreamsError,
-    > {
+    ) -> Result<(StreamPublisher<M>, StreamSubscription<M>), StreamsError>
+    where
+        M: Serialize + DeserializeOwned + Send + 'static,
+    {
         let cursor_name = self.cursor_name(topic);
         Ok(self
             .with_node(async |node| {
@@ -624,11 +630,18 @@ impl TopicStreams {
                 };
                 (Publisher::Space(space), subscriber)
             }
-            StreamIntent::SubscribeStream => {
+            StreamIntent::SubscribeCodeInbox => {
                 let (tx, rx) = self.open_stream(topic).await?;
                 (
-                    Publisher::Stream(tx),
-                    topic_events(rx, TopicOperation::Inbox),
+                    Publisher::CodeInbox(tx),
+                    topic_events(rx, TopicOperation::CodeInbox),
+                )
+            }
+            StreamIntent::SubscribeReplyInbox => {
+                let (tx, rx) = self.open_stream(topic).await?;
+                (
+                    Publisher::ReplyInbox(tx),
+                    topic_events(rx, TopicOperation::ReplyInbox),
                 )
             }
             StreamIntent::ExistingOnly => return Err(StreamsError::NotSubscribed(topic)),
@@ -736,15 +749,25 @@ impl TopicStreams {
             .await?;
         match publisher {
             Publisher::Space(space) => Ok(space),
-            Publisher::Stream(_) => Err(StreamsError::NotASpace(topic)),
+            _ => Err(StreamsError::NotASpace(topic)),
         }
     }
 
-    /// Subscribe to a topic. Returns `false` if already subscribed.
+    /// Subscribe to a code inbox. Returns `false` if already subscribed.
     #[tracing::instrument(skip(self), fields(topic = ?topic.aliased()))]
-    pub(crate) async fn subscribe(&self, topic: Topic) -> Result<bool, StreamsError> {
-        let (_, opened) = self.publisher(topic, StreamIntent::SubscribeStream).await?;
-        tracing::info!(topic = ?topic.aliased(), ?opened, "topic subscribed");
+    pub(crate) async fn subscribe_code_inbox(&self, topic: Topic) -> Result<bool, StreamsError> {
+        let intent = StreamIntent::SubscribeCodeInbox;
+        let (_, opened) = self.publisher(topic, intent).await?;
+        tracing::info!(topic = ?topic.aliased(), ?opened, "code inbox subscribed");
+        Ok(opened)
+    }
+
+    /// Subscribe to a reply inbox. Returns `false` if already subscribed.
+    #[tracing::instrument(skip(self), fields(topic = ?topic.aliased()))]
+    pub(crate) async fn subscribe_reply_inbox(&self, topic: Topic) -> Result<bool, StreamsError> {
+        let intent = StreamIntent::SubscribeReplyInbox;
+        let (_, opened) = self.publisher(topic, intent).await?;
+        tracing::info!(topic = ?topic.aliased(), ?opened, "reply inbox subscribed");
         Ok(opened)
     }
 
@@ -808,21 +831,15 @@ impl TopicStreams {
         })
     }
 
-    /// Publish a body into a subscribed topic, encrypted towards the topic's space if it
-    /// has one. The body has to be of the kind the topic's stream carries.
+    /// Publish a body into a subscribed space, encrypted towards it. The body has to be
+    /// of the kind the space's stream carries.
     pub(crate) async fn publish(
         &self,
         topic: Topic,
         body: TopicBody,
     ) -> Result<ProcessFuture, StreamsError> {
-        let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
-        let process_fut = match (publisher, body) {
-            (Publisher::Stream(tx), TopicBody::Inbox(body)) => {
-                self.publish_plain(&tx, "", body).await?
-            }
-            (Publisher::Space(space), body) => self.publish_encrypted(&space, body, None).await?,
-            _ => return Err(StreamsError::WrongBody(topic)),
-        };
+        let space = self.space(topic).await?;
+        let process_fut = self.publish_encrypted(&space, body, None).await?;
         process_fut.hash().alias_numbered();
         Ok(process_fut)
     }
@@ -842,28 +859,43 @@ impl TopicStreams {
         Ok(process_fut)
     }
 
-    /// Publish a sealed value into the sub-log at `path` of a subscribed topic instead of
-    /// the topic's default log. A space keeps its own logs, so only a plain topic takes a path.
-    pub(crate) async fn publish_to_path(
+    /// Publish a sealed value into the log at `path` of a subscribed code inbox.
+    pub(crate) async fn publish_code_inbox(
         &self,
         topic: Topic,
         path: &str,
-        body: InboxPayload,
+        body: SealedEnvelope,
     ) -> Result<ProcessFuture, StreamsError> {
         let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
-        let Publisher::Stream(tx) = publisher else {
-            return Err(StreamsError::NotAPlainTopic(topic));
+        let Publisher::CodeInbox(tx) = publisher else {
+            return Err(StreamsError::WrongBody(topic));
         };
         let process_fut = self.publish_plain(&tx, path, body).await?;
         process_fut.hash().alias_numbered();
         Ok(process_fut)
     }
 
-    async fn publish_plain(
+    /// Publish a sealed acceptance into the log at `path` of a subscribed reply inbox.
+    pub(crate) async fn publish_reply_inbox(
         &self,
-        tx: &StreamPublisher<InboxPayload>,
+        topic: Topic,
         path: &str,
-        payload: InboxPayload,
+        body: Sealed<ContactRequestAccept>,
+    ) -> Result<ProcessFuture, StreamsError> {
+        let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
+        let Publisher::ReplyInbox(tx) = publisher else {
+            return Err(StreamsError::WrongBody(topic));
+        };
+        let process_fut = self.publish_plain(&tx, path, body).await?;
+        process_fut.hash().alias_numbered();
+        Ok(process_fut)
+    }
+
+    async fn publish_plain<M: Serialize>(
+        &self,
+        tx: &StreamPublisher<M>,
+        path: &str,
+        payload: M,
     ) -> Result<ProcessFuture, StreamsError> {
         let (processed_tx, processed_rx) = oneshot::channel();
         let mut registered = None;
@@ -1207,9 +1239,6 @@ pub enum StreamsError {
     #[error("the body is not of the kind the topic's stream carries")]
     WrongBody(Topic),
 
-    #[error("topic is a space, which keeps its own logs")]
-    NotAPlainTopic(Topic),
-
     #[error("topic must be subscribed to first")]
     NotSubscribed(p2panda::Topic),
 
@@ -1263,13 +1292,12 @@ mod tests {
     use crate::node::streams::{ProcessError, ProcessorEvent, StreamsError, TopicDrain};
     use crate::sealed::SealContext;
     use crate::testing::setup_tracing;
-    use crate::wire::TopicBody;
-    use crate::{ChatAction, ChatMessageContent, DeviceId, InboxPayload, Sealed};
+    use crate::{ChatAction, ChatMessageContent, DeviceId, Sealed, SealedEnvelope};
 
     use super::{TopicOperation, TopicStreams};
 
     /// What a plain topic's stream carries: a sealed value.
-    fn sealed(message: &str) -> InboxPayload {
+    fn sealed(message: &str) -> SealedEnvelope {
         let key = p2panda::SigningKey::generate();
         let me = DeviceId::from(key.verifying_key());
         let context = SealContext {
@@ -1278,18 +1306,12 @@ mod tests {
             recipient: me,
         };
         let action = ChatAction::Message(ChatMessageContent::text_only(message));
-        Sealed::seal(&action, &key, &context).unwrap().retype()
+        Sealed::seal(&action, &key, &context).unwrap().envelope()
     }
 
-    fn chat(message: &str) -> TopicBody {
-        TopicBody::Inbox(sealed(message))
-    }
-
-    fn carries(operation: &TopicOperation, body: &TopicBody) -> bool {
-        match (operation, body) {
-            (TopicOperation::Inbox(operation), TopicBody::Inbox(body)) => {
-                operation.message() == body
-            }
+    fn carries(operation: &TopicOperation, body: &SealedEnvelope) -> bool {
+        match operation {
+            TopicOperation::CodeInbox(operation) => operation.message() == body,
             _ => false,
         }
     }
@@ -1319,20 +1341,23 @@ mod tests {
 
         // Both alice and bobbi subscribe to topics a & b.
         for topic in [topic_a, topic_b] {
-            assert!(alice_streams.subscribe(topic).await.unwrap());
-            assert!(bobbi_streams.subscribe(topic).await.unwrap());
+            assert!(alice_streams.subscribe_code_inbox(topic).await.unwrap());
+            assert!(bobbi_streams.subscribe_code_inbox(topic).await.unwrap());
         }
 
         // Alice sends a message into each topic.
-        let topic_a_message = chat("hey from topic a!");
-        let topic_b_message = chat("hey from topic b!");
+        let topic_a_message = sealed("hey from topic a!");
+        let topic_b_message = sealed("hey from topic b!");
 
         let mut processed_futures = vec![];
         for (topic, payload) in [
             (topic_a, topic_a_message.clone()),
             (topic_b, topic_b_message.clone()),
         ] {
-            let processed_future = alice_streams.publish(topic, payload).await.unwrap();
+            let processed_future = alice_streams
+                .publish_code_inbox(topic, "", payload)
+                .await
+                .unwrap();
             processed_futures.push(processed_future);
         }
 
@@ -1390,13 +1415,16 @@ mod tests {
             .unwrap();
         let (alice, _alice_drain) = TopicStreams::new(node().await, None);
         let (bobbi, mut bobbi_drain) = TopicStreams::new(node().await, None);
-        alice.subscribe(topic).await.unwrap();
-        bobbi.subscribe(topic).await.unwrap();
+        alice.subscribe_code_inbox(topic).await.unwrap();
+        bobbi.subscribe_code_inbox(topic).await.unwrap();
 
         let _ = mallory_tx.publish("not sealed".to_string()).await.unwrap();
         tokio::time::sleep(Duration::from_secs(2)).await;
-        let message = chat("hi");
-        let _published = alice.publish(topic, message.clone()).await.unwrap();
+        let message = sealed("hi");
+        let _published = alice
+            .publish_code_inbox(topic, "", message.clone())
+            .await
+            .unwrap();
 
         let received = tokio::time::timeout(Duration::from_secs(30), bobbi_drain.next())
             .await
@@ -1438,13 +1466,13 @@ mod tests {
         let (streams, drain) = TopicStreams::new(spawn_node().await, None);
         let streams = Arc::new(streams);
         let drain_task = spawn_acking_drain(drain);
-        streams.subscribe(topic).await.unwrap();
+        streams.subscribe_code_inbox(topic).await.unwrap();
 
         let publishes = (0..10).map(|i| {
             let streams = streams.clone();
             tokio::spawn(async move {
                 streams
-                    .publish(topic, chat(&format!("message {i}")))
+                    .publish_code_inbox(topic, "", sealed(&format!("message {i}")))
                     .await
                     .unwrap()
                     .await
@@ -1473,13 +1501,13 @@ mod tests {
         let node = Node::builder().offline().spawn().await.unwrap();
         let (streams, drain) = TopicStreams::new(node, None);
         let drain_task = spawn_acking_drain(drain);
-        streams.subscribe(topic).await.unwrap();
+        streams.subscribe_code_inbox(topic).await.unwrap();
 
         let mut published = Vec::new();
         for path in [None, Some("/other"), Some("/other"), None] {
             let process_fut = match path {
-                Some(path) => streams.publish_to_path(topic, path, sealed("hi")).await,
-                None => streams.publish(topic, chat("hi")).await,
+                Some(path) => streams.publish_code_inbox(topic, path, sealed("hi")).await,
+                None => streams.publish_code_inbox(topic, "", sealed("hi")).await,
             };
             let header = process_fut.unwrap().await.unwrap();
             published.push((header.extensions.log_id(), header.seq_num));
@@ -1506,7 +1534,7 @@ mod tests {
 
         let subscribes = (0..4).map(|_| {
             let streams = streams.clone();
-            tokio::spawn(async move { streams.subscribe(topic).await.unwrap() })
+            tokio::spawn(async move { streams.subscribe_code_inbox(topic).await.unwrap() })
         });
         let opened = join_all(subscribes)
             .await
@@ -1520,10 +1548,10 @@ mod tests {
     async fn shutdown_fails_in_flight_publish_and_refuses_new_ones() {
         let topic = Topic::random();
         let (streams, drain) = TopicStreams::new(spawn_node().await, None);
-        streams.subscribe(topic).await.unwrap();
+        streams.subscribe_code_inbox(topic).await.unwrap();
 
         let in_flight = streams
-            .publish(topic, chat("never processed"))
+            .publish_code_inbox(topic, "", sealed("never processed"))
             .await
             .unwrap();
         streams.shutdown().await;
@@ -1531,11 +1559,13 @@ mod tests {
 
         assert!(matches!(in_flight.await, Err(ProcessError::ProcessorGone)));
         assert!(matches!(
-            streams.publish(topic, chat("after shutdown")).await,
+            streams
+                .publish_code_inbox(topic, "", sealed("after shutdown"))
+                .await,
             Err(StreamsError::ShutDown)
         ));
         assert!(matches!(
-            streams.subscribe(topic).await,
+            streams.subscribe_code_inbox(topic).await,
             Err(StreamsError::ShutDown)
         ));
     }

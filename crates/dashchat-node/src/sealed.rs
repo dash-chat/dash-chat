@@ -164,10 +164,26 @@ impl<T: Cbor> Sealed<T> {
     }
 }
 
+/// The plaintext of a [`SealedEnvelope`]: not known until its log tells.
+pub enum Unopened {}
+
+/// A sealed value as a code inbox's stream carries it. Only the log it sits
+/// in says what it holds, see
+/// [`CodeInboxLog::entry`](crate::CodeInboxLog::entry).
+pub type SealedEnvelope = Sealed<Unopened>;
+
+impl SealedEnvelope {
+    pub(crate) fn typed<T>(self) -> Sealed<T> {
+        self.with_plaintext_type()
+    }
+}
+
 impl<T> Sealed<T> {
-    /// The same sealed bytes, to be opened as a `U`. The log a sealed value
-    /// sits in says what it holds.
-    pub fn retype<U>(self) -> Sealed<U> {
+    pub fn envelope(self) -> SealedEnvelope {
+        self.with_plaintext_type()
+    }
+
+    fn with_plaintext_type<U>(self) -> Sealed<U> {
         Sealed {
             nonce: self.nonce,
             ciphertext: self.ciphertext,

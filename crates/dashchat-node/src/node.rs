@@ -5,7 +5,7 @@ mod profile;
 pub(crate) mod publish;
 mod report;
 pub(crate) mod streams;
-mod topic_roles;
+mod topic_ops;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -47,21 +47,20 @@ use mailboxes_manager::Mailboxes;
 use tokio::task::JoinHandle;
 
 use crate::OnlinePeers;
+use crate::SealedEnvelope;
 use crate::chat::{
     ChatMessageContent, ChatOp, ChatOpKind, EditCandidate, ReplyCandidate, ValidChatOps,
     collect_deletable_edit_chain, resolve_message_root,
 };
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
-use crate::payload::{
-    ChatPayload, ContactRequest, ContactRequestAccept, InboxPayload, InboxPlaintext, Payload,
-};
+use crate::payload::{ChatPayload, ContactRequest, ContactRequestAccept, InboxPlaintext, Payload};
 use crate::stores::{
     AcceptedContact, GroupChatId, HeldTopic, LocalStore, NodeKeys, OpProjection, OpStore,
     ReadOperation, ReplyInboxSide, SpaceType, TopicType,
 };
 use crate::topic::{InboxId, TopicId};
-use crate::wire::ChatAction;
+use crate::topics::{ChatAction, CodeInboxEntry, CodeInboxLog, ReplyInboxLog};
 use crate::{
     AgentId, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupAction,
     DeviceGroupId, DeviceId, EditMessageError, MediaBundle, MediaMetadata, OutgoingFile,
@@ -732,16 +731,16 @@ impl Node {
         &self,
         topic: TopicId,
         header: &Header,
-        sealed: &InboxPayload,
+        sealed: &SealedEnvelope,
     ) -> Option<InboxPlaintext> {
         let author = DeviceId::from(header.verifying_key);
         let log_id = header.extensions.log_id();
-        if log_id == crate::topic::contact_requests_log_id(topic) {
-            let request = sealed.clone().retype::<ContactRequest>();
+        if CodeInboxLog::parse(topic, author, log_id) == Some(CodeInboxLog::ContactRequests) {
+            let request = sealed.clone().typed::<ContactRequest>();
             let request = self.open_sealed_payload(topic, author, &request).ok()?;
             Some(InboxPlaintext::request(author, request))
-        } else if log_id == crate::topic::contact_accepts_log_id(topic) {
-            let accept = sealed.clone().retype::<ContactRequestAccept>();
+        } else if ReplyInboxLog::parse(topic, log_id).is_some() {
+            let accept = sealed.clone().typed::<ContactRequestAccept>();
             let accept = self.open_sealed_payload(topic, author, &accept).ok()?;
             Some(InboxPlaintext::accept(author, accept))
         } else {
@@ -768,7 +767,7 @@ impl Node {
         &self,
         topic: TopicId,
         header: &Header,
-        sealed: &InboxPayload,
+        sealed: &SealedEnvelope,
     ) -> Option<serde_json::Value> {
         let plaintext = self.open_inbox(topic, header, sealed)?;
         serde_json::to_value(&plaintext).ok()
@@ -2409,7 +2408,7 @@ impl Node {
                 },
             )
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-        self.publish_contact_request(inbox_topic.topic, request)
+        self.publish_code_inbox(inbox_topic.topic, CodeInboxEntry::ContactRequest(request))
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
 
@@ -2622,7 +2621,7 @@ impl Node {
         // have would take it over: such a request is not answered.
         let mut latest = None;
         for inbox in self.local_store.get_advertised_inbox_topics().await? {
-            let log_id = crate::topic::contact_requests_log_id(*inbox.topic);
+            let log_id = CodeInboxLog::ContactRequests.log_id(inbox.topic);
             for op in self.op_store.get_log(&device_id, &log_id, None).await? {
                 let Ok(Some(body)) = op.body else { continue };
                 let Ok(Payload::Inbox(sealed)) = self.decode_payload(*inbox.topic, &body).await
@@ -2659,7 +2658,7 @@ impl Node {
             Some(HeldTopic::ReplyInbox(_, ReplyInboxSide::Theirs { .. })) => {
                 let answered = self
                     .op_store
-                    .get_log_heights(&crate::topic::contact_accepts_log_id(*reply_topic))
+                    .get_log_heights(&ReplyInboxLog::ContactAccepts.log_id(reply_topic))
                     .await?
                     .contains_key(&self.device_id());
                 Ok(!answered)
@@ -2712,7 +2711,7 @@ impl Node {
                 },
             )
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
-        self.publish_contact_accept(reply_topic, accept)
+        self.publish_reply_inbox(reply_topic, accept)
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?;
         Ok(())
@@ -3576,20 +3575,22 @@ mod forged_contact_request_tests {
             .unwrap();
         mallory.initialize_stream(*alice_inbox.topic).await.unwrap();
         mallory
-            .publish_contact_request(
+            .publish_code_inbox(
                 alice_inbox.topic,
-                mallory
-                    .sealed_payload(
-                        alice_inbox.topic,
-                        qr.device_pubkey,
-                        &ContactRequest {
-                            profile: mallory.my_profile().await.unwrap().unwrap(),
-                            keybundle: mallory.keybundle().await.unwrap(),
-                            reply_topic: alice_inbox.topic,
-                            expires_at: u64::MAX,
-                        },
-                    )
-                    .unwrap(),
+                CodeInboxEntry::ContactRequest(
+                    mallory
+                        .sealed_payload(
+                            alice_inbox.topic,
+                            qr.device_pubkey,
+                            &ContactRequest {
+                                profile: mallory.my_profile().await.unwrap().unwrap(),
+                                keybundle: mallory.keybundle().await.unwrap(),
+                                reply_topic: alice_inbox.topic,
+                                expires_at: u64::MAX,
+                            },
+                        )
+                        .unwrap(),
+                ),
             )
             .await
             .unwrap();
@@ -3668,8 +3669,8 @@ mod own_sealed_payload_tests {
     async fn own_inbox_messages(node: &TestNode, topic: InboxId) -> Vec<InboxPlaintext> {
         let mut messages = vec![];
         for log_id in [
-            crate::topic::contact_requests_log_id(*topic),
-            crate::topic::contact_accepts_log_id(*topic),
+            CodeInboxLog::ContactRequests.log_id(topic),
+            ReplyInboxLog::ContactAccepts.log_id(topic),
         ] {
             let author = node.device_id();
             let ops = node.op_store.get_log(&author, &log_id, None).await;

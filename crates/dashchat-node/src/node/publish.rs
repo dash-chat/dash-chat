@@ -1,7 +1,7 @@
 use tracing::debug;
 
-use crate::TopicBody;
-use crate::node::streams::StreamsError;
+use crate::node::streams::{ProcessFuture, StreamsError};
+use crate::{CodeInboxEntry, CodeInboxLog, ReplyInboxLog, SealedEnvelope};
 
 use super::*;
 
@@ -12,51 +12,54 @@ impl Node {
         payload: impl Into<Payload>,
         _alias: Option<&str>,
     ) -> Result<Header, anyhow::Error> {
-        self.publish_at(topic, None, payload.into()).await
+        self.publish_at(topic, payload.into()).await
     }
 
-    /// Publish into the sub-log at `path` of an inbox topic instead of the
-    /// topic's own log.
-    pub(super) async fn publish_to_path(
+    pub(super) async fn publish_code_inbox(
         &self,
-        topic: InboxId,
-        path: &str,
-        payload: impl Into<Payload>,
+        inbox: InboxId,
+        entry: CodeInboxEntry,
     ) -> Result<Header, anyhow::Error> {
-        self.publish_at(topic, Some(path), payload.into()).await
+        let log = entry.log(self.device_id());
+        self.publish_code_inbox_envelope(inbox, log, entry.envelope())
+            .await
     }
 
-    pub(super) async fn publish_contact_request(
+    /// Publish `envelope` into `log` of the code inbox `inbox`, whatever it
+    /// holds.
+    pub(super) async fn publish_code_inbox_envelope(
         &self,
-        topic: InboxId,
-        sealed: Sealed<ContactRequest>,
+        inbox: InboxId,
+        log: CodeInboxLog,
+        envelope: SealedEnvelope,
     ) -> Result<Header, anyhow::Error> {
-        let path = crate::topic::CONTACT_REQUESTS_LOG_PATH;
-        self.publish_to_path(topic, path, sealed.retype()).await
+        self.warn_if_read_only(inbox.into());
+        let path = log.path();
+        let publishing = self
+            .streams
+            .publish_code_inbox(inbox.into(), &path, envelope);
+        self.processed(publishing).await
     }
 
-    pub(super) async fn publish_contact_accept(
+    pub(super) async fn publish_reply_inbox(
         &self,
-        topic: InboxId,
+        inbox: InboxId,
         sealed: Sealed<ContactRequestAccept>,
     ) -> Result<Header, anyhow::Error> {
-        let path = crate::topic::CONTACT_ACCEPTS_LOG_PATH;
-        self.publish_to_path(topic, path, sealed.retype()).await
+        self.warn_if_read_only(inbox.into());
+        let path = ReplyInboxLog::ContactAccepts.path();
+        let publishing = self.streams.publish_reply_inbox(inbox.into(), path, sealed);
+        self.processed(publishing).await
     }
 
     #[tracing::instrument(skip_all, fields(me=?self.device_id().aliased()))]
     async fn publish_at(
         &self,
         topic: impl Into<TopicId>,
-        path: Option<&str>,
         payload: Payload,
     ) -> Result<Header, anyhow::Error> {
         let topic: TopicId = topic.into();
-        // A read-only node (the push extension) must never land here: what it
-        // publishes under the shared key the running app never processes.
-        if self.config.read_only {
-            tracing::warn!(topic = ?topic.aliased(), payload = ?payload.aliased(), "read-only node publishing an operation");
-        }
+        self.warn_if_read_only(topic);
 
         debug!(topic = ?topic.aliased(), payload = ?payload.aliased(), "publish operation");
 
@@ -67,25 +70,27 @@ impl Node {
             .ok_or_else(|| anyhow::anyhow!("publishing to a topic we do not hold"))?;
         let body = payload.to_wire(topic_type)?;
 
-        // This only means the operation has been handed to the pipeline, not that it has been
-        // published or processed yet.
-        let process_fut = warn_if_slow(
-            "awaiting publish",
-            // Boxed: this future is inlined into every caller of `publish`, and p2panda's
-            // space futures make it large enough to overflow their stacks.
-            Box::pin(async {
-                match (path, body) {
-                    (Some(path), TopicBody::Inbox(sealed)) => {
-                        self.streams.publish_to_path(topic, path, sealed).await
-                    }
-                    (Some(_), _) => Err(StreamsError::NotAPlainTopic(topic)),
-                    (None, body) => self.streams.publish(topic, body).await,
-                }
-            }),
-        )
-        .await?;
+        // Boxed: this future is inlined into every caller of `publish`, and p2panda's
+        // space futures make it large enough to overflow their stacks.
+        self.processed(Box::pin(self.streams.publish(topic, body)))
+            .await
+    }
 
-        // Now we await the operation being published and processed on the system layer.
+    /// A read-only node (the push extension) must never publish: what it
+    /// publishes under the shared key the running app never processes.
+    fn warn_if_read_only(&self, topic: TopicId) {
+        if self.config.read_only {
+            tracing::warn!(topic = ?topic.aliased(), "read-only node publishing an operation");
+        }
+    }
+
+    /// Await an operation being handed to the pipeline, then published and
+    /// processed on the system layer.
+    async fn processed(
+        &self,
+        publishing: impl Future<Output = Result<ProcessFuture, StreamsError>>,
+    ) -> Result<Header, anyhow::Error> {
+        let process_fut = warn_if_slow("awaiting publish", publishing).await?;
         let header = warn_if_slow("awaiting process_fut", process_fut).await?;
 
         // Re-announce any still-unfetched blobs now that we've published.
@@ -103,7 +108,7 @@ impl Node {
         Ok(if self.local_store.is_space(topic).await? {
             crate::topic::application_log_id(topic)
         } else {
-            crate::topic::contact_requests_log_id(topic)
+            CodeInboxLog::ContactRequests.log_id(topic)
         })
     }
 }
