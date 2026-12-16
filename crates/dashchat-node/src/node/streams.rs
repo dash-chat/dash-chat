@@ -312,7 +312,8 @@ impl TopicStreams {
             .await??)
     }
 
-    #[deprecated = "direct p2panda node access is bad encapsulation for TopicStreams (private access is fine, public access needs to be removed)"]
+    // XXX: direct p2panda node access is bad encapsulation for TopicStreams (private access is fine, public access needs to be removed)
+    // TODO: refactor to make this unnecessary
     pub(crate) async fn with_node<T>(
         &self,
         f: impl AsyncFnOnce(&p2panda::Node) -> T,
