@@ -6,7 +6,7 @@ use crate::stores::{CodeInboxId, DirectChatId, GroupChatId, HeldTopic, ReplyInbo
 use crate::{
     CodeInboxEntry, CodeInboxLog, CodeInboxOp, ContactAcceptOp, ContactRequestOp,
     DeviceGroupAction, DeviceGroupLog, DirectChatAction, DirectChatLog, GroupChatAction,
-    GroupChatLog, ReplyInboxLog, SealedEnvelope, TopicOp,
+    GroupChatLog, ReplyInboxLog, TopicOp,
 };
 
 use super::*;
@@ -95,7 +95,7 @@ impl StreamBody for DeviceGroupAction {
     }
 }
 
-impl StreamBody for SealedEnvelope {
+impl StreamBody for CodeInboxEntry {
     async fn topic_op(
         &self,
         node: &Node,
@@ -159,33 +159,33 @@ impl Node {
         Ok(members.iter().any(|(member, _)| *member == author))
     }
 
-    /// The log a code inbox operation sits in says what it holds, and only
-    /// what this device wrote or can open is read.
+    /// A code inbox entry is read only in the log of its kind, and only if
+    /// this device wrote it or can open it.
     fn code_inbox_op(
         &self,
         inbox: CodeInboxId,
         author: DeviceId,
         log_id: P2pandaLogId,
-        envelope: &SealedEnvelope,
+        entry: &CodeInboxEntry,
     ) -> anyhow::Result<Option<CodeInboxOp>> {
         let topic: TopicId = (*inbox).into();
-        let Some(log) = CodeInboxLog::parse(topic, author, log_id) else {
+        if CodeInboxLog::parse(topic, author, log_id) != Some(entry.log(author)) {
             return Ok(None);
-        };
-        match log.entry(envelope.clone()) {
+        }
+        match entry {
             CodeInboxEntry::ContactRequest(sealed) => {
-                let Ok(request) = self.open_sealed_payload(topic, author, &sealed) else {
+                let Ok(request) = self.open_sealed_payload(topic, author, sealed) else {
                     return Ok(None);
                 };
-                let peer = self.sealed_peer(topic, author, &sealed)?;
+                let peer = self.sealed_peer(topic, author, sealed)?;
                 Ok(Some(CodeInboxOp::ContactRequest(ContactRequestOp {
                     peer,
-                    sealed,
+                    sealed: sealed.clone(),
                     request,
                 })))
             }
             CodeInboxEntry::Preaccept(sealed) => Ok(self
-                .open_preaccept(topic, author, &sealed)?
+                .open_preaccept(topic, author, sealed)?
                 .map(CodeInboxOp::Preaccept)),
         }
     }
@@ -400,6 +400,39 @@ mod tests {
             Some(TopicType::DirectChat)
         );
         assert!(!alice.get_groups().await.unwrap().contains(&chat));
+    }
+
+    /// A code inbox entry names what it holds, and its log has to agree: a
+    /// contact request written into a preaccept log is not read as one.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_code_inbox_entry_is_only_read_in_the_log_of_its_kind() {
+        let alice = node().await;
+        let bobbi = node().await;
+        let qr = alice.create_add_contact_qr_code().await.unwrap();
+        let inboxes = alice.local_store.get_advertised_inbox_topics().await;
+        let topic = inboxes.unwrap().first().unwrap().topic;
+        let Some(HeldTopic::CodeInbox(inbox, _)) =
+            alice.local_store.held_topic(*topic).await.unwrap()
+        else {
+            panic!("the code inbox is not held as one");
+        };
+        let request = ContactRequest {
+            profile: bobbi.my_profile().await.unwrap().unwrap(),
+            keybundle: bobbi.keybundle().await.unwrap(),
+            reply_topic: InboxId::random(),
+            expires_at: u64::MAX,
+        };
+        let sealed = bobbi.sealed_payload(topic, qr.device_pubkey, &request);
+        let entry = CodeInboxEntry::ContactRequest(sealed.unwrap());
+        let author = bobbi.device_id();
+        let read_in = |log: CodeInboxLog| {
+            alice
+                .code_inbox_op(inbox, author, log.log_id(topic), &entry)
+                .unwrap()
+        };
+
+        assert!(read_in(CodeInboxLog::ContactRequests).is_some());
+        assert!(read_in(CodeInboxLog::Preaccept { sender: author }).is_none());
     }
 
     /// In a direct chat, media is fetched for the accepted contact and for

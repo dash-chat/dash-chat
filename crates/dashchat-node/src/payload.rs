@@ -9,10 +9,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::chat::ChatId;
 use crate::topic::InboxId;
-use crate::topics::DeviceGroupAction;
-use crate::{
-    AgentId, Cbor, ChatMessageContent, ChatReaction, DeviceId, OpReference, SealedEnvelope, Secret,
-};
+use crate::topics::{DeviceGroupAction, InboxBody};
+use crate::{AgentId, Cbor, ChatMessageContent, ChatReaction, DeviceId, OpReference, Secret};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
@@ -287,7 +285,7 @@ pub struct ReportContactPayload {
 #[serde(tag = "type", content = "payload")]
 pub enum Payload {
     /// Data sent to someone who is not your contact
-    Inbox(SealedEnvelope),
+    Inbox(InboxBody),
 
     /// Group chat data, including direct 1:1 chats
     Chat(ChatPayload),
@@ -295,12 +293,6 @@ pub enum Payload {
     /// Data only seen within your private device group.
     /// No other person sees these.
     DeviceGroup(DeviceGroupAction),
-}
-
-impl From<SealedEnvelope> for Payload {
-    fn from(payload: SealedEnvelope) -> Self {
-        Payload::Inbox(payload)
-    }
 }
 
 impl From<ChatPayload> for Payload {

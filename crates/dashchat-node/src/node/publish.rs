@@ -4,7 +4,7 @@ use p2panda_core::Timestamp;
 
 use crate::node::streams::{Body, ProcessFuture, StreamsError};
 use crate::topics::TopicBody;
-use crate::{CodeInboxEntry, CodeInboxLog, ReplyInboxLog, SealedEnvelope};
+use crate::{CodeInboxEntry, CodeInboxLog, ReplyInboxLog};
 
 use super::*;
 
@@ -23,24 +23,11 @@ impl Node {
         inbox: InboxId,
         entry: CodeInboxEntry,
     ) -> Result<Header, anyhow::Error> {
-        let log = entry.log(self.device_id());
-        self.publish_code_inbox_envelope(inbox, log, entry.envelope())
-            .await
-    }
-
-    /// Publish `envelope` into `log` of the code inbox `inbox`, whatever it
-    /// holds.
-    pub(super) async fn publish_code_inbox_envelope(
-        &self,
-        inbox: InboxId,
-        log: CodeInboxLog,
-        envelope: SealedEnvelope,
-    ) -> Result<Header, anyhow::Error> {
         self.warn_if_read_only(inbox.into());
-        let path = log.path();
+        let path = entry.log(self.device_id()).path();
         let publishing = async {
-            let stream = self.streams.stream::<SealedEnvelope>(inbox.into()).await?;
-            stream.publish_to_path(&path, envelope).await
+            let stream = self.streams.stream(inbox.into()).await?;
+            stream.publish_to_path(&path, entry).await
         };
         self.processed(publishing).await
     }

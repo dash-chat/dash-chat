@@ -1,7 +1,7 @@
 use p2panda_core::cbor::{decode_cbor, encode_cbor};
 
+use crate::PreacceptOp;
 use crate::stores::PreacceptLog;
-use crate::{CodeInboxLog, PreacceptOp};
 
 use super::*;
 
@@ -54,7 +54,9 @@ impl Node {
         let action = ChatAction::try_from(payload).map_err(|_| {
             anyhow::anyhow!("only what a person writes in a chat is published before acceptance")
         })?;
-        self.publish_sealed_preaccept(inbox, peer, &action).await
+        let sealed = self.sealed_payload(inbox, peer, &action)?;
+        self.publish_code_inbox(inbox, CodeInboxEntry::Preaccept(sealed))
+            .await
     }
 
     /// Publish into the preaccept log of the direct chat `chat_id` something
@@ -69,20 +71,8 @@ impl Node {
             .unaccepted_request_inbox(chat_id)
             .await?
             .ok_or_else(|| anyhow::anyhow!("the chat has no unaccepted request"))?;
-        self.publish_sealed_preaccept(inbox, peer, plaintext).await
-    }
-
-    async fn publish_sealed_preaccept<T: Cbor>(
-        &self,
-        inbox: InboxId,
-        peer: DeviceId,
-        plaintext: &T,
-    ) -> anyhow::Result<Header> {
-        let log = CodeInboxLog::Preaccept {
-            sender: self.device_id(),
-        };
-        let sealed = self.sealed_payload(inbox, peer, plaintext)?;
-        self.publish_code_inbox_envelope(inbox, log, sealed.envelope())
+        let sealed = self.sealed_payload(inbox, peer, plaintext)?.mistyped();
+        self.publish_code_inbox(inbox, CodeInboxEntry::Preaccept(sealed))
             .await
     }
 
@@ -166,7 +156,7 @@ impl Node {
                 ops.push((op.header, None));
                 continue;
             };
-            let Ok(sealed) = decode_cbor::<Sealed<ChatAction>, _>(body.to_bytes().as_slice())
+            let Ok(CodeInboxEntry::Preaccept(sealed)) = decode_cbor(body.to_bytes().as_slice())
             else {
                 continue;
             };

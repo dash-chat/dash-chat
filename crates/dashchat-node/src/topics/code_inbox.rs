@@ -3,12 +3,13 @@
 
 use p2panda::operation::LogId;
 
-use crate::{ChatAction, ContactRequest, DeviceId, Sealed, SealedEnvelope, TopicId};
+use serde::{Deserialize, Serialize};
+
+use crate::{ChatAction, ContactRequest, DeviceId, Sealed, TopicId};
 
 const CONTACT_REQUESTS_LOG_PATH: &str = "/contact_requests/v1";
 
-/// The logs a code inbox has. The log an operation sits in says what its
-/// sealed value holds.
+/// The logs a code inbox has. Each holds one kind of [`CodeInboxEntry`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodeInboxLog {
     /// Where each device writes its contact requests.
@@ -17,7 +18,11 @@ pub enum CodeInboxLog {
     Preaccept { sender: DeviceId },
 }
 
-/// A code inbox's sealed value, as what its log says it holds.
+/// What a code inbox's stream carries: a sealed value, named by what it
+/// holds. An entry is only read in the log of its kind, see
+/// [`CodeInboxEntry::log`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "payload")]
 pub enum CodeInboxEntry {
     ContactRequest(Sealed<ContactRequest>),
     Preaccept(Sealed<ChatAction>),
@@ -43,27 +48,14 @@ impl CodeInboxLog {
     pub fn log_id(&self, inbox: impl Into<TopicId>) -> LogId {
         LogId::from_topic_and_path(inbox.into(), &self.path())
     }
-
-    pub fn entry(&self, envelope: SealedEnvelope) -> CodeInboxEntry {
-        match self {
-            Self::ContactRequests => CodeInboxEntry::ContactRequest(envelope.typed()),
-            Self::Preaccept { .. } => CodeInboxEntry::Preaccept(envelope.typed()),
-        }
-    }
 }
 
 impl CodeInboxEntry {
+    /// The log this entry belongs in, when `author` writes it.
     pub fn log(&self, author: DeviceId) -> CodeInboxLog {
         match self {
             Self::ContactRequest(_) => CodeInboxLog::ContactRequests,
             Self::Preaccept(_) => CodeInboxLog::Preaccept { sender: author },
-        }
-    }
-
-    pub fn envelope(self) -> SealedEnvelope {
-        match self {
-            Self::ContactRequest(sealed) => sealed.envelope(),
-            Self::Preaccept(sealed) => sealed.envelope(),
         }
     }
 }

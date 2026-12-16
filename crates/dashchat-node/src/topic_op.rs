@@ -6,8 +6,9 @@ use crate::stores::{
     CodeInboxId, CodeInboxSide, DirectChatId, GroupChatId, ReplyInboxId, ReplyInboxSide,
 };
 use crate::{
-    AcceptedChatAction, ChatAction, ChatId, ContactRequest, ContactRequestAccept,
-    DeviceGroupAction, DeviceGroupId, DeviceId, DirectChatAction, GroupChatAction, Payload, Sealed,
+    AcceptedChatAction, ChatAction, ChatId, CodeInboxEntry, ContactRequest, ContactRequestAccept,
+    DeviceGroupAction, DeviceGroupId, DeviceId, DirectChatAction, GroupChatAction, InboxBody,
+    Payload, Sealed,
 };
 
 pub enum TopicOp {
@@ -80,12 +81,13 @@ impl TopicOp {
     pub fn payload(&self) -> Payload {
         match self {
             Self::CodeInbox(_, _, CodeInboxOp::ContactRequest(op)) => {
-                Payload::Inbox(op.sealed.clone().envelope())
+                let entry = CodeInboxEntry::ContactRequest(op.sealed.clone());
+                Payload::Inbox(InboxBody::Code(entry))
             }
             Self::CodeInbox(_, _, CodeInboxOp::Preaccept(op)) => {
                 Payload::Chat(op.action.clone().into())
             }
-            Self::ReplyInbox(_, _, op) => Payload::Inbox(op.sealed.clone().envelope()),
+            Self::ReplyInbox(_, _, op) => Payload::Inbox(InboxBody::Reply(op.sealed.clone())),
             Self::DirectChat(_, action) => Payload::Chat(action.clone().into()),
             Self::GroupChat(_, action) => Payload::Chat(action.clone().into()),
             Self::DeviceGroup(_, action) => Payload::DeviceGroup(action.clone()),

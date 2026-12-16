@@ -1074,12 +1074,14 @@ mod tests {
     use crate::node::streams::{ProcessError, StreamsError};
     use crate::sealed::SealContext;
     use crate::testing::setup_tracing;
-    use crate::{ChatAction, ChatMessageContent, DeviceId, Sealed, SealedEnvelope};
+    use crate::{ChatAction, ChatMessageContent, DeviceId, Sealed};
 
     use super::{ProcessedTx, Processor, TopicStreams};
 
-    /// What a plain topic's stream carries: a sealed value.
-    fn sealed(message: &str) -> SealedEnvelope {
+    type SealedMessage = Sealed<ChatAction>;
+
+    /// What a plain topic's stream can carry: a sealed value.
+    fn sealed(message: &str) -> SealedMessage {
         let key = p2panda::SigningKey::generate();
         let me = DeviceId::from(key.verifying_key());
         let context = SealContext {
@@ -1088,22 +1090,22 @@ mod tests {
             recipient: me,
         };
         let action = ChatAction::Message(ChatMessageContent::text_only(message));
-        Sealed::seal(&action, &key, &context).unwrap().envelope()
+        Sealed::seal(&action, &key, &context).unwrap()
     }
 
     /// Reports every operation as processed, and passes its body on.
     #[derive(Clone)]
-    struct Received(mpsc::UnboundedSender<SealedEnvelope>);
+    struct Received(mpsc::UnboundedSender<SealedMessage>);
 
-    fn received() -> (Received, mpsc::UnboundedReceiver<SealedEnvelope>) {
+    fn received() -> (Received, mpsc::UnboundedReceiver<SealedMessage>) {
         let (tx, rx) = mpsc::unbounded_channel();
         (Received(tx), rx)
     }
 
-    impl Processor<SealedEnvelope> for Received {
+    impl Processor<SealedMessage> for Received {
         async fn process(
             &self,
-            operation: ProcessedOperation<SealedEnvelope>,
+            operation: ProcessedOperation<SealedMessage>,
             _source: Source,
             processed_tx: Option<ProcessedTx>,
         ) {
@@ -1235,7 +1237,7 @@ mod tests {
         let streams = TopicStreams::new(spawn_node().await, None);
         streams.subscribe(topic, received().0).await.unwrap();
 
-        assert!(streams.stream::<SealedEnvelope>(topic).await.is_ok());
+        assert!(streams.stream::<SealedMessage>(topic).await.is_ok());
         assert!(matches!(
             streams.stream::<String>(topic).await,
             Err(StreamsError::WrongBody(_))
@@ -1260,7 +1262,7 @@ mod tests {
         let topic = Topic::random();
         let streams = TopicStreams::new(spawn_node().await, None);
         streams.subscribe(topic, received().0).await.unwrap();
-        let stream = streams.stream::<SealedEnvelope>(topic).await.unwrap();
+        let stream = streams.stream::<SealedMessage>(topic).await.unwrap();
 
         let publishes = (0..10).map(|i| {
             let stream = stream.clone();
@@ -1294,7 +1296,7 @@ mod tests {
         let node = Node::builder().offline().spawn().await.unwrap();
         let streams = TopicStreams::new(node, None);
         streams.subscribe(topic, received().0).await.unwrap();
-        let stream = streams.stream::<SealedEnvelope>(topic).await.unwrap();
+        let stream = streams.stream::<SealedMessage>(topic).await.unwrap();
 
         let mut published = Vec::new();
         for path in ["", "/other", "/other", ""] {
@@ -1336,10 +1338,10 @@ mod tests {
     #[derive(Default)]
     struct Stalled(std::sync::Mutex<Vec<ProcessedTx>>);
 
-    impl Processor<SealedEnvelope> for Stalled {
+    impl Processor<SealedMessage> for Stalled {
         async fn process(
             &self,
-            _operation: ProcessedOperation<SealedEnvelope>,
+            _operation: ProcessedOperation<SealedMessage>,
             _source: Source,
             processed_tx: Option<ProcessedTx>,
         ) {
@@ -1356,7 +1358,7 @@ mod tests {
         let topic = Topic::random();
         let streams = TopicStreams::new(spawn_node().await, None);
         streams.subscribe(topic, Stalled::default()).await.unwrap();
-        let stream = streams.stream::<SealedEnvelope>(topic).await.unwrap();
+        let stream = streams.stream::<SealedMessage>(topic).await.unwrap();
 
         let in_flight = stream
             .publish_to_path("", sealed("never processed"))
@@ -1366,7 +1368,7 @@ mod tests {
 
         assert!(matches!(in_flight.await, Err(ProcessError::ProcessorGone)));
         assert!(matches!(
-            streams.stream::<SealedEnvelope>(topic).await,
+            streams.stream::<SealedMessage>(topic).await,
             Err(StreamsError::ShutDown)
         ));
         assert!(matches!(

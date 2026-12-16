@@ -47,7 +47,6 @@ use mailboxes_manager::Mailboxes;
 use tokio::task::JoinHandle;
 
 use crate::OnlinePeers;
-use crate::SealedEnvelope;
 use crate::chat::{
     ChatMessageContent, ChatOp, ChatOpKind, EditCandidate, ReplyCandidate, ValidChatOps,
     collect_deletable_edit_chain, resolve_message_root,
@@ -60,7 +59,7 @@ use crate::stores::{
     ReadOperation, ReplyInboxSide, SpaceType, TopicType,
 };
 use crate::topic::{InboxId, TopicId};
-use crate::topics::{ChatAction, CodeInboxEntry, CodeInboxLog, ReplyInboxLog};
+use crate::topics::{ChatAction, CodeInboxEntry, CodeInboxLog, InboxBody, ReplyInboxLog};
 use crate::{
     AgentId, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupAction,
     DeviceGroupId, DeviceId, EditMessageError, MediaBundle, MediaMetadata, OutgoingFile,
@@ -736,20 +735,25 @@ impl Node {
         &self,
         topic: TopicId,
         header: &Header,
-        sealed: &SealedEnvelope,
+        body: &InboxBody,
     ) -> Option<InboxPlaintext> {
         let author = DeviceId::from(header.verifying_key);
         let log_id = header.extensions.log_id();
-        if CodeInboxLog::parse(topic, author, log_id) == Some(CodeInboxLog::ContactRequests) {
-            let request = sealed.clone().typed::<ContactRequest>();
-            let request = self.open_sealed_payload(topic, author, &request).ok()?;
-            Some(InboxPlaintext::request(author, request))
-        } else if ReplyInboxLog::parse(topic, log_id).is_some() {
-            let accept = sealed.clone().typed::<ContactRequestAccept>();
-            let accept = self.open_sealed_payload(topic, author, &accept).ok()?;
-            Some(InboxPlaintext::accept(author, accept))
-        } else {
-            None
+        match body {
+            InboxBody::Code(CodeInboxEntry::ContactRequest(request)) => {
+                let log = CodeInboxLog::parse(topic, author, log_id)?;
+                if log != CodeInboxLog::ContactRequests {
+                    return None;
+                }
+                let request = self.open_sealed_payload(topic, author, request).ok()?;
+                Some(InboxPlaintext::request(author, request))
+            }
+            InboxBody::Reply(accept) => {
+                ReplyInboxLog::parse(topic, log_id)?;
+                let accept = self.open_sealed_payload(topic, author, accept).ok()?;
+                Some(InboxPlaintext::accept(author, accept))
+            }
+            InboxBody::Code(CodeInboxEntry::Preaccept(_)) => None,
         }
     }
 
@@ -772,9 +776,9 @@ impl Node {
         &self,
         topic: TopicId,
         header: &Header,
-        sealed: &SealedEnvelope,
+        body: &InboxBody,
     ) -> Option<serde_json::Value> {
-        let plaintext = self.open_inbox(topic, header, sealed)?;
+        let plaintext = self.open_inbox(topic, header, body)?;
         serde_json::to_value(&plaintext).ok()
     }
 

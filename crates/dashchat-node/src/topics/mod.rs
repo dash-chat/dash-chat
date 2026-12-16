@@ -22,8 +22,8 @@ use crate::payload::{
 };
 use crate::stores::TopicType;
 use crate::{
-    AckedOp, AgentId, ChatId, ChatMessageContent, ChatPayload, ChatReaction, DeviceId, GroupInfo,
-    OpReference, Payload, Profile, SealedEnvelope, Secret,
+    AckedOp, AgentId, ChatId, ChatMessageContent, ChatPayload, ChatReaction, ContactRequestAccept,
+    DeviceId, GroupInfo, OpReference, Payload, Profile, Sealed, Secret,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -43,6 +43,14 @@ pub enum TopicBody {
     DeviceGroup(DeviceGroupAction),
     DirectChat(DirectChatAction),
     GroupChat(GroupChatAction),
+}
+
+/// What the stream of an inbox carries, by the type of inbox.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "payload")]
+pub enum InboxBody {
+    Code(CodeInboxEntry),
+    Reply(Sealed<ContactRequestAccept>),
 }
 
 fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, WireError> {
@@ -247,9 +255,8 @@ impl Payload {
     /// carries.
     pub fn from_wire_bytes(topic_type: TopicType, bytes: &[u8]) -> Result<Self, WireError> {
         Ok(match topic_type {
-            TopicType::CodeInbox | TopicType::ReplyInbox => {
-                Payload::Inbox(decode::<SealedEnvelope>(bytes)?)
-            }
+            TopicType::CodeInbox => Payload::Inbox(InboxBody::Code(decode(bytes)?)),
+            TopicType::ReplyInbox => Payload::Inbox(InboxBody::Reply(decode(bytes)?)),
             TopicType::DeviceGroup => Payload::DeviceGroup(decode::<DeviceGroupAction>(bytes)?),
             TopicType::DirectChat => Payload::Chat(decode::<DirectChatAction>(bytes)?.into()),
             TopicType::GroupChat => Payload::Chat(decode::<GroupChatAction>(bytes)?.into()),

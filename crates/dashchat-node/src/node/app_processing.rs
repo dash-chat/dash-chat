@@ -21,8 +21,8 @@ use crate::stores::{
 };
 use crate::topic::SpaceTopicId;
 use crate::{
-    AcceptedChatAction, CodeInboxOp, ContactAcceptOp, ContactRequestOp, DeviceGroupAction,
-    DirectChatAction, GroupChatAction, SealedEnvelope, TopicOp,
+    AcceptedChatAction, CodeInboxEntry, CodeInboxOp, ContactAcceptOp, ContactRequestOp,
+    DeviceGroupAction, DirectChatAction, GroupChatAction, TopicOp,
 };
 
 use super::*;
@@ -236,7 +236,7 @@ impl Node {
         let node = self.clone();
         match self.local_store.topic_type(topic).await? {
             Some(TopicType::CodeInbox) => {
-                let subscribing = self.streams.subscribe::<SealedEnvelope>(topic.into(), node);
+                let subscribing = self.streams.subscribe::<CodeInboxEntry>(topic.into(), node);
                 subscribing.await?
             }
             Some(TopicType::ReplyInbox) => {
