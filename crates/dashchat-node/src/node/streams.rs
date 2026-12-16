@@ -179,6 +179,7 @@ pub enum ProcessorEvent {
 /// This is a thin wrapper around the p2panda node API which holds all publish handles.
 /// Every subscription stream is merged into the [`Drain`], which is created at the same
 /// time as `Streams`.
+#[deprecated = "This will be replaced by topic-specific streams"]
 pub struct TopicStreams {
     /// p2panda node. Taken by [`shutdown`](Self::shutdown): dropping it stops p2panda's
     /// network actors, which share the operation store's pool.

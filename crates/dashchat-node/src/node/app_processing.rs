@@ -238,6 +238,7 @@ impl Node {
 
     /// Spawn a task for application layer processing of received operations.
     #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, fields(me=?self.device_id().aliased())))]
+    #[deprecated = "This will be replaced by topic-specific processors"]
     pub(super) fn spawn_application_processor_task(
         &self,
         mut drain: TopicDrain,
