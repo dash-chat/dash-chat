@@ -276,9 +276,10 @@ pub struct Node {
     topic_subscribed_tx: Option<mpsc::Sender<TopicId>>,
 
     streams: Arc<TopicStreams>,
-    /// Held while handling what a topic's stream received. Every stream is
-    /// read by a task of its own, and the handling of one operation reads
-    /// and writes state that operations of other topics do too.
+    /// Not taken: every topic's stream is read by a task of its own, and
+    /// operations of different topics are handled concurrently. Holding
+    /// this in `Processor::process` handles them one at a time instead.
+    #[allow(dead_code)]
     processing: Arc<Mutex<()>>,
     stored_topics_init_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
 

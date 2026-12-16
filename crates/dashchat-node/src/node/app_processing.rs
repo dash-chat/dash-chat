@@ -1013,7 +1013,6 @@ impl<M: StreamBody> Processor<M> for Node {
         source: Source,
         processed_tx: Option<ProcessedTx>,
     ) {
-        let _processing = self.processing.lock().await;
         // A stalled processor stalls p2panda's bounded pipeline, so this
         // is the only early warning that it has fallen behind.
         warn_if_slow(
@@ -1024,7 +1023,6 @@ impl<M: StreamBody> Processor<M> for Node {
     }
 
     async fn space_members_changed(&self, topic: p2panda::Topic) {
-        let _processing = self.processing.lock().await;
         if let Err(err) = self.notify_group_members_changed(topic).await {
             warn!(topic = ?topic.aliased(), ?err, "failed to announce a membership change");
         }
