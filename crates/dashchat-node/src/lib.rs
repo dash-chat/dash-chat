@@ -48,7 +48,7 @@ pub use op_reference::{HashFnId, OpReference};
 pub use p2panda::SigningKey;
 pub use p2panda_spaces::ActorId;
 pub use payload::*;
-pub use scoped_op::{ContactExchangeOp, PreacceptOp, ScopedOp};
+pub use scoped_op::{ContactExchangeOp, ExchangeInbox, PreacceptOp, ScopedOp};
 pub use sealed::{SealContext, SealError, Sealed};
 pub use secret::Secret;
 pub use topic::{InboxId, TopicId};

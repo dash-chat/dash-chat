@@ -130,14 +130,14 @@ fn named(name: &str) -> Profile {
 
 /// The profiles `node` itself published to `topic`, oldest first.
 async fn published_profiles(node: &TestNode, topic: TopicId) -> Vec<Profile> {
-    let role = node.local_store.topic_role(topic).await.unwrap().unwrap();
+    let topic_type = node.local_store.topic_type(topic).await.unwrap().unwrap();
     node.op_store
         .get_log(&node.device_id(), &application_log_id(topic), None)
         .await
         .unwrap()
         .into_iter()
         .filter_map(|op| op.body.unwrap())
-        .filter_map(|body| Payload::from_wire_bytes(role, &body.to_bytes()).ok())
+        .filter_map(|body| Payload::from_wire_bytes(topic_type, &body.to_bytes()).ok())
         .filter_map(|payload| match payload {
             Payload::Chat(ChatPayload::SetProfile(profile))
             | Payload::DeviceGroup(DeviceGroupAction::SetProfile(profile)) => Some(profile),

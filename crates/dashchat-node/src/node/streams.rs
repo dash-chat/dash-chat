@@ -32,7 +32,7 @@ use tokio::task::JoinSet;
 use tokio_stream::StreamMap;
 use tracing::{error, warn};
 
-use crate::stores::SpaceRole;
+use crate::stores::SpaceType;
 use crate::wire::TopicBody;
 use crate::{DeviceGroupAction, DirectChatAction, GroupChatAction, InboxPayload};
 
@@ -509,7 +509,7 @@ fn topic_event<M>(
 
 #[derive(Clone)]
 enum StreamIntent {
-    JoinSpace(SpaceRole),
+    JoinSpace(SpaceType),
     SubscribeStream,
     ExistingOnly,
 }
@@ -616,11 +616,11 @@ impl TopicStreams {
         }
 
         let (publisher, subscriber) = match space {
-            StreamIntent::JoinSpace(role) => {
-                let (space, subscriber) = match role {
-                    SpaceRole::DirectChat => self.open_space::<DirectChatAction>(topic).await?,
-                    SpaceRole::GroupChat => self.open_space::<GroupChatAction>(topic).await?,
-                    SpaceRole::DeviceGroup => self.open_space::<DeviceGroupAction>(topic).await?,
+            StreamIntent::JoinSpace(space_type) => {
+                let (space, subscriber) = match space_type {
+                    SpaceType::DirectChat => self.open_space::<DirectChatAction>(topic).await?,
+                    SpaceType::GroupChat => self.open_space::<GroupChatAction>(topic).await?,
+                    SpaceType::DeviceGroup => self.open_space::<DeviceGroupAction>(topic).await?,
                 };
                 (Publisher::Space(space), subscriber)
             }
@@ -665,15 +665,15 @@ impl TopicStreams {
     }
 
     /// Create a space with only us in it, at an id p2panda generates. Its
-    /// operations carry what a space held with `role` carries.
+    /// operations carry what a space of `space_type` carries.
     pub(crate) async fn create_space(
         &self,
-        role: SpaceRole,
+        space_type: SpaceType,
     ) -> Result<(Topic, Space), StreamsError> {
-        match role {
-            SpaceRole::DirectChat => self.create_space_of::<DirectChatAction>(None).await,
-            SpaceRole::GroupChat => self.create_space_of::<GroupChatAction>(None).await,
-            SpaceRole::DeviceGroup => self.create_space_of::<DeviceGroupAction>(None).await,
+        match space_type {
+            SpaceType::DirectChat => self.create_space_of::<DirectChatAction>(None).await,
+            SpaceType::GroupChat => self.create_space_of::<GroupChatAction>(None).await,
+            SpaceType::DeviceGroup => self.create_space_of::<DeviceGroupAction>(None).await,
         }
     }
 
@@ -683,13 +683,13 @@ impl TopicStreams {
     pub(crate) async fn create_space_at(
         &self,
         topic: Topic,
-        role: SpaceRole,
+        space_type: SpaceType,
     ) -> Result<(Topic, Space), StreamsError> {
         let at = Some(topic);
-        match role {
-            SpaceRole::DirectChat => self.create_space_of::<DirectChatAction>(at).await,
-            SpaceRole::GroupChat => self.create_space_of::<GroupChatAction>(at).await,
-            SpaceRole::DeviceGroup => self.create_space_of::<DeviceGroupAction>(at).await,
+        match space_type {
+            SpaceType::DirectChat => self.create_space_of::<DirectChatAction>(at).await,
+            SpaceType::GroupChat => self.create_space_of::<GroupChatAction>(at).await,
+            SpaceType::DeviceGroup => self.create_space_of::<DeviceGroupAction>(at).await,
         }
     }
 
@@ -725,13 +725,15 @@ impl TopicStreams {
     }
 
     /// Subscribe to the space `topic`, whose operations carry what a space
-    /// held with `role` carries.
+    /// of `space_type` carries.
     pub(crate) async fn join_space(
         &self,
         topic: Topic,
-        role: SpaceRole,
+        space_type: SpaceType,
     ) -> Result<Space, StreamsError> {
-        let (publisher, _) = self.publisher(topic, StreamIntent::JoinSpace(role)).await?;
+        let (publisher, _) = self
+            .publisher(topic, StreamIntent::JoinSpace(space_type))
+            .await?;
         match publisher {
             Publisher::Space(space) => Ok(space),
             Publisher::Stream(_) => Err(StreamsError::NotASpace(topic)),

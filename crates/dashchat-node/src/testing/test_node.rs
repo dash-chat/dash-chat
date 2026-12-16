@@ -12,7 +12,7 @@ use tokio::sync::{Mutex, mpsc::Receiver};
 
 use mailbox_client::MailboxClient;
 
-use crate::stores::{SpaceRole, TopicRole};
+use crate::stores::TopicType;
 
 use crate::{
     AgentId, ChatId, DeviceGroupAction, NodeConfig, Notification, Payload, Profile,
@@ -178,7 +178,7 @@ impl TestNode {
             .op_store
             .get_interleaved_logs(
                 self.device_group_topic().into(),
-                TopicRole::Space(SpaceRole::DeviceGroup),
+                TopicType::DeviceGroup,
                 vec![self.device_id()],
             )
             .await?
@@ -198,7 +198,7 @@ impl TestNode {
             .op_store
             .get_interleaved_logs(
                 self.device_group_topic().into(),
-                TopicRole::Space(SpaceRole::DeviceGroup),
+                TopicType::DeviceGroup,
                 vec![self.device_id()],
             )
             .await?
@@ -218,7 +218,7 @@ impl TestNode {
             .op_store
             .get_interleaved_logs(
                 self.device_group_topic().into(),
-                TopicRole::Space(SpaceRole::DeviceGroup),
+                TopicType::DeviceGroup,
                 vec![self.device_id()],
             )
             .await?

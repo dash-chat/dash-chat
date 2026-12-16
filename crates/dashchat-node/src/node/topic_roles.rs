@@ -1,8 +1,8 @@
 use p2panda_core::Body;
 
 use crate::node::streams::TopicOperation;
-use crate::stores::{DirectChatId, GroupChatId, HeldInbox, HeldTopic};
-use crate::{ContactExchangeOp, ScopedOp};
+use crate::stores::{DirectChatId, GroupChatId, HeldTopic};
+use crate::{ContactExchangeOp, ExchangeInbox, ScopedOp};
 
 use super::*;
 
@@ -10,9 +10,9 @@ impl Node {
     /// Read `operation` as what its topic, its log and its author let it be.
     /// `None` for anything else, which is dropped.
     ///
-    /// The body is already of the type its topic's stream carries. The role
+    /// The body is already of the type its topic's stream carries. The type
     /// we hold the topic with picked that type when the stream was opened and
-    /// never changes, so the two agree, and the role is read here only for
+    /// never changes, so the two agree, and the row is read here only for
     /// the proven id it gives.
     pub(super) async fn classify(
         &self,
@@ -34,7 +34,13 @@ impl Node {
                     .await?;
                 written_by_my_device.then(|| ScopedOp::DeviceGroup(op.message().clone()))
             }
-            (HeldTopic::Inbox(inbox), TopicOperation::Inbox(op)) => {
+            (HeldTopic::CodeInbox(inbox, side), TopicOperation::Inbox(op)) => {
+                let inbox = ExchangeInbox::Code(inbox, side);
+                let header = op.processed().header();
+                self.classify_inbox(inbox, header, op.message()).await?
+            }
+            (HeldTopic::ReplyInbox(inbox, side), TopicOperation::Inbox(op)) => {
+                let inbox = ExchangeInbox::Reply(inbox, side);
                 let header = op.processed().header();
                 self.classify_inbox(inbox, header, op.message()).await?
             }
@@ -58,11 +64,11 @@ impl Node {
     /// this device wrote or can open is in scope.
     async fn classify_inbox(
         &self,
-        inbox: HeldInbox,
+        inbox: ExchangeInbox,
         header: &Header,
         sealed: &InboxPayload,
     ) -> anyhow::Result<Option<ScopedOp>> {
-        let topic = (*inbox.topic()).into();
+        let topic = *inbox.topic();
         let author = DeviceId::from(header.verifying_key);
         let log_id = header.extensions.log_id().into();
         if let Some(op) = self.open_preaccept(topic, author, log_id, sealed).await? {
@@ -98,21 +104,21 @@ impl Node {
         }
     }
 
-    /// Read the stored body of an operation in `topic`, as what the role we
+    /// Read the stored body of an operation in `topic`, as what the type we
     /// hold the topic with lets it carry.
     pub async fn decode_payload(&self, topic: TopicId, body: &Body) -> anyhow::Result<Payload> {
-        let role = self
+        let topic_type = self
             .local_store
-            .topic_role(topic)
+            .topic_type(topic)
             .await?
-            .ok_or_else(|| anyhow::anyhow!("reading from a topic held with no role"))?;
-        Ok(Payload::from_wire_bytes(role, &body.to_bytes())?)
+            .ok_or_else(|| anyhow::anyhow!("reading from a topic we do not hold"))?;
+        Ok(Payload::from_wire_bytes(topic_type, &body.to_bytes())?)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::stores::{AcceptedContact, HeldTopic, SpaceRole, TopicRole};
+    use crate::stores::{AcceptedContact, HeldTopic, SpaceType, TopicType};
     use crate::testing::*;
     use crate::*;
     use mailbox_client::backends::mem::MemMailbox;
@@ -122,20 +128,12 @@ mod tests {
         TestNode::new(NodeConfig::testing().no_p2p().no_blob_sync(), "alice").await
     }
 
-    async fn advertised_inbox(node: &TestNode) -> InboxId {
-        node.create_add_contact_qr_code().await.unwrap();
-        let inboxes = node
-            .local_store
-            .get_advertised_inbox_topics()
-            .await
-            .unwrap();
-        inboxes.first().unwrap().topic
-    }
-
     /// Alice's group with bobbi in it, where bobbi's device holds the group
-    /// with `role`. Its stream then writes what that role carries, which is
+    /// as `space_type`. Its stream then writes what that type carries, which is
     /// how a modified client writes a body the group does not carry.
-    async fn group_with_a_member_holding_it_as(role: SpaceRole) -> (TestNode, TestNode, ChatId) {
+    async fn group_with_a_member_holding_it_as(
+        space_type: SpaceType,
+    ) -> (TestNode, TestNode, ChatId) {
         let mailbox = MemMailbox::<crate::mailbox::MailboxOperation>::new();
         let alice = node().await.add_mailbox_client(mailbox.client()).await;
         let bobbi = node().await.add_mailbox_client(mailbox.client()).await;
@@ -145,7 +143,7 @@ mod tests {
             .await
             .unwrap();
         let group = alice.create_chat_group(BTreeMap::new()).await.unwrap();
-        bobbi.join_space(group, role).await.unwrap();
+        bobbi.join_space(group, space_type).await.unwrap();
         alice
             .add_group_member(group, *bobbi.device_id(), p2panda_auth::Access::write())
             .await
@@ -172,7 +170,7 @@ mod tests {
     /// into a group does not decode there and is not followed.
     #[tokio::test(flavor = "multi_thread")]
     async fn group_invitation_in_a_group_chat_is_ignored() {
-        let (alice, bobbi, chat) = group_with_a_member_holding_it_as(SpaceRole::DirectChat).await;
+        let (alice, bobbi, chat) = group_with_a_member_holding_it_as(SpaceType::DirectChat).await;
         let group = ChatId::random();
 
         let invitation = Payload::Chat(ChatPayload::JoinGroup {
@@ -190,7 +188,7 @@ mod tests {
     /// though its author is a member of that chat.
     #[tokio::test(flavor = "multi_thread")]
     async fn device_group_ops_in_a_chat_are_ignored() {
-        let (alice, bobbi, chat) = group_with_a_member_holding_it_as(SpaceRole::DeviceGroup).await;
+        let (alice, bobbi, chat) = group_with_a_member_holding_it_as(SpaceType::DeviceGroup).await;
 
         let forged = DeviceGroupAction::SetProfile(Profile {
             name: "Forged".into(),
@@ -210,7 +208,7 @@ mod tests {
         );
     }
 
-    /// What each role is for still gets through: the invitation in the direct
+    /// What each topic type is for still gets through: the invitation in the direct
     /// chat is followed, and the group's info and introductions are taken in.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_invited_contact_joins_the_group_and_reads_its_info() {
@@ -248,23 +246,23 @@ mod tests {
             .unwrap();
         assert_eq!(bobbi.get_groups().await.unwrap(), vec![group]);
         assert_eq!(
-            bobbi.local_store.topic_role(group.into()).await.unwrap(),
-            Some(TopicRole::Space(SpaceRole::GroupChat))
+            bobbi.local_store.topic_type(group.into()).await.unwrap(),
+            Some(TopicType::GroupChat)
         );
         let direct = bobbi.direct_chat_with(&alice).await;
         assert_eq!(
-            bobbi.local_store.topic_role(direct.into()).await.unwrap(),
-            Some(TopicRole::Space(SpaceRole::DirectChat))
+            bobbi.local_store.topic_type(direct.into()).await.unwrap(),
+            Some(TopicType::DirectChat)
         );
     }
 
-    /// The role a space was first subscribed with stands: an invitation that
+    /// The type a space was first subscribed with stands: an invitation that
     /// names our direct chat as a group does not turn it into one.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_space_keeps_the_role_it_was_subscribed_with() {
         let alice = node().await;
         let (chat, _) = alice
-            .create_and_register_space(SpaceRole::DirectChat)
+            .create_and_register_space(SpaceType::DirectChat)
             .await
             .unwrap();
 
@@ -272,8 +270,8 @@ mod tests {
         alice.join_chat_group(&inviter, chat).await.unwrap();
 
         assert_eq!(
-            alice.local_store.topic_role(chat.into()).await.unwrap(),
-            Some(TopicRole::Space(SpaceRole::DirectChat))
+            alice.local_store.topic_type(chat.into()).await.unwrap(),
+            Some(TopicType::DirectChat)
         );
         assert!(!alice.get_groups().await.unwrap().contains(&chat));
     }

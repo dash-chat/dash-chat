@@ -17,9 +17,11 @@ use crate::node::publish::warn_if_slow;
 use crate::node::streams::{
     ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain, TopicOperation,
 };
-use crate::stores::{BadUseOfNode, InboxRole, ProjectionError, TombstoneReason};
+use crate::stores::{
+    BadUseOfNode, CodeInboxSide, ProjectionError, ReplyInboxSide, TombstoneReason,
+};
 use crate::topic::SpaceTopicId;
-use crate::{AcceptedChatAction, ContactExchangeOp, DirectChatAction, ScopedOp};
+use crate::{AcceptedChatAction, ContactExchangeOp, DirectChatAction, ExchangeInbox, ScopedOp};
 
 use super::*;
 
@@ -112,22 +114,22 @@ impl Node {
     pub(crate) async fn register_and_join_space(
         &self,
         topic: impl SpaceTopicId,
-        role: SpaceRole,
+        space_type: SpaceType,
     ) -> anyhow::Result<()> {
         self.local_store
-            .register_space_as_subscribed(topic, role)
+            .register_space_as_subscribed(topic, space_type)
             .await?;
-        self.initialize_space(topic.into(), role).await?;
+        self.initialize_space(topic.into(), space_type).await?;
         Ok(())
     }
 
     /// Create a space we own, persist it for restart, and import its mailbox stream.
     pub(crate) async fn create_and_register_space(
         &self,
-        role: SpaceRole,
+        space_type: SpaceType,
     ) -> anyhow::Result<(ChatId, Space)> {
-        let (chat_id, space) = self.streams.create_space(role).await?;
-        self.register_created_space(ChatId::from_topic_id(chat_id), space, role)
+        let (chat_id, space) = self.streams.create_space(space_type).await?;
+        self.register_created_space(ChatId::from_topic_id(chat_id), space, space_type)
             .await
     }
 
@@ -135,21 +137,22 @@ impl Node {
     pub(crate) async fn create_and_register_space_at(
         &self,
         chat_id: ChatId,
-        role: SpaceRole,
+        space_type: SpaceType,
     ) -> anyhow::Result<(ChatId, Space)> {
-        let (_, space) = self.streams.create_space_at(*chat_id, role).await?;
-        self.register_created_space(chat_id, space, role).await
+        let (_, space) = self.streams.create_space_at(*chat_id, space_type).await?;
+        self.register_created_space(chat_id, space, space_type)
+            .await
     }
 
     async fn register_created_space(
         &self,
         chat_id: ChatId,
         space: Space,
-        role: SpaceRole,
+        space_type: SpaceType,
     ) -> anyhow::Result<(ChatId, Space)> {
         let topic: TopicId = chat_id.into();
         self.local_store
-            .register_space_as_subscribed(chat_id, role)
+            .register_space_as_subscribed(chat_id, space_type)
             .await?;
         self.import_mailbox_stream(topic).await?;
         self.notify_topic_subscribed(topic).await;
@@ -186,12 +189,12 @@ impl Node {
     pub(crate) async fn initialize_space(
         &self,
         topic: TopicId,
-        role: SpaceRole,
+        space_type: SpaceType,
     ) -> anyhow::Result<()> {
         topic.alias_numbered();
         tracing::info!(topic = ?topic.aliased(), "initialize space");
 
-        self.streams.join_space(topic, role).await?;
+        self.streams.join_space(topic, space_type).await?;
         self.import_mailbox_stream(topic).await?;
         self.notify_topic_subscribed(topic).await;
         Ok(())
@@ -595,10 +598,7 @@ impl Node {
             }
 
             ScopedOp::ContactExchange(exchange) => {
-                if !self
-                    .process_contact_exchange(topic, author, exchange)
-                    .await?
-                {
+                if !self.process_contact_exchange(author, exchange).await? {
                     return Ok(());
                 }
             }
@@ -735,13 +735,16 @@ impl Node {
     /// in. Returns whether the frontend is to be told of it.
     async fn process_contact_exchange(
         &self,
-        topic: TopicId,
         author: DeviceId,
         exchange: &ContactExchangeOp,
     ) -> anyhow::Result<bool> {
-        let is_advertised_topic = exchange.inbox.role() == InboxRole::Advertised;
-        let is_reply = exchange.inbox.role() == InboxRole::Reply;
-        if !is_advertised_topic && !is_reply && author != self.device_id() {
+        let is_my_code_inbox =
+            matches!(exchange.inbox, ExchangeInbox::Code(_, CodeInboxSide::Mine));
+        let my_reply_inbox_code_owner = match exchange.inbox {
+            ExchangeInbox::Reply(_, ReplyInboxSide::Mine { code_owner }) => Some(code_owner),
+            _ => None,
+        };
+        if !is_my_code_inbox && my_reply_inbox_code_owner.is_none() && author != self.device_id() {
             // not for me (e.g. another scanner's request on a shared
             // advertised inbox we only synced as an intermediary): ignore.
             return Ok(false);
@@ -755,7 +758,7 @@ impl Node {
                 // keeps an unsolicited request — e.g. anyone scanning a
                 // shared QR — from amplifying our resources or handing our
                 // profile to every scanner.
-                if is_advertised_topic && author != self.device_id() {
+                if is_my_code_inbox && author != self.device_id() {
                     self.save_keybundle(keybundle.clone()).await?;
                 }
                 // Mutual add: each of us requested the other in time.
@@ -773,12 +776,10 @@ impl Node {
                 // The op must arrive on our private reply topic and be
                 // signed by the device whose QR we scanned, so that a
                 // third party can't inject a spoofed acceptance.
-                if is_reply && author != self.device_id() {
-                    let expected = self
-                        .local_store
-                        .get_reply_inbox_expected_ack_author(topic)
-                        .await?;
-                    if expected.as_ref() != Some(&author) {
+                if let Some(expected) = my_reply_inbox_code_owner
+                    && author != self.device_id()
+                {
+                    if expected != author {
                         tracing::warn!(
                             ?author,
                             ?expected,

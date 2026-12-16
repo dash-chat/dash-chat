@@ -37,11 +37,11 @@ async fn test_both_sides_create_direct_chat_space() {
         (GroupMember::Individual(*bobbi.device_id()), Access::write()),
     ];
     alice
-        .create_space_at(topic, stores::SpaceRole::DirectChat, members.clone())
+        .create_space_at(topic, stores::SpaceType::DirectChat, members.clone())
         .await
         .unwrap();
     bobbi
-        .create_space_at(topic, stores::SpaceRole::DirectChat, members)
+        .create_space_at(topic, stores::SpaceType::DirectChat, members)
         .await
         .unwrap();
 

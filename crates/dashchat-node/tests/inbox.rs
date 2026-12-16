@@ -354,7 +354,7 @@ async fn test_p2p_acceptance_survives_acceptor_restart() {
 
 /// How many profiles `author` published to `chat`, as `holder` has them.
 async fn profiles_in(holder: &TestNode, author: DeviceId, chat: ChatId) -> usize {
-    let Some(role) = holder.local_store.topic_role(chat.into()).await.unwrap() else {
+    let Some(topic_type) = holder.local_store.topic_type(chat.into()).await.unwrap() else {
         return 0;
     };
     holder
@@ -364,7 +364,7 @@ async fn profiles_in(holder: &TestNode, author: DeviceId, chat: ChatId) -> usize
         .unwrap()
         .into_iter()
         .filter_map(|op| op.body.unwrap())
-        .filter_map(|body| Payload::from_wire_bytes(role, &body.to_bytes()).ok())
+        .filter_map(|body| Payload::from_wire_bytes(topic_type, &body.to_bytes()).ok())
         .filter(|payload| matches!(payload, Payload::Chat(ChatPayload::SetProfile(_))))
         .count()
 }

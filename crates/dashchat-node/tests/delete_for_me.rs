@@ -36,10 +36,10 @@ async fn payload_present(
     author: DeviceId,
     hash: Hash,
 ) -> Option<bool> {
-    let role = node.local_store.topic_role(topic).await.unwrap().unwrap();
+    let topic_type = node.local_store.topic_type(topic).await.unwrap().unwrap();
     let logs = node
         .op_store
-        .get_interleaved_logs(application_log_id(topic), role, vec![author])
+        .get_interleaved_logs(application_log_id(topic), topic_type, vec![author])
         .await
         .unwrap();
     logs.into_iter()

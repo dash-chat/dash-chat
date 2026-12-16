@@ -1,7 +1,5 @@
-use dashchat_node::stores::{SpaceRole, TombstoneReason, TopicRole};
-use dashchat_node::topic::{
-    application_log_id, contact_accepts_log_id, contact_requests_log_id, preaccept_log_path,
-};
+use dashchat_node::stores::{TombstoneReason, TopicType};
+use dashchat_node::topic::{application_log_id, contact_accepts_log_id, preaccept_log_path};
 use dashchat_node::{testing::*, *};
 use mailbox_client::backends::mem::MemMailbox;
 use p2panda::operation::{Header, LogId};
@@ -707,14 +705,14 @@ async fn accepting_records_the_contact_once() {
         let log_id = LogId::from(node.device_group_topic());
         let me = node.device_id();
         let log = node.op_store.get_log(&me, &log_id, None).await;
-        let role = TopicRole::Space(SpaceRole::DeviceGroup);
+        let topic_type = TopicType::DeviceGroup;
         let markers = log
             .unwrap()
             .into_iter()
             .filter_map(|op| op.body.ok().flatten())
             .filter(|body| {
                 matches!(
-                    Payload::from_wire_bytes(role, &body.to_bytes()),
+                    Payload::from_wire_bytes(topic_type, &body.to_bytes()),
                     Ok(Payload::DeviceGroup(DeviceGroupAction::AddContact { .. }))
                 )
             })

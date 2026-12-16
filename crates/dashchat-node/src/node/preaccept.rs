@@ -284,8 +284,7 @@ impl Node {
         header: &Header,
         op: PreacceptOp,
     ) -> anyhow::Result<()> {
-        let body =
-            Payload::Chat(op.action.into()).to_wire(TopicRole::Space(SpaceRole::DirectChat))?;
+        let body = Payload::Chat(op.action.into()).to_wire(TopicType::DirectChat)?;
         let process_fut = Box::pin(self.streams.republish(
             space.into(),
             body,

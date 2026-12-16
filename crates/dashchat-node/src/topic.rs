@@ -113,8 +113,8 @@ impl From<InboxId> for LogId {
 
 /// Defines the id of one kind of topic. The type says what the id is meant
 /// to name and proves nothing: ids come in from the frontend, from peers and
-/// from the database. What a topic we hold really is comes from the role it
-/// was subscribed with, see [`HeldTopic`](crate::stores::HeldTopic).
+/// from the database. What a topic we hold really is comes from the type it
+/// was subscribed as, see [`HeldTopic`](crate::stores::HeldTopic).
 macro_rules! topic_id {
     ($(#[$doc:meta])* $name:ident) => {
         $(#[$doc])*

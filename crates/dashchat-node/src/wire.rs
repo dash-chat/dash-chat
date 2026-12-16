@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::payload::{
     DeleteForMePayload, PendingContactRequest, ReadMessagesPayload, ReportContactPayload,
 };
-use crate::stores::{SpaceRole, TopicRole};
+use crate::stores::TopicType;
 use crate::{
     AckedOp, AgentId, ChatId, ChatMessageContent, ChatPayload, ChatReaction, DeviceId, GroupInfo,
     InboxPayload, OpReference, Payload, Profile, Secret,
@@ -219,37 +219,35 @@ impl TryFrom<ChatPayload> for GroupChatAction {
 }
 
 impl Payload {
-    /// The body that carries this payload on a topic held with `role`.
-    pub fn to_wire(self, role: TopicRole) -> Result<TopicBody, WireError> {
-        match (role, self) {
-            (TopicRole::Inbox(_), Payload::Inbox(sealed)) => Ok(TopicBody::Inbox(sealed)),
-            (TopicRole::Space(SpaceRole::DeviceGroup), Payload::DeviceGroup(payload)) => {
+    /// The body that carries this payload on a topic of `topic_type`.
+    pub fn to_wire(self, topic_type: TopicType) -> Result<TopicBody, WireError> {
+        match (topic_type, self) {
+            (TopicType::CodeInbox | TopicType::ReplyInbox, Payload::Inbox(sealed)) => {
+                Ok(TopicBody::Inbox(sealed))
+            }
+            (TopicType::DeviceGroup, Payload::DeviceGroup(payload)) => {
                 Ok(TopicBody::DeviceGroup(payload))
             }
-            (TopicRole::Space(SpaceRole::DirectChat), Payload::Chat(payload)) => {
+            (TopicType::DirectChat, Payload::Chat(payload)) => {
                 Ok(TopicBody::DirectChat(payload.try_into()?))
             }
-            (TopicRole::Space(SpaceRole::GroupChat), Payload::Chat(payload)) => {
+            (TopicType::GroupChat, Payload::Chat(payload)) => {
                 Ok(TopicBody::GroupChat(payload.try_into()?))
             }
             _ => Err(WireError::OutOfScope),
         }
     }
 
-    /// Read the stored `bytes` of a body as what a topic held with `role`
+    /// Read the stored `bytes` of a body as what a topic of `topic_type`
     /// carries.
-    pub fn from_wire_bytes(role: TopicRole, bytes: &[u8]) -> Result<Self, WireError> {
-        Ok(match role {
-            TopicRole::Inbox(_) => Payload::Inbox(decode::<InboxPayload>(bytes)?),
-            TopicRole::Space(SpaceRole::DeviceGroup) => {
-                Payload::DeviceGroup(decode::<DeviceGroupAction>(bytes)?)
+    pub fn from_wire_bytes(topic_type: TopicType, bytes: &[u8]) -> Result<Self, WireError> {
+        Ok(match topic_type {
+            TopicType::CodeInbox | TopicType::ReplyInbox => {
+                Payload::Inbox(decode::<InboxPayload>(bytes)?)
             }
-            TopicRole::Space(SpaceRole::DirectChat) => {
-                Payload::Chat(decode::<DirectChatAction>(bytes)?.into())
-            }
-            TopicRole::Space(SpaceRole::GroupChat) => {
-                Payload::Chat(decode::<GroupChatAction>(bytes)?.into())
-            }
+            TopicType::DeviceGroup => Payload::DeviceGroup(decode::<DeviceGroupAction>(bytes)?),
+            TopicType::DirectChat => Payload::Chat(decode::<DirectChatAction>(bytes)?.into()),
+            TopicType::GroupChat => Payload::Chat(decode::<GroupChatAction>(bytes)?.into()),
         })
     }
 }
@@ -295,11 +293,10 @@ pub(crate) fn chat_message(bytes: &[u8]) -> Option<ChatMessageContent> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stores::InboxRole;
 
-    const DIRECT: TopicRole = TopicRole::Space(SpaceRole::DirectChat);
-    const GROUP: TopicRole = TopicRole::Space(SpaceRole::GroupChat);
-    const DEVICES: TopicRole = TopicRole::Space(SpaceRole::DeviceGroup);
+    const DIRECT: TopicType = TopicType::DirectChat;
+    const GROUP: TopicType = TopicType::GroupChat;
+    const DEVICES: TopicType = TopicType::DeviceGroup;
 
     fn message() -> Payload {
         Payload::Chat(ChatPayload::Message(ChatMessageContent::text_only("hi")))
@@ -321,8 +318,8 @@ mod tests {
     }
 
     #[test]
-    fn a_payload_reads_back_under_the_role_it_was_written_for() {
-        for (role, payload) in [
+    fn a_payload_reads_back_under_the_topic_type_it_was_written_for() {
+        for (topic_type, payload) in [
             (DIRECT, message()),
             (GROUP, message()),
             (DIRECT, invitation()),
@@ -334,33 +331,44 @@ mod tests {
                 )),
             ),
         ] {
-            let bytes = payload.clone().to_wire(role).unwrap().to_bytes().unwrap();
-            assert_eq!(Payload::from_wire_bytes(role, &bytes).unwrap(), payload);
+            let bytes = payload
+                .clone()
+                .to_wire(topic_type)
+                .unwrap()
+                .to_bytes()
+                .unwrap();
+            assert_eq!(
+                Payload::from_wire_bytes(topic_type, &bytes).unwrap(),
+                payload
+            );
         }
     }
 
     #[test]
     fn a_payload_is_not_written_where_it_does_not_belong() {
-        for (role, payload) in [
+        for (topic_type, payload) in [
             (GROUP, invitation()),
             (DIRECT, group_info()),
             (DEVICES, message()),
-            (TopicRole::Inbox(InboxRole::Advertised), invitation()),
+            (TopicType::CodeInbox, invitation()),
         ] {
-            assert!(matches!(payload.to_wire(role), Err(WireError::OutOfScope)));
+            assert!(matches!(
+                payload.to_wire(topic_type),
+                Err(WireError::OutOfScope)
+            ));
         }
     }
 
     #[test]
-    fn a_body_does_not_read_under_another_role() {
+    fn a_body_does_not_read_under_another_topic_type() {
         let invitation = invitation().to_wire(DIRECT).unwrap().to_bytes().unwrap();
         let info = group_info().to_wire(GROUP).unwrap().to_bytes().unwrap();
 
         assert!(Payload::from_wire_bytes(GROUP, &invitation).is_err());
         assert!(Payload::from_wire_bytes(DIRECT, &info).is_err());
-        for role in [DEVICES, TopicRole::Inbox(InboxRole::Advertised)] {
-            assert!(Payload::from_wire_bytes(role, &invitation).is_err());
-            assert!(Payload::from_wire_bytes(role, &info).is_err());
+        for topic_type in [DEVICES, TopicType::CodeInbox] {
+            assert!(Payload::from_wire_bytes(topic_type, &invitation).is_err());
+            assert!(Payload::from_wire_bytes(topic_type, &info).is_err());
         }
     }
 }

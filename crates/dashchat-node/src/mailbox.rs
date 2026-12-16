@@ -80,7 +80,7 @@ impl crate::Node {
 
 mod tests {
 
-    use crate::stores::{SpaceRole, TopicRole};
+    use crate::stores::TopicType;
     use crate::{testing::*, *};
 
     #[test]
@@ -103,7 +103,7 @@ mod tests {
             0,
         );
         let body = Payload::Chat(ChatPayload::Message(content))
-            .to_wire(TopicRole::Space(SpaceRole::GroupChat))
+            .to_wire(TopicType::GroupChat)
             .unwrap();
         let bytes = body.to_bytes().unwrap();
         let hashes = super::media_blob_hashes(&bytes);

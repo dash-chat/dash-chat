@@ -60,12 +60,12 @@ impl Node {
 
         debug!(topic = ?topic.aliased(), payload = ?payload.aliased(), "publish operation");
 
-        let role = self
+        let topic_type = self
             .local_store
-            .topic_role(topic)
+            .topic_type(topic)
             .await?
-            .ok_or_else(|| anyhow::anyhow!("publishing to a topic held with no role"))?;
-        let body = payload.to_wire(role)?;
+            .ok_or_else(|| anyhow::anyhow!("publishing to a topic we do not hold"))?;
+        let body = payload.to_wire(topic_type)?;
 
         // This only means the operation has been handed to the pipeline, not that it has been
         // published or processed yet.

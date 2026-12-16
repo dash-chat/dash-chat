@@ -2,10 +2,12 @@
 //! `Node::classify` is the only place that builds one, so whatever handles a
 //! [`ScopedOp`] never meets a payload outside the scope it was written in.
 
-use crate::stores::{DirectChatId, GroupChatId, HeldInbox};
+use crate::stores::{
+    CodeInboxId, CodeInboxSide, DirectChatId, GroupChatId, ReplyInboxId, ReplyInboxSide,
+};
 use crate::{
     AcceptedChatAction, ChatAction, ChatId, DeviceGroupAction, DeviceId, DirectChatAction,
-    GroupChatAction, InboxPayload, InboxPlaintext, Payload,
+    GroupChatAction, InboxId, InboxPayload, InboxPlaintext, Payload,
 };
 
 pub enum ScopedOp {
@@ -19,11 +21,27 @@ pub enum ScopedOp {
 /// A contact request or its acceptance, on an inbox we hold, that this
 /// device wrote or can open.
 pub struct ContactExchangeOp {
-    pub inbox: HeldInbox,
+    pub inbox: ExchangeInbox,
     /// The other party of the exchange.
     pub peer: DeviceId,
     pub sealed: InboxPayload,
     pub message: InboxPlaintext,
+}
+
+/// The inbox a contact exchange operation was read from.
+#[derive(Clone, Copy)]
+pub enum ExchangeInbox {
+    Code(CodeInboxId, CodeInboxSide),
+    Reply(ReplyInboxId, ReplyInboxSide),
+}
+
+impl ExchangeInbox {
+    pub fn topic(&self) -> InboxId {
+        match self {
+            Self::Code(inbox, _) => **inbox,
+            Self::Reply(inbox, _) => **inbox,
+        }
+    }
 }
 
 /// A chat operation read from a preaccept log.

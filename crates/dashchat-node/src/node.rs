@@ -57,8 +57,8 @@ use crate::payload::{
     ChatPayload, ContactRequest, ContactRequestAccept, InboxPayload, InboxPlaintext, Payload,
 };
 use crate::stores::{
-    AcceptedContact, GroupChatId, HeldTopic, InboxRole, LocalStore, NodeKeys, OpProjection,
-    OpStore, ReadOperation, SpaceRole, TopicRole,
+    AcceptedContact, GroupChatId, HeldTopic, LocalStore, NodeKeys, OpProjection, OpStore,
+    ReadOperation, ReplyInboxSide, SpaceType, TopicType,
 };
 use crate::topic::{InboxId, TopicId};
 use crate::wire::ChatAction;
@@ -454,7 +454,7 @@ impl Node {
                     !config.read_only,
                     "a read-only node cannot start before the device group exists"
                 );
-                let (topic, _) = streams.create_space(SpaceRole::DeviceGroup).await?;
+                let (topic, _) = streams.create_space(SpaceType::DeviceGroup).await?;
                 storage
                     .local_store
                     .set_device_group_topic(DeviceGroupId::from_topic_id(topic))
@@ -1023,7 +1023,7 @@ impl Node {
     /// we are accepting, with the two of us in it as equals.
     async fn create_direct_chat_space(&self, peer: DeviceId) -> anyhow::Result<ChatId> {
         self.keybundle_of(peer).await?;
-        let (chat_id, _) = self.create_space(SpaceRole::DirectChat, vec![]).await?;
+        let (chat_id, _) = self.create_space(SpaceType::DirectChat, vec![]).await?;
         let space = self.streams.space(chat_id.into()).await?;
         self.add_member_to_space(&space, *peer, AccessLevel::Write)
             .await?;
@@ -1112,7 +1112,7 @@ impl Node {
             .collect();
 
         let (chat_id, added) = self
-            .create_space(SpaceRole::GroupChat, initial_members)
+            .create_space(SpaceType::GroupChat, initial_members)
             .await?;
         tracing::info!(
             me = ?self.device_id().aliased(),
@@ -1137,20 +1137,20 @@ impl Node {
     /// than us, the hash of the operation that admits it.
     async fn create_space(
         &self,
-        role: SpaceRole,
+        space_type: SpaceType,
         initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
     ) -> anyhow::Result<(ChatId, BTreeMap<DeviceId, Hash>)> {
         // Boxed: p2panda's space futures are large enough to overflow the stack when
         // inlined into every caller up the chain.
-        Box::pin(self.create_space_unboxed(role, initial_members)).await
+        Box::pin(self.create_space_unboxed(space_type, initial_members)).await
     }
 
     async fn create_space_unboxed(
         &self,
-        role: SpaceRole,
+        space_type: SpaceType,
         initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
     ) -> anyhow::Result<(ChatId, BTreeMap<DeviceId, Hash>)> {
-        let (chat_id, space) = self.create_and_register_space(role).await?;
+        let (chat_id, space) = self.create_and_register_space(space_type).await?;
         let added = self
             .add_initial_members(chat_id, &space, initial_members)
             .await?;
@@ -1163,10 +1163,11 @@ impl Node {
     pub async fn create_space_at(
         &self,
         chat_id: ChatId,
-        role: SpaceRole,
+        space_type: SpaceType,
         initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
     ) -> anyhow::Result<()> {
-        let (chat_id, space) = Box::pin(self.create_and_register_space_at(chat_id, role)).await?;
+        let (chat_id, space) =
+            Box::pin(self.create_and_register_space_at(chat_id, space_type)).await?;
         Box::pin(self.add_initial_members(chat_id, &space, initial_members)).await?;
         Ok(())
     }
@@ -1457,7 +1458,7 @@ impl Node {
         chat_id: ChatId,
     ) -> anyhow::Result<()> {
         tracing::info!(?chat_id, invited_by = ?invited_by.peer().aliased(), "joined group");
-        self.join_space(chat_id, SpaceRole::GroupChat).await?;
+        self.join_space(chat_id, SpaceType::GroupChat).await?;
         match self.local_store.held_topic(chat_id.into()).await? {
             Some(HeldTopic::GroupChat(group)) => self.list_group_chat(group).await?,
             held => tracing::warn!(
@@ -1468,9 +1469,9 @@ impl Node {
         Ok(())
     }
 
-    pub async fn join_space(&self, chat_id: ChatId, role: SpaceRole) -> anyhow::Result<()> {
+    pub async fn join_space(&self, chat_id: ChatId, space_type: SpaceType) -> anyhow::Result<()> {
         tracing::info!(?chat_id, "joined space");
-        self.register_and_join_space(chat_id, role).await?;
+        self.register_and_join_space(chat_id, space_type).await?;
         self.join_presence(chat_id).await?;
         Ok(())
     }
@@ -1587,11 +1588,11 @@ impl Node {
 
         let authors = self.op_store.get_authors(chat_id.into()).await?;
 
-        let logs = match self.local_store.topic_role(chat_id.into()).await? {
-            Some(role) => {
+        let logs = match self.local_store.topic_type(chat_id.into()).await? {
+            Some(topic_type) => {
                 let authors = authors.into_iter().collect();
                 self.op_store
-                    .get_interleaved_logs(chat_id.into(), role, authors)
+                    .get_interleaved_logs(chat_id.into(), topic_type, authors)
                     .await?
             }
             None => vec![],
@@ -2580,7 +2581,7 @@ impl Node {
     ) -> anyhow::Result<()> {
         let _completing = self.accept_completion.lock().await;
         if !self.accepted_contact_agent_ids().await?.contains(&agent_id) {
-            self.join_space(direct_chat_id, SpaceRole::DirectChat)
+            self.join_space(direct_chat_id, SpaceType::DirectChat)
                 .await?;
             self.publish_add_contact(agent_id, peer, direct_chat_id)
                 .await?;
@@ -2653,9 +2654,9 @@ impl Node {
     /// answer there. One naming a topic we hold for something else is never
     /// answered.
     async fn is_unanswered_reply_topic(&self, reply_topic: InboxId) -> anyhow::Result<bool> {
-        match self.local_store.topic_role(*reply_topic).await? {
+        match self.local_store.held_topic(*reply_topic).await? {
             None => Ok(true),
-            Some(TopicRole::Inbox(InboxRole::Accepted)) => {
+            Some(HeldTopic::ReplyInbox(_, ReplyInboxSide::Theirs { .. })) => {
                 let answered = self
                     .op_store
                     .get_log_heights(&crate::topic::contact_accepts_log_id(*reply_topic))
@@ -3033,10 +3034,11 @@ impl Node {
         }
 
         for topic in subscribed_spaces.iter() {
-            let Some(TopicRole::Space(role)) = self.local_store.topic_role(*topic).await? else {
+            let topic_type = self.local_store.topic_type(*topic).await?;
+            let Some(space_type) = topic_type.and_then(TopicType::as_space) else {
                 continue;
             };
-            if let Err(err) = self.initialize_space(*topic, role).await {
+            if let Err(err) = self.initialize_space(*topic, space_type).await {
                 error!(topic = ?topic.aliased(), ?err, "failed to initialize subscribed space");
                 failures += 1;
             }
@@ -3085,7 +3087,7 @@ impl Node {
         // startup (with this device as its only member, for now) and rejoined
         // on every one, so publishes into it always find it subscribed.
         if let Err(err) = self
-            .register_and_join_space(self.device_group_topic(), SpaceRole::DeviceGroup)
+            .register_and_join_space(self.device_group_topic(), SpaceType::DeviceGroup)
             .await
         {
             error!(?err, "failed to initialize the device group space");
