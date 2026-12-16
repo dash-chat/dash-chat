@@ -8,8 +8,8 @@ export interface OpReference {
 }
 
 /** `hash_fn` of a reference whose digest covers the operation's author,
- * timestamp and content: `HashFnId::ContentV2` in the node. */
-export const HASH_FN_CONTENT_V2 = 2;
+ * timestamp and content: `HashFnId::ContentV1` in the node. */
+export const HASH_FN_CONTENT_V1 = 1;
 
 export function opReferenceKey(reference: OpReference): string {
 	return `${reference.hash_fn}:${reference.digest.join(',')}`;

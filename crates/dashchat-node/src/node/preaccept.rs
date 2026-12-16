@@ -185,7 +185,7 @@ impl Node {
         op: &PreacceptOp,
     ) -> anyhow::Result<bool> {
         let action = encode_cbor(&op.action)?;
-        let reference = OpReference::content_v2(
+        let reference = OpReference::content_v1(
             DeviceId::from(header.verifying_key),
             header.extensions.timestamp().into(),
             &action,

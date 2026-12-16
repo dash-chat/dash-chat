@@ -7,7 +7,7 @@ import {
 	withPreacceptOps,
 } from '../src/chats/messages-store';
 import {
-	HASH_FN_CONTENT_V2,
+	HASH_FN_CONTENT_V1,
 	type OpReference,
 	type SimplifiedOperation,
 } from '../src/p2panda/simplified-types';
@@ -25,7 +25,7 @@ const DEVICE_NAMES = { [FAST_CLOCK]: 'Fast', [SLOW_CLOCK]: 'Slow' };
 
 function mockOpReference(hash: Hash): OpReference {
 	return {
-		hash_fn: HASH_FN_CONTENT_V2,
+		hash_fn: HASH_FN_CONTENT_V1,
 		digest: Array.from(hash, c => c.charCodeAt(0)),
 	};
 }

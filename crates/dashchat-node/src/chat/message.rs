@@ -346,7 +346,7 @@ mod tests {
     #[test]
     fn chat_message_v1_reply_roundtrip() {
         let target = OpReference {
-            hash_fn: HashFnId::ContentV2,
+            hash_fn: HashFnId::ContentV1,
             digest: vec![7; 32],
         };
         let v1 = ChatMessageContent::new("hello", None, Some(target.clone()), 0);

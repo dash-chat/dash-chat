@@ -15,7 +15,7 @@ async fn make_node(mailbox: &MemMailbox<MailboxOperation>, name: &str) -> TestNo
 
 async fn reference(node: &TestNode, chat_id: ChatId, hash: p2panda::Hash) -> Option<OpReference> {
     node.projection
-        .op_reference(chat_id.into(), hash, HashFnId::ContentV2)
+        .op_reference(chat_id.into(), hash, HashFnId::ContentV1)
         .await
         .unwrap()
 }
@@ -58,7 +58,7 @@ async fn author_and_recipient_record_the_same_reference() {
         panic!("the message is not a chat payload");
     };
     let action = payload.chat_action_bytes().unwrap().unwrap();
-    let expected = OpReference::content_v2(
+    let expected = OpReference::content_v1(
         alice.device_id(),
         header.extensions.timestamp().into(),
         &action,

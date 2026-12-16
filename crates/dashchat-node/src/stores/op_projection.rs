@@ -570,7 +570,7 @@ impl OpProjection {
               AND (ma.seq_num IS NULL OR h.seq_num > ma.seq_num)
             ",
         )
-        .bind(HashFnId::ContentV2 as u8)
+        .bind(HashFnId::ContentV1 as u8)
         .bind(me)
         .bind(topic.as_bytes().to_vec())
         .bind(me)
@@ -1157,7 +1157,7 @@ impl OpProjection {
     // only applicable for cross-device deletes, and is fixed once we have
     // custom processors for partial ordering.
     //
-    // Validating one copy covers them all: a `ContentV2` digest includes the
+    // Validating one copy covers them all: a `ContentV1` digest includes the
     // author, so every copy is by the author that copy was checked for.
     async fn resolve_delete_targets(
         &self,
@@ -1679,7 +1679,7 @@ impl OpProjection {
         content: &[u8],
         preaccept: bool,
     ) -> anyhow::Result<OpReference> {
-        let reference = OpReference::content_v2(
+        let reference = OpReference::content_v1(
             DeviceId::from(operation.author()),
             operation_timestamp(operation),
             content,
@@ -1893,7 +1893,7 @@ impl OpProjection {
         reason: TombstoneReason,
     ) -> anyhow::Result<()> {
         let Some(reference) = self
-            .op_reference(topic, op_hash, HashFnId::ContentV2)
+            .op_reference(topic, op_hash, HashFnId::ContentV1)
             .await?
         else {
             tracing::warn!(topic = ?topic.aliased(), "no reference to tombstone an operation by");
@@ -1951,7 +1951,7 @@ mod tests {
 
     fn hash_reference(hash: Hash) -> OpReference {
         OpReference {
-            hash_fn: HashFnId::ContentV2,
+            hash_fn: HashFnId::ContentV1,
             digest: hash.as_bytes().to_vec(),
         }
     }
@@ -2346,7 +2346,7 @@ mod tests {
 
     fn reference(n: u8) -> OpReference {
         OpReference {
-            hash_fn: HashFnId::ContentV2,
+            hash_fn: HashFnId::ContentV1,
             digest: vec![n; 32],
         }
     }
@@ -2396,13 +2396,13 @@ mod tests {
         assert_eq!(copies, vec![first, low, high]);
 
         assert_eq!(
-            db.op_reference(topic, low, HashFnId::ContentV2)
+            db.op_reference(topic, low, HashFnId::ContentV1)
                 .await
                 .unwrap(),
             Some(reference(7))
         );
         assert_eq!(
-            db.op_reference(other_topic, low, HashFnId::ContentV2)
+            db.op_reference(other_topic, low, HashFnId::ContentV1)
                 .await
                 .unwrap(),
             None

@@ -1765,7 +1765,7 @@ impl Node {
         hash: Hash,
     ) -> anyhow::Result<Option<OpReference>> {
         self.projection
-            .op_reference(topic, hash, HashFnId::ContentV2)
+            .op_reference(topic, hash, HashFnId::ContentV1)
             .await
     }
 
@@ -1777,7 +1777,7 @@ impl Node {
         let references = self.projection.op_references(topic).await?;
         Ok(references
             .into_iter()
-            .filter(|(_, reference)| reference.hash_fn == HashFnId::ContentV2)
+            .filter(|(_, reference)| reference.hash_fn == HashFnId::ContentV1)
             .collect())
     }
 

@@ -493,7 +493,7 @@ async fn mixed_hash_delete_cannot_censor_another_author() {
     // full validation is skipped. The per-target authorship check must still
     // reject it.
     let not_a_chat_op = OpReference {
-        hash_fn: HashFnId::ContentV2,
+        hash_fn: HashFnId::ContentV1,
         digest: vec![0xAB; 32],
     };
     let reference = alice.op_reference(chat, msg.hash()).await.unwrap();
@@ -719,7 +719,7 @@ async fn junk_hash_in_payload_cannot_disable_delete_chain_validation() {
     // The same partial chain, plus one hash that is not a chat op. Nothing else
     // about the delete changes.
     let not_a_chat_op = OpReference {
-        hash_fn: HashFnId::ContentV2,
+        hash_fn: HashFnId::ContentV1,
         digest: vec![0xCD; 32],
     };
     alice
