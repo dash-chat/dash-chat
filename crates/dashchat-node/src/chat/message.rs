@@ -360,7 +360,7 @@ mod tests {
         let json = serde_json::to_value(&v1).unwrap();
         assert_eq!(
             json["reply"],
-            serde_json::json!({ "hash_fn": 2, "digest": vec![7; 32] })
+            serde_json::json!({ "hash_fn": 1, "digest": vec![7; 32] })
         );
     }
 
