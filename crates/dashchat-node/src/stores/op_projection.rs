@@ -781,15 +781,8 @@ impl OpProjection {
             TopicOp::ReplyInbox(_, _, accept) => {
                 self.reduce_contact_accept(operation, accept, node).await
             }
-            // A preaccept operation is reduced as the chat action it carries,
-            // in the direct chat it was written for. It names that chat by a
-            // placeholder id, which the chat no longer goes by once it has a space.
             TopicOp::CodeInbox(_, _, CodeInboxOp::Preaccept(preaccept)) => {
-                self.claim_preaccept_chat(node.device_id(), operation.topic(), author, preaccept)
-                    .await?;
-                let chat = self.current_chat_id(preaccept.chat_id).await?;
-                self.reduce_chat_action(chat.into(), operation, &preaccept.action, true, node)
-                    .await
+                self.reduce_preaccept_chat(operation, preaccept, node).await
             }
             TopicOp::DirectChat(_, DirectChatAction::Accepted(action))
             | TopicOp::GroupChat(_, GroupChatAction::Accepted(action)) => {
@@ -803,6 +796,23 @@ impl OpProjection {
                 self.reduce_device_group(me, operation, payload, node).await
             }
         }
+    }
+
+    /// Reduce a preaccept operation as the chat action it carries, in the
+    /// direct chat it was written for. It names that chat by a placeholder
+    /// id, which the chat no longer goes by once it has a space.
+    async fn reduce_preaccept_chat(
+        &self,
+        operation: &TopicOperation,
+        preaccept: &crate::PreacceptOp,
+        node: BadUseOfNode,
+    ) -> Result<Vec<SystemNotification>, ProjectionError> {
+        let author = DeviceId::from(operation.author());
+        self.claim_preaccept_chat(node.device_id(), operation.topic(), author, preaccept)
+            .await?;
+        let chat = self.current_chat_id(preaccept.chat_id).await?;
+        self.reduce_chat_action(chat.into(), operation, &preaccept.action, true, node)
+            .await
     }
 
     /// Reduce what a person wrote in the chat `topic`: in its space or,
