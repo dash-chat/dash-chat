@@ -12,9 +12,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Display;
 use std::hash::Hash;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use dashchat_utils::SeqNum;
+use tokio::time::Instant;
 
 use crate::store::MailboxStore;
 use crate::topic_registry::TopicRegistry;
@@ -75,7 +77,23 @@ where
 {
     client: Arc<dyn MailboxClient<Item>>,
     store: Store,
+    importing: Arc<Mutex<Importing<Item>>>,
 }
+
+/// The highest item of each log handed to a topic's subscriber, and when. The store only holds
+/// an item once the subscriber is done importing it, which a busy node takes longer for than
+/// the next sync is away.
+type Importing<Item> = BTreeMap<
+    (
+        <Item as crate::MailboxItem>::Topic,
+        <Item as crate::MailboxItem>::Log,
+    ),
+    (SeqNum, Instant),
+>;
+
+/// How long an item handed to a subscriber counts as held while the store does not hold it.
+/// Past it the item is fetched again, in case its import was lost.
+const IMPORT_GRACE: Duration = Duration::from_secs(30);
 
 impl<Item, Store> OperationDelivery<Item, Store>
 where
@@ -83,7 +101,11 @@ where
     Store: MailboxStore<Item>,
 {
     pub fn new(client: Arc<dyn MailboxClient<Item>>, store: Store) -> Self {
-        Self { client, store }
+        Self {
+            client,
+            store,
+            importing: Default::default(),
+        }
     }
 
     /// Immediately sync the given topics with the given mailbox:
@@ -256,13 +278,14 @@ where
         let mut request = BTreeMap::new();
         let mut sent_heights: BTreeMap<Item::Topic, BTreeMap<Item::Log, SeqNum>> = BTreeMap::new();
         for topic in topics {
-            let heights = BTreeMap::from_iter(
+            let mut heights = BTreeMap::from_iter(
                 self.store
                     .get_log_heights(&topic)
                     .await
                     .map_err(DeliveryError::Local)?
                     .into_iter(),
             );
+            self.count_importing_as_held(topic, &mut heights);
             sent_heights.insert(topic, heights.clone());
             request.insert(topic, heights);
         }
@@ -273,6 +296,45 @@ where
             .await
             .map_err(DeliveryError::Mailbox)?;
         Ok((response, sent_heights))
+    }
+
+    /// Raise `heights` to what `topic`'s subscriber is still importing, so the mailbox does not
+    /// send it again, and forget what the store holds by now or was importing for too long.
+    fn count_importing_as_held(
+        &self,
+        topic: Item::Topic,
+        heights: &mut BTreeMap<Item::Log, SeqNum>,
+    ) {
+        self.importing
+            .lock()
+            .unwrap()
+            .retain(|(importing_topic, log), (seq, handed_at)| {
+                if *importing_topic != topic {
+                    return true;
+                }
+                let held = heights.get(log).is_some_and(|height| height >= seq);
+                if held || handed_at.elapsed() > IMPORT_GRACE {
+                    return false;
+                }
+                heights.insert(*log, *seq);
+                true
+            });
+    }
+
+    fn note_importing(&self, topic: Item::Topic, log: Item::Log, seq: SeqNum) {
+        let mut importing = self.importing.lock().unwrap();
+        let highest = importing
+            .get(&(topic, log))
+            .map_or(seq, |(importing_seq, _)| seq.max(*importing_seq));
+        importing.insert((topic, log), (highest, Instant::now()));
+    }
+
+    /// A subscriber that went away imports nothing more of what it was handed.
+    fn forget_importing(&self, topic: Item::Topic) {
+        self.importing
+            .lock()
+            .unwrap()
+            .retain(|(importing_topic, _), _| *importing_topic != topic);
     }
 
     /// Sync a single topic with the mailbox after the fetch response has been
@@ -324,11 +386,14 @@ where
 
         if let Some(sender) = sender {
             for item in items {
+                let handed = (item.log(), item.seq_num());
                 if sender.send(item).await.is_err() {
                     tracing::error!(topic = %topic, "topic receiver closed");
                     closed = true;
+                    self.forget_importing(topic);
                     break;
                 }
+                self.note_importing(topic, handed.0, handed.1);
             }
         }
 
@@ -469,6 +534,119 @@ mod tests {
         ) -> Result<FetchResponse<Msg>, anyhow::Error> {
             Ok(self.fetch_response.clone())
         }
+    }
+
+    /// Holds one operation of 'b' and records the heights each fetch reports for 'b'.
+    struct RecordingClient {
+        reported: Arc<std::sync::Mutex<Vec<Option<SeqNum>>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl MailboxClient<Msg> for RecordingClient {
+        fn id(&self) -> MailboxId {
+            "recording".into()
+        }
+
+        async fn publish(&self, _ops: Vec<Msg>) -> Result<PublishResponse<Msg>, anyhow::Error> {
+            Ok(PublishResponse::default())
+        }
+
+        async fn fetch(
+            &self,
+            request: FetchRequest<Msg>,
+        ) -> Result<FetchResponse<Msg>, anyhow::Error> {
+            let reported = request
+                .0
+                .get(&0)
+                .and_then(|heights| heights.get(&'b'))
+                .copied();
+            self.reported.lock().unwrap().push(reported);
+            let items = match reported {
+                Some(_) => vec![],
+                None => vec![Msg {
+                    topic: 0,
+                    author: 'b',
+                    seq: 0,
+                }],
+            };
+            Ok(FetchResponse(BTreeMap::from([(
+                0u8,
+                FetchTopicResponse {
+                    items,
+                    missing: HashMap::new(),
+                },
+            )])))
+        }
+    }
+
+    fn recording_delivery() -> (
+        OperationDelivery<Msg, MemStore>,
+        MemStore,
+        Arc<std::sync::Mutex<Vec<Option<SeqNum>>>>,
+    ) {
+        let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let store = MemStore::default();
+        let delivery = new_delivery(
+            Arc::new(RecordingClient {
+                reported: reported.clone(),
+            }),
+            store.clone(),
+        );
+        (delivery, store, reported)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_item_still_being_imported_is_not_fetched_again() {
+        let (delivery, _store, reported) = recording_delivery();
+        let topic_registry = TopicRegistry::new();
+        let mut rx = topic_registry.subscribe(0).await.unwrap();
+
+        delivery.sync([0u8].into_iter(), &topic_registry).await;
+        delivery.sync([0u8].into_iter(), &topic_registry).await;
+
+        assert_eq!(reported.lock().unwrap().as_slice(), &[None, Some(0)]);
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_item_whose_import_never_lands_is_fetched_again() {
+        let (delivery, _store, reported) = recording_delivery();
+        let topic_registry = TopicRegistry::new();
+        let _rx = topic_registry.subscribe(0).await.unwrap();
+
+        delivery.sync([0u8].into_iter(), &topic_registry).await;
+        tokio::time::advance(IMPORT_GRACE + Duration::from_secs(1)).await;
+        delivery.sync([0u8].into_iter(), &topic_registry).await;
+
+        assert_eq!(reported.lock().unwrap().as_slice(), &[None, None]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_item_handed_to_a_subscriber_that_went_away_is_fetched_again() {
+        let (delivery, _store, reported) = recording_delivery();
+        let topic_registry = TopicRegistry::new();
+        drop(topic_registry.subscribe(0).await.unwrap());
+
+        let outcome = delivery.sync([0u8].into_iter(), &topic_registry).await;
+        assert!(outcome.closed_topics.contains(&0));
+        delivery.sync([0u8].into_iter(), &topic_registry).await;
+
+        assert_eq!(reported.lock().unwrap().as_slice(), &[None, None]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_the_store_holds_by_now_is_no_longer_tracked_as_importing() {
+        let (delivery, store, reported) = recording_delivery();
+        let topic_registry = TopicRegistry::new();
+        let _rx = topic_registry.subscribe(0).await.unwrap();
+
+        delivery.sync([0u8].into_iter(), &topic_registry).await;
+        store.set_height(0, 'b', 3);
+        delivery.sync([0u8].into_iter(), &topic_registry).await;
+
+        assert_eq!(reported.lock().unwrap().as_slice(), &[None, Some(3)]);
+        assert!(delivery.importing.lock().unwrap().is_empty());
     }
 
     struct FailingFetchClient;
