@@ -1,10 +1,16 @@
+mod held_topic;
 mod local_store;
 mod op_projection;
 mod op_store;
+mod witness;
 
+pub use held_topic::{
+    CodeInboxId, CodeInboxSide, DirectChatId, GroupChatId, HeldTopic, ReplyInboxId, ReplyInboxSide,
+};
 pub use local_store::*;
 pub use op_projection::*;
 pub use op_store::*;
+pub use witness::AcceptedContact;
 
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions};
 use std::path::Path;

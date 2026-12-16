@@ -9,8 +9,8 @@ use crate::DeviceId;
 )]
 #[repr(u8)]
 pub enum HashFnId {
-    /// BLAKE3 over an operation's author, timestamp and plaintext payload,
-    /// see [`OpReference::content_v1`].
+    /// BLAKE3 over an operation's author, timestamp and content, see
+    /// [`OpReference::content_v1`].
     ContentV1 = 1,
 }
 
@@ -61,13 +61,15 @@ impl OpReference {
         })
     }
 
-    /// `timestamp` is the operation's header timestamp, and `plaintext` its
-    /// payload exactly as the author encoded it, before any encryption.
-    pub fn content_v1(author: DeviceId, timestamp: u64, plaintext: &[u8]) -> Self {
+    /// `timestamp` is the operation's header timestamp. `content` is the
+    /// encoded [`ChatAction`](crate::ChatAction) of an operation that
+    /// carries one, whatever wraps it in the log it sits in, and otherwise
+    /// the operation's whole body before any encryption.
+    pub fn content_v1(author: DeviceId, timestamp: u64, content: &[u8]) -> Self {
         let mut hasher = blake3::Hasher::new_derive_key("dashchat op reference content v1");
         hasher.update(author.as_bytes());
         hasher.update(&timestamp.to_be_bytes());
-        hasher.update(plaintext);
+        hasher.update(content);
         Self {
             hash_fn: HashFnId::ContentV1,
             digest: hasher.finalize().as_bytes().to_vec(),
@@ -94,7 +96,7 @@ mod tests {
     }
 
     #[test]
-    fn content_v1_covers_author_timestamp_and_plaintext() {
+    fn content_v1_covers_author_timestamp_and_content() {
         let reference = OpReference::content_v1(device(1), 1000, b"hello");
         assert_ne!(
             reference,

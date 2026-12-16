@@ -184,8 +184,8 @@ pub async fn build_notification_data(
             chat_message_notification(node, topic, sender_device_id, content, id).await
         }
         Payload::Inbox(sealed) => {
-            let Ok(dashchat_node::InboxPlaintext::ContactRequest { profile, .. }) =
-                node.open_sealed_payload(topic, sender_device_id, sealed)
+            let Some(dashchat_node::InboxPlaintext::ContactRequest { profile, .. }) =
+                node.open_inbox(topic, header, sealed)
             else {
                 return None;
             };
@@ -237,7 +237,7 @@ pub async fn build_notification_data(
             Some(NotificationData {
                 id,
                 title: Some(sonix_i18n::t!("newContactRequest")),
-                body: Some(profile.name.clone()),
+                body: Some((*profile.name).clone()),
                 icon: Some("ic_stat_icon".to_string()),
                 group: Some(topic.to_hex()),
                 route: Some(format!(
@@ -324,7 +324,7 @@ async fn chat_message_notification(
 
     let sender_name = sender_profile
         .as_ref()
-        .map(|p| p.name.clone())
+        .map(|p| (*p.name).clone())
         .filter(|name| !name.is_empty())
         .or(qr_code_name);
     let (sender_avatar, sender_letter_tile) =
@@ -514,7 +514,7 @@ fn media_placeholder(media: &MediaBundle) -> String {
         .iter()
         .find(|item| matches!(item, MediaMetadata::File { .. }))
     {
-        return format!("📎 {name}");
+        return format!("📎 {}", name.as_str());
     }
     if media
         .iter()
@@ -545,6 +545,7 @@ async fn group_avatar(node: &Node, topic_id: TopicId) -> String {
         .ok()
         .flatten()
         .and_then(|info| info.image)
+        .map(|image| image.into_inner())
         .filter(|image| image.starts_with("data:image/"))
         .unwrap_or_else(|| GENERIC_GROUP_AVATAR.to_string())
 }
@@ -571,7 +572,7 @@ async fn group_recipient_count(node: &Node, topic: TopicId) -> Option<u32> {
 #[cfg(mobile)]
 async fn group_title(node: &Node, topic_id: TopicId) -> String {
     match node.get_group_info(topic_id).await {
-        Ok(Some(info)) if !info.name.is_empty() => info.name,
+        Ok(Some(info)) if !info.name.is_empty() => info.name.into_inner(),
         Ok(_) => sonix_i18n::t!("newGroup"),
         Err(err) => {
             log::error!("Failed to look up group info for notification: {err:?}");
@@ -637,7 +638,7 @@ async fn auth_control_op_notification(
     };
     let sender_name = sender_profile
         .as_ref()
-        .map(|profile| profile.name.clone())
+        .map(|profile| (*profile.name).clone())
         .filter(|name| !name.is_empty());
     let (sender_avatar, sender_letter_tile) =
         notification_avatar::notification_avatar(sender_profile);
@@ -696,7 +697,7 @@ fn stable_notification_id(id_bytes: &[u8]) -> anyhow::Result<i32> {
 #[cfg(test)]
 mod tests {
     use dashchat_node::testing::{PollConfig, TestMailbox, TestNode};
-    use dashchat_node::{AddContactResult, AsBody, ChatId, NodeConfig, Profile};
+    use dashchat_node::{AddContactResult, ChatId, NodeConfig, Profile};
     use p2panda::operation::LogId;
 
     use super::*;
@@ -713,7 +714,10 @@ mod tests {
             .into_iter()
             .find(|op| op.hash == header.hash());
         let payload = match op {
-            Some(op) => Payload::try_from_body(&op.body.unwrap().unwrap()).unwrap(),
+            Some(op) => node
+                .decode_payload(chat.into(), &op.body.unwrap().unwrap())
+                .await
+                .unwrap(),
             None => preaccept_payload(node, chat, &header).await,
         };
         (header, payload)
@@ -760,7 +764,7 @@ mod tests {
             .add_mailbox(&mailbox)
             .await;
         bob.set_profile(Profile {
-            name: "Bob".to_string(),
+            name: "Bob".into(),
             surname: None,
             avatar: None,
             about: None,
@@ -800,7 +804,7 @@ mod tests {
             .await;
         alice
             .set_profile(Profile {
-                name: "Alice".to_string(),
+                name: "Alice".into(),
                 surname: None,
                 avatar: None,
                 about: None,
@@ -862,7 +866,7 @@ mod tests {
             .await;
         alice
             .set_profile(Profile {
-                name: "Alice".to_string(),
+                name: "Alice".into(),
                 surname: None,
                 avatar: None,
                 about: None,
@@ -981,7 +985,7 @@ mod tests {
         inbox: TopicId,
         index: usize,
     ) -> (Header, Payload) {
-        let log_id = dashchat_node::topic::contact_requests_log_id(inbox);
+        let log_id = dashchat_node::CodeInboxLog::ContactRequests.log_id(inbox);
         PollConfig::seconds(30)
             .wait_for(|| async {
                 let log = node.op_store.get_log(&author, &log_id, None).await.unwrap();
@@ -997,7 +1001,10 @@ mod tests {
             .await
             .unwrap()
             .swap_remove(index);
-        let payload = Payload::try_from_body(&op.body.unwrap().unwrap()).unwrap();
+        let payload = node
+            .decode_payload(inbox, &op.body.unwrap().unwrap())
+            .await
+            .unwrap();
         (op.header, payload)
     }
 

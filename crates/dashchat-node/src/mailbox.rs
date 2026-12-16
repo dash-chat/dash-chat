@@ -3,7 +3,7 @@ use p2panda::operation::{Header, Operation};
 use p2panda_core::Body;
 use serde::{Deserialize, Serialize};
 
-use crate::{Cbor, Log, SeqNum, TopicId};
+use crate::{Log, SeqNum, TopicId};
 use mailbox_client::MailboxItem;
 
 #[derive(Clone, Serialize, Deserialize, Debug)]
@@ -18,13 +18,11 @@ pub struct MailboxOperation {
 
 /// The media blobs an operation's plaintext payload refers to.
 pub(crate) fn media_blob_hashes(payload: &[u8]) -> Vec<iroh_blobs::Hash> {
-    match crate::Payload::from_bytes(payload) {
-        Ok(crate::Payload::Chat(crate::ChatPayload::Message(m))) => m
-            .media()
-            .map(|items| items.iter().map(|item| item.hash()).collect())
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    }
+    crate::topics::chat_message(payload)
+        .as_ref()
+        .and_then(|m| m.media())
+        .map(|items| items.iter().map(|item| item.hash()).collect())
+        .unwrap_or_default()
 }
 
 impl MailboxItem for MailboxOperation {
@@ -82,6 +80,7 @@ impl crate::Node {
 
 mod tests {
 
+    use crate::stores::TopicType;
     use crate::{testing::*, *};
 
     #[test]
@@ -103,8 +102,11 @@ mod tests {
             None,
             0,
         );
-        let payload = Payload::Chat(ChatPayload::Message(content));
-        let hashes = super::media_blob_hashes(&payload.as_bytes().unwrap());
+        let body = Payload::Chat(ChatPayload::Message(content))
+            .to_wire(TopicType::GroupChat)
+            .unwrap();
+        let bytes = body.to_bytes().unwrap();
+        let hashes = super::media_blob_hashes(&bytes);
         assert_eq!(hashes, vec![media_hash]);
     }
 

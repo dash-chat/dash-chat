@@ -16,6 +16,8 @@ use p2panda_store::logs::LogStore;
 use p2panda_store::topics::TopicStore;
 
 use crate::node::streams::{EncryptedMessage, TopicStreams, Unreadable};
+#[cfg(any(test, feature = "testing"))]
+use crate::stores::TopicType;
 use crate::{mailbox::MailboxOperation, topic::TopicId, *};
 
 /// The payload of an encrypted operation does not decrypt with the secret it names: the
@@ -297,6 +299,7 @@ impl OpStore {
     pub async fn get_interleaved_logs(
         &self,
         log_id: LogId,
+        topic_type: TopicType,
         authors: Vec<DeviceId>,
     ) -> anyhow::Result<Vec<(Header, Option<Payload>)>> {
         let mut logs = Vec::new();
@@ -304,7 +307,8 @@ impl OpStore {
             for op in self.get_log(&author, &log_id, None).await? {
                 match op.body {
                     Ok(Some(body)) => {
-                        if let Ok(payload) = Payload::try_from_body(&body) {
+                        if let Ok(payload) = Payload::from_wire_bytes(topic_type, &body.to_bytes())
+                        {
                             logs.push((op.header, Some(payload)));
                         } else {
                             tracing::error!("Failed to decode payload: {body:?}");
@@ -459,7 +463,7 @@ mod tests {
     use crate::testing::*;
 
     /// Alice and bobbi as contacts who only reach each other through a mailbox.
-    async fn contacts() -> (TestNode, TestNode, DirectChatId) {
+    async fn contacts() -> (TestNode, TestNode, ChatId) {
         let mailbox = TestMailbox::from_env();
         let config = NodeConfig::testing().no_p2p();
         let alice = TestNode::new(config.clone(), "alice")
@@ -487,7 +491,7 @@ mod tests {
         backlink: Option<Hash>,
         payload: &Payload,
     ) -> Operation {
-        let payload = payload.as_bytes().unwrap();
+        let payload = p2panda_core::cbor::encode_cbor(payload).unwrap();
         // Timestamps track seq_num so the tests' expected ordering is deterministic.
         let extensions = Extensions::builder(log_id)
             .timestamp(Timestamp::new(seq_num.into()))
@@ -582,7 +586,7 @@ mod tests {
         let log_id = LogId::from_topic(topic);
         let signing_key = p2panda::SigningKey::generate();
         let author = DeviceId::from(signing_key.verifying_key());
-        let payload = Payload::DeviceGroup(DeviceGroupPayload::SetProfile(Profile {
+        let payload = Payload::DeviceGroup(DeviceGroupAction::SetProfile(Profile {
             name: "Bobbi".into(),
             surname: None,
             avatar: None,

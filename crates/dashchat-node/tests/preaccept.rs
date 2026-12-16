@@ -1,5 +1,5 @@
-use dashchat_node::stores::TombstoneReason;
-use dashchat_node::topic::{application_log_id, contact_requests_log_id, preaccept_log_path};
+use dashchat_node::stores::{TombstoneReason, TopicType};
+use dashchat_node::topic::application_log_id;
 use dashchat_node::{testing::*, *};
 use mailbox_client::backends::mem::MemMailbox;
 use p2panda::operation::{Header, LogId};
@@ -31,7 +31,7 @@ async fn wait_for_messages(node: &TestNode, chat: ChatId, expected: &[&str]) {
                 .await
                 .unwrap()
                 .into_iter()
-                .map(|message| message.content.message)
+                .map(|message| message.content.message().to_string())
                 .collect();
             texts.sort();
             let mut expected: Vec<String> = expected.iter().map(|text| text.to_string()).collect();
@@ -294,11 +294,10 @@ async fn a_preaccept_message_sits_in_its_own_log_of_the_inbox() {
 
     let header = bobbi.send_message_raw(chat, "hello".into()).await.unwrap();
 
-    let path = preaccept_log_path(bobbi.device_id());
-    assert_eq!(
-        log_id(&header),
-        LogId::from_topic_and_path(inbox.into(), &path)
-    );
+    let log = CodeInboxLog::Preaccept {
+        sender: bobbi.device_id(),
+    };
+    assert_eq!(log_id(&header), log.log_id(inbox));
     assert_eq!(header.seq_num, 0);
 }
 
@@ -429,7 +428,7 @@ async fn assert_contacts_through_one_accept(alice: &TestNode, bobbi: &TestNode) 
             .await
             .unwrap();
         for reply in peer.local_store.get_reply_inbox_topics().await.unwrap() {
-            let log_id = contact_requests_log_id(reply.topic.into());
+            let log_id = ReplyInboxLog::ContactAccepts.log_id(reply.topic);
             let author = node.device_id();
             let log = node.op_store.get_log(&author, &log_id, None).await;
             accepts += log.unwrap().len();
@@ -543,9 +542,13 @@ async fn a_preaccept_log_only_carries_what_a_person_writes() {
     let alice = node(&mailbox, "alice").await;
     let bobbi = node(&mailbox, "bobbi").await;
     let chat = request_contact(&bobbi, &alice).await;
-    let agents = [(bobbi.device_id(), alice.agent_id())].into();
+    let group = ChatId::random();
+    let invitation = DirectChatAction::JoinGroup {
+        chat_id: group,
+        add_member_operation_hash: p2panda::Hash::digest(b"none"),
+    };
     bobbi
-        .publish_chat_raw(chat, ChatPayload::IntroduceAgents { agents })
+        .publish_preaccept_raw(chat, &invitation)
         .await
         .unwrap();
     bobbi.send_message_raw(chat, "hello".into()).await.unwrap();
@@ -555,14 +558,7 @@ async fn a_preaccept_log_only_carries_what_a_person_writes() {
         alice.lookup_contact(bobbi.device_id()).await.unwrap(),
         Some(bobbi.agent_id())
     );
-    assert!(
-        !alice
-            .projection
-            .get_group_chat_ids()
-            .await
-            .unwrap()
-            .contains(&chat)
-    );
+    assert!(!alice.subscribed_spaces().await.unwrap().contains(&group));
 }
 
 /// What the deletes `author` published into the space target, as the
@@ -582,7 +578,7 @@ async fn space_delete_targets(
     for op in log {
         let Ok(Some(body)) = op.body else { continue };
         if let Ok(Payload::Chat(ChatPayload::DeleteMessage { targets })) =
-            Payload::try_from_body(&body)
+            node.decode_payload(chat.into(), &body).await
         {
             found.extend(targets);
         }
@@ -708,14 +704,15 @@ async fn accepting_records_the_contact_once() {
         let log_id = LogId::from(node.device_group_topic());
         let me = node.device_id();
         let log = node.op_store.get_log(&me, &log_id, None).await;
+        let topic_type = TopicType::DeviceGroup;
         let markers = log
             .unwrap()
             .into_iter()
             .filter_map(|op| op.body.ok().flatten())
             .filter(|body| {
                 matches!(
-                    Payload::try_from_body(body),
-                    Ok(Payload::DeviceGroup(DeviceGroupPayload::AddContact { .. }))
+                    Payload::from_wire_bytes(topic_type, &body.to_bytes()),
+                    Ok(Payload::DeviceGroup(DeviceGroupAction::AddContact { .. }))
                 )
             })
             .count();
@@ -786,7 +783,7 @@ async fn a_delete_for_me_applies_after_accepting() {
     wait_for_replayed(&bobbi, space).await;
 
     bobbi
-        .publish_device_group_raw(DeviceGroupPayload::DeleteForMe(DeleteForMePayload {
+        .publish_device_group_raw(DeviceGroupAction::DeleteForMe(DeleteForMePayload {
             chat: ChatRef::Direct(alice.device_id()),
             message,
         }))

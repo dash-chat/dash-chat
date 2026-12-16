@@ -6,6 +6,7 @@ use aliased::Aliasing;
 use anyhow::Context;
 
 use super::*;
+use crate::stores::HeldTopic;
 use crate::*;
 
 #[derive(derive_more::Deref, derive_more::From)]
@@ -115,7 +116,7 @@ impl Behavior {
 
     #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, fields(me = ?self.node.device_id().aliased())))]
     pub async fn accept_next_group_invitation(&self) -> anyhow::Result<ChatId> {
-        let chat_id = self
+        let (direct_chat, chat_id) = self
             .watcher
             .lock()
             .await
@@ -128,13 +129,24 @@ impl Behavior {
                 let Some(Payload::Chat(ChatPayload::JoinGroup { chat_id, .. })) = &n.payload else {
                     return None;
                 };
-                Some(*chat_id)
+                Some((n.topic, *chat_id))
             })
             .await
             .context("no group invitation found")?;
 
         tracing::info!(?chat_id, "accepted group invitation");
-        self.node.join_chat_group(chat_id).await?;
+        let Some(HeldTopic::DirectChat(direct_chat)) =
+            self.node.local_store.held_topic(direct_chat).await?
+        else {
+            anyhow::bail!("invited outside of a direct chat");
+        };
+        let invited_by = self
+            .node
+            .projection
+            .accepted_contact_in(direct_chat)
+            .await?
+            .context("invited in a direct chat that is not accepted")?;
+        self.node.join_chat_group(&invited_by, chat_id).await?;
         tracing::info!(?chat_id, "joined group");
         Ok(chat_id)
     }

@@ -162,6 +162,20 @@ impl<T: Cbor> Sealed<T> {
         )?;
         Ok(T::from_bytes(&plaintext)?)
     }
+}
+
+impl<T> Sealed<T> {
+    /// The same sealed bytes, claimed to hold a `U`. For testing how a
+    /// reader handles a value that does not hold what its type says.
+    #[cfg(any(test, feature = "testing"))]
+    pub fn mistyped<U>(self) -> Sealed<U> {
+        Sealed {
+            nonce: self.nonce,
+            ciphertext: self.ciphertext,
+            recipient_note: self.recipient_note,
+            plaintext: PhantomData,
+        }
+    }
 
     /// Who this value is addressed to, as `open` takes it: the holder of
     /// `device_key`, unless they are the sender, who noted the recipient.
@@ -246,8 +260,7 @@ impl<T> std::fmt::Debug for Sealed<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Topic;
-    use crate::topic::kind;
+    use crate::InboxId;
 
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     struct Note(String);
@@ -258,7 +271,7 @@ mod tests {
     }
 
     fn topic() -> TopicId {
-        Topic::<kind::Inbox>::inbox().into()
+        InboxId::random().into()
     }
 
     fn context(sender: &SigningKey, recipient: &SigningKey) -> SealContext {

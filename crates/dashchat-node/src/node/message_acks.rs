@@ -1,5 +1,7 @@
 use tokio::sync::Notify;
 
+use crate::stores::HeldTopic;
+
 use super::*;
 
 impl Node {
@@ -21,23 +23,24 @@ impl Node {
             .ack_delta(chat_id.into(), self.device_id())
             .await?;
 
-        // In a direct chat, don't reveal that we received a requester's
-        // messages before their contact request is accepted. Group membership
-        // implies mutual visibility, so group chats ack every member.
-        let is_group_chat = self
-            .projection
-            .get_group_chat_ids()
-            .await?
-            .contains(&chat_id);
-        let accepted = if is_group_chat {
-            None
-        } else {
-            Some(self.accepted_contact_agent_ids().await?)
+        // In a direct chat only the contact whose request was accepted is
+        // acked. Group membership implies mutual visibility, so group chats
+        // ack every member.
+        let (is_group_chat, contact) = match self.local_store.held_topic(chat_id.into()).await? {
+            Some(HeldTopic::GroupChat(_)) => (true, None),
+            Some(HeldTopic::DirectChat(space)) => {
+                (false, self.projection.accepted_contact_in(space).await?)
+            }
+            _ => (false, None),
         };
 
         let mut acks = BTreeMap::new();
         for (author, acked) in delta {
-            if self.author_may_be_acked(author, accepted.as_ref()).await? {
+            let visible = is_group_chat
+                || contact
+                    .as_ref()
+                    .is_some_and(|contact| contact.peer() == author);
+            if visible && !self.projection.is_author_blocked(&author).await? {
                 acks.insert(author, acked);
             }
         }
@@ -54,25 +57,6 @@ impl Node {
         )
         .await?;
         Ok(())
-    }
-
-    /// Whether `author` may appear in one of our acks: not blocked and — when
-    /// `accepted` is given (direct chats) — an accepted contact.
-    async fn author_may_be_acked(
-        &self,
-        author: DeviceId,
-        accepted: Option<&BTreeSet<AgentId>>,
-    ) -> anyhow::Result<bool> {
-        if self.projection.is_author_blocked(&author).await? {
-            return Ok(false);
-        }
-        let Some(accepted) = accepted else {
-            return Ok(true);
-        };
-        Ok(matches!(
-            self.projection.lookup_contact_by_device_id(author).await?,
-            Some(agent_id) if accepted.contains(&agent_id)
-        ))
     }
 
     /// Publish ack deltas for every chat topic with recorded log heads. Run

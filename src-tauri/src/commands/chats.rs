@@ -224,7 +224,7 @@ pub async fn get_group_control_log(
                 chat_id.into(),
                 op.hash,
                 op.header,
-                op.body,
+                op.body.map(|_| None),
                 None,
             )
         })

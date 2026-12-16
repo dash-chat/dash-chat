@@ -29,7 +29,7 @@ use dashchat_utils::FetchPool;
 pub use dashchat_utils::FetchConfig as BlobFetchConfig;
 
 use crate::{
-    AsBody, ChatPayload, DeviceId, Payload, TopicId,
+    DeviceId, TopicId,
     mailbox::MailboxOperation,
     stores::{OpStore, ReadOperation},
 };
@@ -640,33 +640,29 @@ impl BlobFetchPool {
             let Ok(Some(body)) = op.body else {
                 continue;
             };
-            let Ok(payload) = Payload::try_from_body(&body) else {
+            let Some(m) = crate::topics::chat_message(&body.to_bytes()) else {
                 continue;
             };
-            match payload {
-                Payload::Chat(ChatPayload::Message(m)) => {
-                    if let Some(media) = m.media() {
-                        let Some(topic) = crate::topic::resolve_application_topic(
-                            &topic_store,
-                            &op.header.verifying_key,
-                            &op.header.extensions.log_id(),
-                        )
-                        .await?
-                        else {
-                            tracing::error!(
-                                author = ?op.header.verifying_key.aliased(),
-                                log_id = ?op.header.extensions.log_id().aliased(),
-                                "failed to resolve topic for operation",
-                            );
-                            continue;
-                        };
-                        decrypt_index.insert_blobs(topic, media);
-                        for item in media {
-                            s.push((topic, item.hash()));
-                        }
-                    }
-                }
-                _ => continue,
+            let Some(media) = m.media() else {
+                continue;
+            };
+            let Some(topic) = crate::topic::resolve_application_topic(
+                &topic_store,
+                &op.header.verifying_key,
+                &op.header.extensions.log_id(),
+            )
+            .await?
+            else {
+                tracing::error!(
+                    author = ?op.header.verifying_key.aliased(),
+                    log_id = ?op.header.extensions.log_id().aliased(),
+                    "failed to resolve topic for operation",
+                );
+                continue;
+            };
+            decrypt_index.insert_blobs(topic, media);
+            for item in media {
+                s.push((topic, item.hash()));
             }
         }
         drop(s);

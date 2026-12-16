@@ -12,8 +12,10 @@ use tokio::sync::{Mutex, mpsc::Receiver};
 
 use mailbox_client::MailboxClient;
 
+use crate::stores::TopicType;
+
 use crate::{
-    AgentId, ChatId, DeviceGroupPayload, NodeConfig, Notification, Payload, Profile,
+    AgentId, ChatId, DeviceGroupAction, NodeConfig, Notification, Payload, Profile,
     ReportContactPayload,
     filesystem::Filesystem,
     mailbox::MailboxOperation,
@@ -68,7 +70,7 @@ impl TestNode {
         .unwrap();
         if config.create_profile {
             node.set_profile(Profile {
-                name: name.to_string(),
+                name: name.to_string().into(),
                 surname: None,
                 avatar: None,
                 about: None,
@@ -174,11 +176,15 @@ impl TestNode {
         // FIXME: use all local device IDs
         let ids = self
             .op_store
-            .get_interleaved_logs(self.device_group_topic().into(), vec![self.device_id()])
+            .get_interleaved_logs(
+                self.device_group_topic().into(),
+                TopicType::DeviceGroup,
+                vec![self.device_id()],
+            )
             .await?
             .into_iter()
             .filter_map(|(_, payload)| match payload {
-                Some(Payload::DeviceGroup(DeviceGroupPayload::AddContact { agent_id, .. })) => {
+                Some(Payload::DeviceGroup(DeviceGroupAction::AddContact { agent_id, .. })) => {
                     Some(agent_id)
                 }
                 _ => None,
@@ -190,11 +196,15 @@ impl TestNode {
     pub async fn get_contact_reports(&self) -> anyhow::Result<Vec<ReportContactPayload>> {
         let reports = self
             .op_store
-            .get_interleaved_logs(self.device_group_topic().into(), vec![self.device_id()])
+            .get_interleaved_logs(
+                self.device_group_topic().into(),
+                TopicType::DeviceGroup,
+                vec![self.device_id()],
+            )
             .await?
             .into_iter()
             .filter_map(|(_, payload)| match payload {
-                Some(Payload::DeviceGroup(DeviceGroupPayload::ReportContact(report))) => {
+                Some(Payload::DeviceGroup(DeviceGroupAction::ReportContact(report))) => {
                     Some(report)
                 }
                 _ => None,
@@ -206,11 +216,15 @@ impl TestNode {
     pub async fn get_rejected_contact_requests(&self) -> anyhow::Result<Vec<AgentId>> {
         let ids = self
             .op_store
-            .get_interleaved_logs(self.device_group_topic().into(), vec![self.device_id()])
+            .get_interleaved_logs(
+                self.device_group_topic().into(),
+                TopicType::DeviceGroup,
+                vec![self.device_id()],
+            )
             .await?
             .into_iter()
             .filter_map(|(_, payload)| match payload {
-                Some(Payload::DeviceGroup(DeviceGroupPayload::RejectContactRequest(agent_id))) => {
+                Some(Payload::DeviceGroup(DeviceGroupAction::RejectContactRequest(agent_id))) => {
                     Some(agent_id)
                 }
                 _ => None,

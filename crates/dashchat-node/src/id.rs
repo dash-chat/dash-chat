@@ -173,6 +173,13 @@ impl AgentId {
     }
 }
 
+/// Each agent has one device for now, and goes by that device's key.
+impl From<DeviceId> for AgentId {
+    fn from(device: DeviceId) -> Self {
+        Self(ActorId::from(*device))
+    }
+}
+
 // TODO: when device groups are implemented, this switches to AgentId.
 pub type ChatMember = DeviceId;
 

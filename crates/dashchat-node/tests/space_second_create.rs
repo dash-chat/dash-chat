@@ -118,6 +118,7 @@ async fn test_outsider_publishes_second_create_for_existing_group() {
     cammy
         .create_space_at(
             chat_id,
+            stores::SpaceType::GroupChat,
             vec![
                 (
                     GroupMember::Individual(*cammy.device_id()),

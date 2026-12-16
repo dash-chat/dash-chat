@@ -49,15 +49,19 @@ async fn author_and_recipient_record_the_same_reference() {
         .get_log(&alice.device_id(), &log_id, None)
         .await
         .unwrap();
-    let plaintext = log
+    let body = log
         .into_iter()
         .find(|op| op.hash == hash)
         .and_then(|op| op.body.unwrap())
         .expect("the message has a payload");
+    let Payload::Chat(payload) = alice.decode_payload(chat_id.into(), &body).await.unwrap() else {
+        panic!("the message is not a chat payload");
+    };
+    let action = payload.chat_action_bytes().unwrap().unwrap();
     let expected = OpReference::content_v1(
         alice.device_id(),
         header.extensions.timestamp().into(),
-        &plaintext.to_bytes(),
+        &action,
     );
 
     assert_eq!(

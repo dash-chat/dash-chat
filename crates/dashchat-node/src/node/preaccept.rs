@@ -1,19 +1,9 @@
-use p2panda::streams::ProcessedOperation;
+use p2panda_core::cbor::{decode_cbor, encode_cbor};
 
+use crate::PreacceptOp;
 use crate::stores::PreacceptLog;
 
 use super::*;
-
-/// A chat operation read from a preaccept log.
-pub(crate) struct PreacceptOp {
-    /// The id the direct chat goes by until its request is accepted.
-    pub chat_id: ChatId,
-    /// The other party of the direct chat.
-    pub peer: DeviceId,
-    pub payload: ChatPayload,
-    /// `payload` as its author encoded it, wrapped in [`Payload::Chat`].
-    pub plaintext: Vec<u8>,
-}
 
 impl Node {
     /// Publish a chat operation: into the chat's space or, in a direct chat
@@ -38,7 +28,7 @@ impl Node {
     async fn unaccepted_request_inbox(
         &self,
         chat_id: ChatId,
-    ) -> anyhow::Result<Option<(Topic<kind::Inbox>, DeviceId)>> {
+    ) -> anyhow::Result<Option<(InboxId, DeviceId)>> {
         let Some(peer) = self.projection.direct_chat_peer(chat_id).await? else {
             return Ok(None);
         };
@@ -57,71 +47,51 @@ impl Node {
 
     async fn publish_preaccept(
         &self,
-        inbox: Topic<kind::Inbox>,
+        inbox: InboxId,
         peer: DeviceId,
         payload: ChatPayload,
     ) -> anyhow::Result<Header> {
-        let log = PreacceptLog {
-            inbox,
-            sender: self.device_id(),
-        };
-        let plaintext = InboxPlaintext::Preaccept {
-            payload: Payload::Chat(payload).as_bytes()?,
-        };
-        let sealed = self.sealed_payload(inbox, peer, &plaintext)?;
-        self.publish_to_path(inbox, &log.path(), sealed).await
+        let action = ChatAction::try_from(payload).map_err(|_| {
+            anyhow::anyhow!("only what a person writes in a chat is published before acceptance")
+        })?;
+        let sealed = self.sealed_payload(inbox, peer, &action)?;
+        self.publish_code_inbox(inbox, CodeInboxEntry::Preaccept(sealed))
+            .await
     }
 
-    /// The chat operation `operation` carries, if it sits in a preaccept log
-    /// between us and someone else.
-    pub(crate) async fn preaccept_op(
+    /// Publish into the preaccept log of the direct chat `chat_id` something
+    /// that does not belong there. For testing how its reader handles it.
+    #[cfg(any(test, feature = "testing"))]
+    pub async fn publish_preaccept_raw<T: Cbor>(
         &self,
-        operation: &ProcessedOperation<Payload>,
-    ) -> anyhow::Result<Option<PreacceptOp>> {
-        let Payload::Inbox(sealed) = operation.message() else {
-            return Ok(None);
-        };
-        let header = operation.processed().header();
-        self.open_preaccept(
-            operation.topic(),
-            DeviceId::from(operation.author()),
-            header.extensions.log_id().into(),
-            sealed,
-        )
-        .await
+        chat_id: ChatId,
+        plaintext: &T,
+    ) -> anyhow::Result<Header> {
+        let (inbox, peer) = self
+            .unaccepted_request_inbox(chat_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("the chat has no unaccepted request"))?;
+        let sealed = self.sealed_payload(inbox, peer, plaintext)?.mistyped();
+        self.publish_code_inbox(inbox, CodeInboxEntry::Preaccept(sealed))
+            .await
     }
 
-    async fn open_preaccept(
+    /// The chat operation `sealed` carries, read from the preaccept log
+    /// `author` writes on the inbox `topic`, if we are one of its two parties.
+    pub(super) fn open_preaccept(
         &self,
         topic: TopicId,
         author: DeviceId,
-        log_id: crate::LogId,
-        sealed: &Sealed<InboxPlaintext>,
+        sealed: &Sealed<ChatAction>,
     ) -> anyhow::Result<Option<PreacceptOp>> {
-        let log = PreacceptLog {
-            inbox: Topic::<kind::Untyped>::from(topic).upcast(),
-            sender: author,
-        };
-        if log.log_id() != log_id {
-            return Ok(None);
-        }
-        let Ok(InboxPlaintext::Preaccept { payload: plaintext }) =
-            sealed.open(&self.node_keys.private_key, topic, author)
-        else {
+        let Ok(action) = self.open_sealed_payload(topic, author, sealed) else {
             return Ok(None);
         };
-        let Ok(Payload::Chat(payload)) = Payload::from_bytes(&plaintext) else {
-            return Ok(None);
-        };
-        if !payload.allowed_before_accept() {
-            return Ok(None);
-        }
         let peer = self.sealed_peer(topic, author, sealed)?;
         Ok(Some(PreacceptOp {
             chat_id: crate::pending_direct_chat_id(self.device_id(), peer),
             peer,
-            payload,
-            plaintext,
+            action,
         }))
     }
 
@@ -158,7 +128,7 @@ impl Node {
                     None => false,
                 };
                 if !replayed {
-                    ops.push((header, Some(op.payload)));
+                    ops.push((header, Some(op.action.into())));
                 }
             }
         }
@@ -186,12 +156,11 @@ impl Node {
                 ops.push((op.header, None));
                 continue;
             };
-            let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(body) else {
+            let Ok(CodeInboxEntry::Preaccept(sealed)) = decode_cbor(body.to_bytes().as_slice())
+            else {
                 continue;
             };
-            let opened = self
-                .open_preaccept(log.inbox.into(), log.sender, log.log_id(), &sealed)
-                .await?;
+            let opened = self.open_preaccept(log.inbox.into(), log.sender, &sealed)?;
             if let Some(preaccept) = opened {
                 ops.push((op.header, Some(preaccept)));
             }
@@ -205,10 +174,11 @@ impl Node {
         header: &Header,
         op: &PreacceptOp,
     ) -> anyhow::Result<bool> {
+        let action = encode_cbor(&op.action)?;
         let reference = OpReference::content_v1(
             DeviceId::from(header.verifying_key),
             header.extensions.timestamp().into(),
-            &op.plaintext,
+            &action,
         );
         self.projection.is_in_space(space, &reference).await
     }
@@ -267,8 +237,9 @@ impl Node {
                 if self.is_replayed(space, &header, &op).await? {
                     continue;
                 }
-                let ours = log.sender == self.device_id();
-                if !ours || !self.replay_preaccept_op(space, &header, op).await? {
+                if log.sender == self.device_id() {
+                    self.replay_preaccept_op(space, &header, op).await?;
+                } else {
                     all_replayed = false;
                 }
             }
@@ -281,28 +252,19 @@ impl Node {
         Ok(())
     }
 
-    /// Publish a preaccept operation into `space`, and return whether that
-    /// was done. It is skipped if the payload would encode differently today
-    /// than when it was written, because the copy would then get a different
-    /// reference and not be recognised as the same operation.
+    /// Publish a preaccept operation into `space`. The copy carries the same
+    /// action under the same author and timestamp, so it gets the same
+    /// reference and is recognised as the same operation.
     async fn replay_preaccept_op(
         &self,
         space: ChatId,
         header: &Header,
         op: PreacceptOp,
-    ) -> anyhow::Result<bool> {
-        let payload = Payload::Chat(op.payload);
-        if payload.as_bytes()? != op.plaintext {
-            tracing::warn!(op = ?header.hash().aliased(), "preaccept operation no longer encodes as written, not replaying it");
-            return Ok(false);
-        }
-        let process_fut = Box::pin(self.streams.republish(
-            space.into(),
-            payload,
-            header.extensions.timestamp(),
-        ))
-        .await?;
+    ) -> anyhow::Result<()> {
+        let body = Payload::Chat(op.action.into()).to_wire(TopicType::DirectChat)?;
+        let timestamp = Some(header.extensions.timestamp());
+        let process_fut = Box::pin(self.publish_body(space.into(), body, timestamp)).await?;
         process_fut.await?;
-        Ok(true)
+        Ok(())
     }
 }

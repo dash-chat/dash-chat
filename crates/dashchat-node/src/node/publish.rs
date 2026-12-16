@@ -1,75 +1,116 @@
 use tracing::debug;
 
-use crate::topic::TopicKind;
+use p2panda_core::Timestamp;
+
+use crate::node::streams::{Body, ProcessFuture, StreamsError};
+use crate::topics::TopicBody;
+use crate::{CodeInboxEntry, CodeInboxLog, ReplyInboxLog};
 
 use super::*;
 
 impl Node {
-    pub(super) async fn publish<K: TopicKind>(
+    pub(super) async fn publish(
         &self,
-        topic: Topic<K>,
+        topic: impl Into<TopicId>,
         payload: impl Into<Payload>,
         _alias: Option<&str>,
     ) -> Result<Header, anyhow::Error> {
-        self.publish_at(topic, None, payload.into()).await
+        self.publish_at(topic, payload.into()).await
     }
 
-    /// Publish into the sub-log at `path` of an inbox topic instead of the
-    /// topic's own log.
-    pub(super) async fn publish_to_path(
+    pub(super) async fn publish_code_inbox(
         &self,
-        topic: Topic<kind::Inbox>,
-        path: &str,
-        payload: impl Into<Payload>,
+        inbox: InboxId,
+        entry: CodeInboxEntry,
     ) -> Result<Header, anyhow::Error> {
-        self.publish_at(topic, Some(path), payload.into()).await
+        self.warn_if_read_only(inbox.into());
+        let path = entry.log(self.device_id()).path();
+        let publishing = async {
+            let stream = self.streams.stream(inbox.into()).await?;
+            stream.publish_to_path(&path, entry).await
+        };
+        self.processed(publishing).await
     }
 
-    /// Publish a contact request or its acceptance on an inbox topic.
-    pub(super) async fn publish_contact_exchange(
+    pub(super) async fn publish_reply_inbox(
         &self,
-        topic: Topic<kind::Inbox>,
-        sealed: Sealed<InboxPlaintext>,
+        inbox: InboxId,
+        sealed: Sealed<ContactRequestAccept>,
     ) -> Result<Header, anyhow::Error> {
-        self.publish_to_path(topic, crate::topic::CONTACT_REQUESTS_LOG_PATH, sealed)
-            .await
+        self.warn_if_read_only(inbox.into());
+        let path = ReplyInboxLog::ContactAccepts.path();
+        let publishing = async {
+            let stream = self.streams.stream(inbox.into()).await?;
+            stream.publish_to_path(path, sealed).await
+        };
+        self.processed(publishing).await
     }
 
     #[tracing::instrument(skip_all, fields(me=?self.device_id().aliased()))]
-    async fn publish_at<K: TopicKind>(
+    async fn publish_at(
         &self,
-        topic: Topic<K>,
-        path: Option<&str>,
+        topic: impl Into<TopicId>,
         payload: Payload,
     ) -> Result<Header, anyhow::Error> {
-        // A read-only node (the push extension) must never land here: what it
-        // publishes under the shared key the running app never processes.
-        if self.config.read_only {
-            tracing::warn!(topic = ?topic.aliased(), payload = ?payload.aliased(), "read-only node publishing an operation");
-        }
+        let topic: TopicId = topic.into();
+        self.warn_if_read_only(topic);
 
         debug!(topic = ?topic.aliased(), payload = ?payload.aliased(), "publish operation");
 
-        // This only means the operation has been handed to the pipeline, not that it has been
-        // published or processed yet.
-        let process_fut = warn_if_slow(
-            "awaiting publish",
-            // Boxed: this future is inlined into every caller of `publish`, and p2panda's
-            // space futures make it large enough to overflow their stacks.
-            Box::pin(async {
-                match path {
-                    Some(path) => {
-                        self.streams
-                            .publish_to_path(topic.into(), path, payload)
-                            .await
-                    }
-                    None => self.streams.publish(topic.into(), payload).await,
-                }
-            }),
-        )
-        .await?;
+        let topic_type = self
+            .local_store
+            .topic_type(topic)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("publishing to a topic we do not hold"))?;
+        let body = payload.to_wire(topic_type)?;
 
-        // Now we await the operation being published and processed on the system layer.
+        // Boxed: this future is inlined into every caller of `publish`, and p2panda's
+        // space futures make it large enough to overflow their stacks.
+        self.processed(Box::pin(self.publish_body(topic, body, None)))
+            .await
+    }
+
+    /// Publish `body` into the space `topic`, whose stream has to carry
+    /// bodies of its type. With a `timestamp`, the body is one its author
+    /// first wrote elsewhere, at that time.
+    pub(super) async fn publish_body(
+        &self,
+        topic: TopicId,
+        body: TopicBody,
+        timestamp: Option<Timestamp>,
+    ) -> Result<ProcessFuture, StreamsError> {
+        match body {
+            TopicBody::DeviceGroup(body) => self.publish_into(topic, body, timestamp).await,
+            TopicBody::DirectChat(body) => self.publish_into(topic, body, timestamp).await,
+            TopicBody::GroupChat(body) => self.publish_into(topic, body, timestamp).await,
+        }
+    }
+
+    async fn publish_into<M: Body>(
+        &self,
+        topic: TopicId,
+        body: M,
+        timestamp: Option<Timestamp>,
+    ) -> Result<ProcessFuture, StreamsError> {
+        let stream = self.streams.stream::<M>(topic.into()).await?;
+        stream.publish(body, timestamp).await
+    }
+
+    /// A read-only node (the push extension) must never publish: what it
+    /// publishes under the shared key the running app never processes.
+    fn warn_if_read_only(&self, topic: TopicId) {
+        if self.config.read_only {
+            tracing::warn!(topic = ?topic.aliased(), "read-only node publishing an operation");
+        }
+    }
+
+    /// Await an operation being handed to the pipeline, then published and
+    /// processed on the system layer.
+    async fn processed(
+        &self,
+        publishing: impl Future<Output = Result<ProcessFuture, StreamsError>>,
+    ) -> Result<Header, anyhow::Error> {
+        let process_fut = warn_if_slow("awaiting publish", publishing).await?;
         let header = warn_if_slow("awaiting process_fut", process_fut).await?;
 
         // Re-announce any still-unfetched blobs now that we've published.
@@ -87,7 +128,7 @@ impl Node {
         Ok(if self.local_store.is_space(topic).await? {
             crate::topic::application_log_id(topic)
         } else {
-            crate::topic::contact_requests_log_id(topic)
+            CodeInboxLog::ContactRequests.log_id(topic)
         })
     }
 }

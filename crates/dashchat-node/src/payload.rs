@@ -8,20 +8,19 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::chat::ChatId;
-use crate::topic::{Topic, kind};
-use crate::{
-    AgentId, AsBody, Cbor, ChatMessageContent, ChatReaction, DeviceId, OpReference, Sealed,
-};
+use crate::topic::InboxId;
+use crate::topics::{DeviceGroupAction, InboxBody};
+use crate::{AgentId, Cbor, ChatMessageContent, ChatReaction, DeviceId, OpReference, Secret};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
-    pub name: String,
+    pub name: Secret<String>,
 
     #[serde(default)]
-    pub surname: Option<String>,
-    pub avatar: Option<String>,
+    pub surname: Option<Secret<String>>,
+    pub avatar: Option<Secret<String>>,
     #[serde(default)]
-    pub about: Option<String>,
+    pub about: Option<Secret<String>>,
 }
 
 impl Profile {
@@ -29,17 +28,37 @@ impl Profile {
     /// exists, otherwise just "<name>".
     pub fn full_name(&self) -> String {
         match self.surname {
-            Some(ref surname) if !surname.is_empty() => format!("{} {}", self.name, surname),
-            _ => self.name.clone(),
+            Some(ref surname) if !surname.is_empty() => format!("{} {}", *self.name, **surname),
+            _ => (*self.name).clone(),
         }
     }
 }
 
-/// What travels on an inbox topic: an [`InboxPlaintext`] only its sender and
-/// the device it is addressed to can read. Inboxes are not spaces, so nothing
-/// else encrypts them.
-pub type InboxPayload = Sealed<InboxPlaintext>;
+/// The body of an operation in an inbox's log of contact requests, see
+/// [`InboxPlaintext::ContactRequest`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContactRequest {
+    pub profile: Profile,
+    pub keybundle: p2panda::spaces::Member,
+    pub reply_topic: InboxId,
+    pub expires_at: u64,
+}
 
+impl Cbor for ContactRequest {}
+
+/// The body of an operation in an inbox's log of acceptances, see
+/// [`InboxPlaintext::ContactRequestAccept`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ContactRequestAccept {
+    pub profile: Profile,
+    pub keybundle: p2panda::spaces::Member,
+    pub direct_chat_id: ChatId,
+}
+
+impl Cbor for ContactRequestAccept {}
+
+/// A contact request or its acceptance, opened from the inbox log that
+/// carries it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum InboxPlaintext {
@@ -62,7 +81,7 @@ pub enum InboxPlaintext {
         /// operation, and we need the bundle before we can create one.
         keybundle: p2panda::spaces::Member,
         agent_id: AgentId,
-        reply_topic: Topic<kind::Inbox>,
+        reply_topic: InboxId,
         expires_at: u64,
     },
     /// Sent by the inbox owner back to the scanner over the scanner's private
@@ -82,25 +101,34 @@ pub enum InboxPlaintext {
         agent_id: AgentId,
         direct_chat_id: ChatId,
     },
-    /// A chat operation written into a direct chat before its contact request
-    /// was accepted. It lives in the sender's preaccept log of the recipient's
-    /// inbox (see [`crate::topic::preaccept_log_path`]), since the chat has no
-    /// space yet.
-    Preaccept {
-        /// The [`Payload::Chat`] exactly as the sender encoded it, so that it
-        /// keeps its [`OpReference`] once republished into the space.
-        #[serde(with = "serde_bytes")]
-        payload: Vec<u8>,
-    },
 }
 
-impl Cbor for InboxPlaintext {}
+impl InboxPlaintext {
+    pub fn request(author: DeviceId, request: ContactRequest) -> Self {
+        Self::ContactRequest {
+            profile: request.profile,
+            keybundle: request.keybundle,
+            agent_id: author.into(),
+            reply_topic: request.reply_topic,
+            expires_at: request.expires_at,
+        }
+    }
+
+    pub fn accept(author: DeviceId, accept: ContactRequestAccept) -> Self {
+        Self::ContactRequestAccept {
+            profile: accept.profile,
+            keybundle: accept.keybundle,
+            agent_id: author.into(),
+            direct_chat_id: accept.direct_chat_id,
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupInfo {
-    pub name: String,
-    pub description: Option<String>,
-    pub image: Option<String>,
+    pub name: Secret<String>,
+    pub description: Option<Secret<String>>,
+    pub image: Option<Secret<String>>,
 }
 
 // TODO: consolidate into something else
@@ -135,7 +163,7 @@ pub enum ChatPayload {
     /// cannot be changed. Edits must form a linear chain: an edit cannot target
     /// a message which already has another edit pointing at it.
     EditMessage {
-        message: String,
+        message: Secret<String>,
         target: OpReference,
     },
 
@@ -161,28 +189,6 @@ pub enum ChatPayload {
     /// operation timestamp across all chats and devices wins.
     SetProfile(Profile),
 
-    /// Used to tell other group members about agents they may not know about
-    /// (typically because they aren't contacts), so they can attribute those
-    /// agents' profiles and messages to them. The inviter publishes this on
-    /// behalf of any agents they add, since a newly-added member may be offline
-    /// and can't introduce themselves until they come online.
-    ///
-    /// The mapping is from each member's device_id (which is what appears in the
-    /// group's auth extensions) to its agent_id.
-    ///
-    /// TODO: this will be unnecessary once device groups are implemented,
-    /// because AgentIds will be added to groups directly, so everyone will already know
-    /// the AgentIds to subscribe to.
-    ///
-    /// XXX: even though this is going away, it's worth noting that the device_id -> agent_id
-    /// mapping MUST come from the agent itself, not from some third party, so this is quite
-    /// wrong from a security standpoint. Side note, maybe we should save the signing key of the
-    /// AgentId so that any operation that defines a device mapping can be signed by both the
-    /// Agent and the Device.
-    IntroduceAgents {
-        agents: BTreeMap<DeviceId, AgentId>,
-    },
-
     /// Delivery acknowledgement: records, per author, the latest operation on
     /// this chat topic that the acker has processed. Acks are delta-encoded:
     /// each `MessageAck` only contains entries that changed since the acker's
@@ -193,21 +199,6 @@ pub enum ChatPayload {
     MessageAck {
         acks: BTreeMap<DeviceId, AckedOp>,
     },
-}
-
-impl ChatPayload {
-    /// Whether someone may write this to us before the contact request
-    /// between us is accepted: what a person writes in a chat, and nothing
-    /// that makes the reader join, fetch or record something.
-    pub fn allowed_before_accept(&self) -> bool {
-        matches!(
-            self,
-            Self::Message(_)
-                | Self::EditMessage { .. }
-                | Self::DeleteMessage { .. }
-                | Self::Reaction(_)
-        )
-    }
 }
 
 /// An entry in a [`ChatPayload::MessageAck`] map. `seq` duplicates the
@@ -273,29 +264,6 @@ pub struct PendingContactRequest {
     pub direct_chat_topic_id: ChatId,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", content = "payload")]
-pub enum DeviceGroupPayload {
-    /// My own profile, the record of truth that my devices share. The copies
-    /// in [`ChatPayload::SetProfile`] are how it reaches other people.
-    SetProfile(Profile),
-    AddContact {
-        agent_id: AgentId,
-        direct_chat_topic_id: ChatId,
-        /// The contact's device that the direct chat is with, so the marker
-        /// says whose chat `direct_chat_topic_id` is whatever was replayed
-        /// before it.
-        device_pubkey: DeviceId,
-    },
-    PendingContactRequest(PendingContactRequest),
-    RejectContactRequest(AgentId),
-    BlockAgent(AgentId),
-    UnblockAgent(AgentId),
-    ReadMessages(ReadMessagesPayload),
-    DeleteForMe(DeleteForMePayload),
-    ReportContact(ReportContactPayload),
-}
-
 /// Records that this device reported a contact to one or more mailboxes.
 ///
 /// Written only after at least one mailbox accepted the report, so the presence
@@ -317,23 +285,14 @@ pub struct ReportContactPayload {
 #[serde(tag = "type", content = "payload")]
 pub enum Payload {
     /// Data sent to someone who is not your contact
-    Inbox(InboxPayload),
+    Inbox(InboxBody),
 
     /// Group chat data, including direct 1:1 chats
     Chat(ChatPayload),
 
     /// Data only seen within your private device group.
     /// No other person sees these.
-    DeviceGroup(DeviceGroupPayload),
-}
-
-impl Cbor for Payload {}
-impl AsBody for Payload {}
-
-impl From<InboxPayload> for Payload {
-    fn from(payload: InboxPayload) -> Self {
-        Payload::Inbox(payload)
-    }
+    DeviceGroup(DeviceGroupAction),
 }
 
 impl From<ChatPayload> for Payload {
@@ -342,8 +301,8 @@ impl From<ChatPayload> for Payload {
     }
 }
 
-impl From<DeviceGroupPayload> for Payload {
-    fn from(payload: DeviceGroupPayload) -> Self {
+impl From<DeviceGroupAction> for Payload {
+    fn from(payload: DeviceGroupAction) -> Self {
         Payload::DeviceGroup(payload)
     }
 }

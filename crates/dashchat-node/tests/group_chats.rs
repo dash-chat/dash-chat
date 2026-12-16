@@ -292,7 +292,7 @@ async fn test_group_chat() {
     // Ensure that the two members who aren't contacts can see each others'
     // profiles: each pushed theirs into the group on creating or joining it.
     let named = |name: &str| Profile {
-        name: name.to_string(),
+        name: name.to_string().into(),
         surname: None,
         avatar: None,
         about: None,
@@ -362,7 +362,10 @@ async fn test_group_chat_space_survives_restart() {
         .await;
 
     // Fails with `NotASpace` if the restart opened the chat as a plain stream.
-    alice.join_space(chat_id).await.unwrap();
+    alice
+        .join_space(chat_id, stores::SpaceType::GroupChat)
+        .await
+        .unwrap();
 
     alice
         .send_message_raw(chat_id, "after restart".into())
@@ -1402,9 +1405,16 @@ async fn test_member_removed_while_offline_after_admins_took_turns() {
         .add_group_member(chat_id, *danny.device_id(), Access::write())
         .await
         .unwrap();
-    poll.consistency([&alice, &cammy], &[chat_id.into()])
-        .await
-        .unwrap();
+    // Cammy is introduced to danny once her space has taken in his
+    // admission, which is later than her group state listing him.
+    poll.wait_for(|| async {
+        let introduced = cammy.lookup_contact(danny.device_id()).await.unwrap();
+        introduced
+            .map(|_| ())
+            .ok_or("cammy has not processed danny's admission yet")
+    })
+    .await
+    .unwrap();
     cammy
         .remove_group_member(chat_id, *danny.device_id())
         .await

@@ -2,11 +2,11 @@ use p2panda_encryption::crypto::xchacha20::XAeadNonce;
 use p2panda_encryption::data_scheme::GroupSecretId;
 use serde::{Deserialize, Serialize};
 
-use crate::OpReference;
+use crate::{OpReference, Secret};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ChatMessageContentV1 {
-    pub message: String,
+    pub message: Secret<String>,
     pub media: Option<MediaBundle>,
     /// The operation this message replies to: a `Message` or
     /// `EditMessage` in the same topic (any author's log). When the target has
@@ -80,7 +80,7 @@ pub type MediaBundle = Vec<MediaMetadata>;
 #[serde(tag = "kind")]
 pub enum MediaMetadata {
     Photo {
-        name: String,
+        name: Secret<String>,
         mime_type: String,
         size: u64,
         width: u32,
@@ -99,7 +99,7 @@ pub enum MediaMetadata {
         nonce: XAeadNonce,
     },
     File {
-        name: String,
+        name: Secret<String>,
         mime_type: String,
         size: u64,
         #[serde(with = "hash_bytes")]
@@ -246,7 +246,7 @@ impl ChatMessageContent {
         lamport: u64,
     ) -> Self {
         ChatMessageContentV1 {
-            message: message.into(),
+            message: Secret::new(message.into()),
             media,
             reply,
             lamport,
@@ -255,7 +255,7 @@ impl ChatMessageContent {
 
     pub fn text_only(message: impl Into<String>) -> Self {
         ChatMessageContentV1 {
-            message: message.into(),
+            message: Secret::new(message.into()),
             media: None,
             reply: None,
             lamport: 0,
@@ -288,7 +288,7 @@ impl From<&str> for ChatMessageContent {
 pub struct ChatReaction {
     /// The emoji to react with.
     /// Use None to "remove" the prior reaction.
-    pub emoji: Option<String>,
+    pub emoji: Secret<Option<String>>,
     /// The message being reacted to.
     pub target: OpReference,
 }
@@ -411,5 +411,12 @@ mod tests {
         assert_eq!(decoded.message(), "old");
         assert_eq!(decoded.lamport, 0);
         assert_eq!(decoded.reply(), None);
+    }
+
+    #[test]
+    fn debug_hides_message_text() {
+        let content = ChatMessageContent::text_only("private words");
+        assert!(!format!("{content:?}").contains("private words"));
+        assert_eq!(content.message(), "private words");
     }
 }

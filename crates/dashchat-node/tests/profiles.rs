@@ -29,9 +29,9 @@ async fn test_set_profile_and_my_profile() {
     let alice = TestNode::new(config, "alice").await;
 
     let profile = Profile {
-        name: "Alice".to_string(),
-        surname: Some("Alice Surname".to_string()),
-        avatar: Some("alice_avatar.png".to_string()),
+        name: "Alice".into(),
+        surname: Some("Alice Surname".into()),
+        avatar: Some("alice_avatar.png".into()),
         about: None,
     };
     let _header = alice.set_profile(profile.clone()).await.unwrap();
@@ -48,9 +48,9 @@ async fn test_set_profile_overwrites_previous_profile() {
 
     // Update profile with new name and avatar
     let updated_profile = Profile {
-        name: "Alice Updated".to_string(),
-        surname: Some("Alice Updated Surname".to_string()),
-        avatar: Some("new_avatar.png".to_string()),
+        name: "Alice Updated".into(),
+        surname: Some("Alice Updated Surname".into()),
+        avatar: Some("new_avatar.png".into()),
         about: None,
     };
     let _header = alice.set_profile(updated_profile.clone()).await.unwrap();
@@ -81,16 +81,16 @@ async fn test_profiles_sync_between_contacts() {
 
     // Set initial profiles before adding contacts
     let profile = Profile {
-        name: "Alice".to_string(),
-        surname: Some("Alice Surname".to_string()),
-        avatar: Some("this is a picture of alice".to_string()),
+        name: "Alice".into(),
+        surname: Some("Alice Surname".into()),
+        avatar: Some("this is a picture of alice".into()),
         about: None,
     };
     alice.set_profile(profile.clone()).await.unwrap();
     bobbi
         .set_profile(Profile {
-            name: "Bobbi".to_string(),
-            surname: Some("Bobbi Surname".to_string()),
+            name: "Bobbi".into(),
+            surname: Some("Bobbi Surname".into()),
             avatar: None,
             about: None,
         })
@@ -121,7 +121,7 @@ async fn test_profiles_sync_between_contacts() {
 
 fn named(name: &str) -> Profile {
     Profile {
-        name: name.to_string(),
+        name: name.into(),
         surname: None,
         avatar: None,
         about: None,
@@ -130,15 +130,17 @@ fn named(name: &str) -> Profile {
 
 /// The profiles `node` itself published to `topic`, oldest first.
 async fn published_profiles(node: &TestNode, topic: TopicId) -> Vec<Profile> {
+    let topic_type = node.local_store.topic_type(topic).await.unwrap().unwrap();
     node.op_store
         .get_log(&node.device_id(), &application_log_id(topic), None)
         .await
         .unwrap()
         .into_iter()
-        .filter_map(|op| Payload::try_from_body(&op.body.unwrap()?).ok())
+        .filter_map(|op| op.body.unwrap())
+        .filter_map(|body| Payload::from_wire_bytes(topic_type, &body.to_bytes()).ok())
         .filter_map(|payload| match payload {
             Payload::Chat(ChatPayload::SetProfile(profile))
-            | Payload::DeviceGroup(DeviceGroupPayload::SetProfile(profile)) => Some(profile),
+            | Payload::DeviceGroup(DeviceGroupAction::SetProfile(profile)) => Some(profile),
             _ => None,
         })
         .collect()

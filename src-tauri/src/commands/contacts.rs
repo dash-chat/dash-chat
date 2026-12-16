@@ -1,6 +1,4 @@
-use dashchat_node::{
-    topic::kind::Inbox, AddContactQrCode, AddContactResult, AgentId, ChatId, DeviceId, Node, Topic,
-};
+use dashchat_node::{AddContactQrCode, AddContactResult, AgentId, ChatId, DeviceId, InboxId, Node};
 use std::{collections::BTreeSet, str::FromStr};
 use tauri::State;
 
@@ -77,7 +75,7 @@ pub async fn accept_contact(
 #[tauri::command]
 pub async fn active_inbox_topics(
     app_node_manager: State<'_, AppNodeManager>,
-) -> Result<BTreeSet<Topic<Inbox>>, Error> {
+) -> Result<BTreeSet<InboxId>, Error> {
     let node = app_node_manager.get().await?;
     let topics = node.get_active_inbox_topics().await?;
     let topics_ids = topics.clone().into_iter().map(|t| t.topic).collect();
