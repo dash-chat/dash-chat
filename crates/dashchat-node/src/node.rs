@@ -66,7 +66,7 @@ use crate::{Cbor, NodeBlobSource};
 use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
 use tracing::error;
 
-pub use app_processing::{Notification, OpNotification, SystemNotification};
+pub use app_processing::{Notification, OpNotification, SystemNotification, UpdateEvent};
 pub(crate) use preaccept::PreacceptOp;
 
 #[derive(Clone, Debug)]

@@ -20,8 +20,15 @@ use crate::topic::AutoRegisteredTopic;
 
 use super::*;
 
+/// Events emitted at points of interest in the node's lifecycle,
+/// which the node consumer (e.g. the Tauri app) can listen to.
+//
+// TODO: rename to Event, since these do not all imply that notifications
+// should be sent.
 #[derive(Clone, Debug, Serialize, Deserialize, From)]
 pub enum Notification {
+    Update(UpdateEvent),
+    #[deprecated = "This will be replaced with Update events"]
     Op(OpNotification),
     System(SystemNotification),
 }
@@ -94,6 +101,13 @@ pub enum SystemNotification {
         chat: ChatRef,
         acks: BTreeMap<DeviceId, AckedOp>,
     },
+}
+
+/// Notification that some data has been updated.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", content = "payload")]
+pub enum UpdateEvent {
+    GroupInfo { chat_id: ChatId },
 }
 
 impl Node {
