@@ -715,7 +715,7 @@ async fn accepting_records_the_contact_once() {
             .filter(|body| {
                 matches!(
                     Payload::from_wire_bytes(role, &body.to_bytes()),
-                    Ok(Payload::DeviceGroup(DeviceGroupPayload::AddContact { .. }))
+                    Ok(Payload::DeviceGroup(DeviceGroupAction::AddContact { .. }))
                 )
             })
             .count();
@@ -786,7 +786,7 @@ async fn a_delete_for_me_applies_after_accepting() {
     wait_for_replayed(&bobbi, space).await;
 
     bobbi
-        .publish_device_group_raw(DeviceGroupPayload::DeleteForMe(DeleteForMePayload {
+        .publish_device_group_raw(DeviceGroupAction::DeleteForMe(DeleteForMePayload {
             chat: ChatRef::Direct(alice.device_id()),
             message,
         }))

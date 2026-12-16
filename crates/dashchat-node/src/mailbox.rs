@@ -105,7 +105,7 @@ mod tests {
         let body = Payload::Chat(ChatPayload::Message(content))
             .to_wire(TopicRole::Space(SpaceRole::GroupChat))
             .unwrap();
-        let bytes = p2panda_core::cbor::encode_cbor(&body).unwrap();
+        let bytes = body.to_bytes().unwrap();
         let hashes = super::media_blob_hashes(&bytes);
         assert_eq!(hashes, vec![media_hash]);
     }

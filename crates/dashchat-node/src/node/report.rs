@@ -1,10 +1,7 @@
 use aliased::Aliasing;
 use ed25519_dalek::SigningKey;
 
-use crate::{
-    AgentId, DeviceId, Payload,
-    payload::{DeviceGroupPayload, ReportContactPayload},
-};
+use crate::{AgentId, DeviceGroupAction, DeviceId, Payload, payload::ReportContactPayload};
 
 impl crate::Node {
     /// Report a contact to the shared infrastructure by sending a signed
@@ -13,7 +10,7 @@ impl crate::Node {
     /// reported ids and the current timestamp, so mailboxes can authenticate
     /// the reporter and reject replays.
     ///
-    /// When at least one mailbox accepts, a [`DeviceGroupPayload::ReportContact`]
+    /// When at least one mailbox accepts, a [`DeviceGroupAction::ReportContact`]
     /// operation naming the reported devices and the accepting mailboxes is
     /// published to the private device group topic, which is what the UI renders
     /// as a report bubble in the chat. Errors when no mailbox accepted, so the
@@ -38,7 +35,7 @@ impl crate::Node {
 
         self.publish(
             self.device_group_topic(),
-            Payload::DeviceGroup(DeviceGroupPayload::ReportContact(ReportContactPayload {
+            Payload::DeviceGroup(DeviceGroupAction::ReportContact(ReportContactPayload {
                 agent_id,
                 device_ids: device_ids.clone(),
                 mailbox_ids,

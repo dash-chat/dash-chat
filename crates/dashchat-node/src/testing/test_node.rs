@@ -15,7 +15,7 @@ use mailbox_client::MailboxClient;
 use crate::stores::{SpaceRole, TopicRole};
 
 use crate::{
-    AgentId, ChatId, DeviceGroupPayload, NodeConfig, Notification, Payload, Profile,
+    AgentId, ChatId, DeviceGroupAction, NodeConfig, Notification, Payload, Profile,
     ReportContactPayload,
     filesystem::Filesystem,
     mailbox::MailboxOperation,
@@ -184,7 +184,7 @@ impl TestNode {
             .await?
             .into_iter()
             .filter_map(|(_, payload)| match payload {
-                Some(Payload::DeviceGroup(DeviceGroupPayload::AddContact { agent_id, .. })) => {
+                Some(Payload::DeviceGroup(DeviceGroupAction::AddContact { agent_id, .. })) => {
                     Some(agent_id)
                 }
                 _ => None,
@@ -204,7 +204,7 @@ impl TestNode {
             .await?
             .into_iter()
             .filter_map(|(_, payload)| match payload {
-                Some(Payload::DeviceGroup(DeviceGroupPayload::ReportContact(report))) => {
+                Some(Payload::DeviceGroup(DeviceGroupAction::ReportContact(report))) => {
                     Some(report)
                 }
                 _ => None,
@@ -224,7 +224,7 @@ impl TestNode {
             .await?
             .into_iter()
             .filter_map(|(_, payload)| match payload {
-                Some(Payload::DeviceGroup(DeviceGroupPayload::RejectContactRequest(agent_id))) => {
+                Some(Payload::DeviceGroup(DeviceGroupAction::RejectContactRequest(agent_id))) => {
                     Some(agent_id)
                 }
                 _ => None,

@@ -585,7 +585,7 @@ mod tests {
         let log_id = LogId::from_topic(topic);
         let signing_key = p2panda::SigningKey::generate();
         let author = DeviceId::from(signing_key.verifying_key());
-        let payload = Payload::DeviceGroup(DeviceGroupPayload::SetProfile(Profile {
+        let payload = Payload::DeviceGroup(DeviceGroupAction::SetProfile(Profile {
             name: "Bobbi".into(),
             surname: None,
             avatar: None,
