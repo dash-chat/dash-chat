@@ -39,7 +39,7 @@ pub use error::{
     RemoveGroupMemberError, SendMessageError,
 };
 pub use id::*;
-pub use node::{Node, NodeConfig, Notification, OpNotification, SystemNotification};
+pub use node::{Node, NodeConfig, Notification, OpNotification, PreacceptOp, SystemNotification};
 pub use online_peers::OnlinePeers;
 pub use op_reference::{HashFnId, OpReference};
 pub use p2panda::SigningKey;

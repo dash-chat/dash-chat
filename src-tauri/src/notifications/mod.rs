@@ -723,11 +723,11 @@ mod tests {
     /// accepted, which the sync loop hands over unwrapped.
     async fn preaccept_payload(node: &TestNode, chat: ChatId, header: &Header) -> Payload {
         let ops = node.preaccept_chat_ops(chat).await.unwrap();
-        let (_, payload) = ops
+        let (_, op) = ops
             .into_iter()
-            .find(|(op, _)| op.hash() == header.hash())
+            .find(|(op_header, _)| op_header.hash() == header.hash())
             .unwrap();
-        Payload::Chat(payload.unwrap())
+        Payload::Chat(op.unwrap().payload)
     }
 
     async fn wait_until_member(node: &TestNode, chat: ChatId) {
