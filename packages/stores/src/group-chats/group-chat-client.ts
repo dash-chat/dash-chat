@@ -2,7 +2,7 @@ import { type UnsubscribeFunction } from 'emittery';
 
 import { SimplifiedOperation } from '../p2panda/simplified-types';
 import { AgentId, DeviceId } from '../p2panda/types';
-import { ChatId, GroupInfo, Payload } from '../types';
+import { ChatId, Payload } from '../types';
 import { invokeAfterSetup } from '../utils/invoke-after-setup';
 import { onSystemEvent } from '../utils/system-events';
 
@@ -31,8 +31,6 @@ export interface IGroupChatClient {
 	promoteToAdministrator(chatId: ChatId, member: AgentId): Promise<void>;
 	demoteFromAdministrator(chatId: ChatId, member: AgentId): Promise<void>;
 
-	setInfo(chatId: ChatId, info: GroupInfo): Promise<void>;
-
 	leaveGroup(chatId: ChatId): Promise<void>;
 	deleteGroup(): Promise<void>;
 }
@@ -53,9 +51,6 @@ export class GroupChatClient implements IGroupChatClient {
 		await invokeAfterSetup('remove_group_member', { chatId, agentId: member });
 	}
 
-	setInfo(chatId: ChatId, info: GroupInfo): Promise<void> {
-		return invokeAfterSetup('set_group_info', { chatId, info });
-	}
 	async promoteToAdministrator(chatId: ChatId, member: AgentId): Promise<void> {
 		await invokeAfterSetup('promote_group_member_to_admin', {
 			chatId,

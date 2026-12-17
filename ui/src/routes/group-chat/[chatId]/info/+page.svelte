@@ -3,6 +3,8 @@
 	import { m } from '$lib/paraglide/messages.js';
 
 	import { useReactivePromise, useReactiveValue } from '$lib/stores/use-signal';
+	import { createQuery } from '@tanstack/svelte-query';
+	import { groupInfoQuery } from 'dash-chat-queries';
 	import { getContext } from 'svelte';
 	import { goto } from '$app/navigation';
 	import type {
@@ -43,7 +45,7 @@
 	const chatsStore: ChatsStore = getContext('chats-store');
 	const groupChatStore = chatsStore.groupChats(chatId);
 
-	const info = useReactivePromise(groupChatStore.info);
+	const infoQuery = createQuery(() => groupInfoQuery(chatId));
 	const members = useReactivePromise(groupChatStore.allMembers);
 	const me = useReactivePromise(groupChatStore.me);
 
@@ -118,7 +120,8 @@
 </script>
 
 <Page data-testid="group-info-page">
-	{#await $info then info}
+	{#if infoQuery.isSuccess}
+		{@const info = infoQuery.data}
 		<Navbar
 			transparent={true}
 			titleClass="min-w-0 flex-1"
@@ -452,7 +455,7 @@
 				</DialogButton>
 			{/snippet}
 		</Dialog> -->
-	{/await}
+	{/if}
 </Page>
 
 <style>
