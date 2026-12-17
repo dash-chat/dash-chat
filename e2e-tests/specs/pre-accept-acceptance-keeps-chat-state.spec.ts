@@ -126,12 +126,64 @@ describe('Pre-accept: accepting leaves the requester’s chat as it was', () => 
 		await alice.directChatPage.messages.scrollBottom.waitForDisplayed();
 		const offset = await alice.directChatPage.scroll.scrollOffset();
 
+		// TEMPORARY DEBUG: record what changes in the list while Dave accepts.
+		await alice.execute(() => {
+			const w = window as Window & { __dbg?: string[] };
+			const log: string[] = [];
+			w.__dbg = log;
+			const list = document.querySelector(
+				'[data-testid="direct-chat-messages"]',
+			) as HTMLElement;
+			const inner = list.parentElement as HTMLElement;
+			const node = inner.parentElement as HTMLElement;
+			const describe = (n: Node): string => {
+				if (!(n instanceof Element))
+					return `#text(${n.textContent?.slice(0, 20)})`;
+				const h = n.getAttribute('data-message-hash');
+				return `${n.tagName}[${n.getAttribute('data-testid') ?? ''}|${h ? h.slice(0, 6) : ''}|${String(n.getAttribute('class') ?? '').slice(0, 40)}|${(n.textContent ?? '').replace(/\s+/g, ' ').slice(0, 30)}|h=${Math.round(n.getBoundingClientRect().height)}]`;
+			};
+			const state = () => {
+				const r = node.getBoundingClientRect();
+				const c = document.elementFromPoint(
+					r.left + r.width / 2,
+					r.top + r.height / 2,
+				);
+				return `t=${Math.round(performance.now())} st=${node.scrollTop} ih=${inner.getBoundingClientRect().height.toFixed(1)} nh=${r.height} center=${c ? describe(c) : 'none'} centerTop=${c ? Math.round(c.getBoundingClientRect().top) : ''}`;
+			};
+			log.push(
+				`INIT ${state()} innerIsScrollInner=${inner.className}|node=${node.className}`,
+			);
+			new MutationObserver(records => {
+				if (log.length > 600) return;
+				const parts = records.slice(0, 12).map(
+					rec =>
+						`${rec.type}@${describe(rec.target)} +[${Array.from(rec.addedNodes).map(describe).join(',')}] -[${Array.from(
+							rec.removedNodes,
+						)
+							.map(n =>
+								n instanceof Element
+									? `${n.tagName}|${(n.textContent ?? '').slice(0, 30)}`
+									: '#text',
+							)
+							.join(',')}]`,
+				);
+				log.push(`MO n=${records.length} ${state()} :: ${parts.join(' ;; ')}`);
+			}).observe(inner, { childList: true, subtree: true });
+			node.addEventListener('scroll', () => {
+				if (log.length <= 600) log.push(`SCROLL ${state()}`);
+			});
+		});
+
 		await acceptAndWaitForReplay(
 			dave,
 			SCROLLED_MESSAGES[SCROLLED_MESSAGES.length - 1],
 		);
 
 		await alice.pause(RENDER_SETTLE_WINDOW);
+		const debugLog = await alice.execute(
+			() => (window as Window & { __dbg?: string[] }).__dbg ?? [],
+		);
+		for (const line of debugLog) console.log(`SCROLLDBG ${line}`);
 		expect(await alice.directChatPage.scroll.scrollOffset()).toBe(offset);
 		expect(await alice.directChatPage.messages.scrollBottom.isDisplayed()).toBe(
 			true,
