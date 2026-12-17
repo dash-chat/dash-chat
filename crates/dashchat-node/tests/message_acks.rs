@@ -39,7 +39,7 @@ async fn ack_maps_authored_by(
         .await
         .unwrap()
     {
-        let Some(body) = op.body else { continue };
+        let Ok(Some(body)) = op.body else { continue };
         if let Ok(Payload::Chat(ChatPayload::MessageAck { acks })) = Payload::try_from_body(&body) {
             maps.push(acks);
         }
@@ -95,7 +95,7 @@ async fn direct_chat_message_is_acked() {
         .await
         .unwrap();
 
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
     let header = alice.send_message_raw(chat, "Hello".into()).await.unwrap();
 
     wait_for_delivered(&poll, &alice, chat, alice.device_id(), header.seq_num).await;
@@ -110,7 +110,7 @@ async fn direct_chat_message_is_acked() {
     assert_eq!(
         maps.last().unwrap().get(&alice.device_id()),
         Some(&AckedOp {
-            hash: header.hash(),
+            reference: alice.op_reference(chat, header.hash()).await.unwrap(),
             seq: header.seq_num,
         })
     );
@@ -120,7 +120,11 @@ async fn direct_chat_message_is_acked() {
 async fn acks_are_delta_encoded_and_never_cascade() {
     setup();
 
-    let poll = PollConfig::default();
+    // A loaded Windows runner takes over 10s for an ack to come back.
+    let poll = PollConfig {
+        poll_timeout: std::time::Duration::from_secs(30),
+        ..PollConfig::default()
+    };
     let mailbox = TestMailbox::from_env();
     let alice = make_node(&mailbox, "alice").await;
     let bobbi = make_node(&mailbox, "bobbi").await;
@@ -131,7 +135,7 @@ async fn acks_are_delta_encoded_and_never_cascade() {
         .await
         .unwrap();
 
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
 
     let m1 = alice.send_message_raw(chat, "one".into()).await.unwrap();
     wait_for_delivered(&poll, &alice, chat, alice.device_id(), m1.seq_num).await;
@@ -175,7 +179,7 @@ async fn acks_are_delta_encoded_and_never_cascade() {
                 .await
                 .unwrap()
             {
-                let Some(body) = op.body else { continue };
+                let Ok(Some(body)) = op.body else { continue };
                 if let Ok(Payload::Chat(ChatPayload::MessageAck { .. })) =
                     Payload::try_from_body(&body)
                 {
@@ -185,9 +189,13 @@ async fn acks_are_delta_encoded_and_never_cascade() {
         }
         hashes
     };
+    let mut ack_op_references = Vec::new();
+    for hash in ack_op_hashes {
+        ack_op_references.push(alice.op_reference(chat, hash).await.unwrap());
+    }
     for map in ack_maps_authored_by(&alice, chat, bobbi.device_id()).await {
         for acked in map.values() {
-            assert!(!ack_op_hashes.contains(&acked.hash));
+            assert!(!ack_op_references.contains(&acked.reference));
         }
     }
 }
@@ -216,28 +224,35 @@ async fn burst_of_messages_coalesces_into_few_acks() {
         .await
         .unwrap();
 
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
 
-    let mut last = None;
+    let mut headers = vec![];
     for i in 0..5 {
-        last = Some(
+        headers.push(
             alice
                 .send_message_raw(chat, format!("msg {i}").as_str().into())
                 .await
                 .unwrap(),
         );
     }
-    let last = last.unwrap();
+    let (first, last) = (&headers[0], &headers[4]);
 
     wait_for_delivered(&poll, &alice, chat, alice.device_id(), last.seq_num).await;
     tokio::time::sleep(Duration::from_secs(1)).await;
 
-    // The debounce coalesces the burst: far fewer acks than messages.
+    // The debounce coalesces the burst: far fewer acks than messages. The
+    // profile alice pushed into the chat when it was made has an ack of its own.
     let maps = ack_maps_authored_by(&alice, chat, bobbi.device_id()).await;
+    let burst_acks = maps
+        .iter()
+        .filter(|acks| {
+            acks.get(&alice.device_id())
+                .is_some_and(|op| op.seq >= first.seq_num)
+        })
+        .count();
     assert!(
-        maps.len() <= 2,
-        "expected at most 2 acks for a 5-message burst, got {}",
-        maps.len()
+        burst_acks <= 2,
+        "expected at most 2 acks for a 5-message burst, got {burst_acks}: {maps:?}"
     );
 }
 
@@ -257,7 +272,7 @@ async fn group_chat_messages_are_acked_by_members() {
         .unwrap();
 
     let chat_id = alice
-        .create_group(maplit::btreemap! {
+        .create_chat_group(maplit::btreemap! {
             *bobbi.device_id() => p2panda_auth::Access::manage(),
         })
         .await
@@ -300,7 +315,7 @@ async fn ack_is_published_after_restart_when_debounce_never_fired() {
         .await
         .unwrap();
 
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
     let header = alice.send_message_raw(chat, "Hello".into()).await.unwrap();
 
     // Wait until bobbi has fully processed the message (the projection's
@@ -335,7 +350,7 @@ async fn ack_is_published_after_restart_when_debounce_never_fired() {
             .unwrap()
             .get(&alice.device_id()),
         Some(&AckedOp {
-            hash: header.hash(),
+            reference: alice.op_reference(chat, header.hash()).await.unwrap(),
             seq: header.seq_num,
         })
     );
@@ -363,7 +378,7 @@ async fn acks_flow_without_p2p() {
         .await
         .unwrap();
 
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
     let header = alice.send_message_raw(chat, "Hello".into()).await.unwrap();
 
     wait_for_delivered(&poll, &alice, chat, alice.device_id(), header.seq_num).await;
@@ -397,19 +412,27 @@ async fn blocked_author_is_not_acked() {
     .await
     .unwrap();
 
-    let chat = alice.direct_chat_with(&bobbi);
-    alice.send_message_raw(chat, "Hello?".into()).await.unwrap();
+    let chat = alice.direct_chat_with(&bobbi).await;
+    let header = alice.send_message_raw(chat, "Hello?".into()).await.unwrap();
 
-    // Give several debounce windows; no ack from bobbi may appear.
+    // Give several debounce windows; the profile alice pushed into the chat
+    // when it was made was acked before the block, but nothing after it may be.
     tokio::time::sleep(Duration::from_secs(3)).await;
+    let acked = ack_maps_authored_by(&bobbi, chat, bobbi.device_id()).await;
     assert!(
-        ack_maps_authored_by(&bobbi, chat, bobbi.device_id())
-            .await
-            .is_empty()
+        acked.iter().all(|acks| {
+            acks.get(&alice.device_id())
+                .is_none_or(|op| op.seq < header.seq_num)
+        }),
+        "{acked:?}"
     );
 }
 
+/// TODO: pre-accept: the spec for pre-accept messaging. The code owner only
+/// takes part in the requester's space once they accept, so this cannot run
+/// until pre-accept messages are possible again; un-ignore it then.
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "TODO: pre-accept: the code owner does not take part in the direct chat space before accepting"]
 async fn direct_chat_is_not_acked_until_contact_accepted() {
     setup();
 
@@ -421,7 +444,7 @@ async fn direct_chat_is_not_acked_until_contact_accepted() {
     let qr = alice.create_add_contact_qr_code().await.unwrap();
     bobbi.add_contact(qr).await.unwrap();
 
-    let chat = bobbi.direct_chat_with(&alice);
+    let chat = bobbi.direct_chat_with(&alice).await;
     let header = bobbi
         .send_message_raw(chat, "Hello before accept".into())
         .await

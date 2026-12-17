@@ -53,4 +53,9 @@ async function exchangePair(agent1: Agent, agent2: Agent): Promise<void> {
 	await agent1.directChatPage.ready();
 	await agent2.addContactPage.enterAddContactLink(link1);
 	await agent2.directChatPage.ready();
+	// Attachments stay disabled until the request is accepted, which reaches
+	// agent1 a moment after agent2 adds it back.
+	for (const agent of [agent1, agent2]) {
+		await agent.directChatPage.composer.attachMenuTrigger.waitForExist();
+	}
 }

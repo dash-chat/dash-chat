@@ -1,8 +1,6 @@
 use dashchat_utils::SeqNum;
-use p2panda::groups::GroupsArgs;
+use p2panda::Hash;
 use p2panda::operation::Header;
-use p2panda::{Hash, VerifyingKey};
-use p2panda_auth::group::GroupAction;
 use p2panda_core::Body;
 use p2panda_core::cbor::{DecodeError, EncodeError, decode_cbor, encode_cbor};
 use serde::{Deserialize, Serialize};
@@ -11,11 +9,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::chat::ChatId;
 use crate::topic::{Topic, kind};
-use crate::{AgentId, AsBody, Cbor, ChatMessageContent, ChatReaction, DeviceId};
+use crate::{
+    AgentId, AsBody, Cbor, ChatMessageContent, ChatReaction, DeviceId, OpReference, Sealed,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
     pub name: String,
+
     #[serde(default)]
     pub surname: Option<String>,
     pub avatar: Option<String>,
@@ -34,33 +35,66 @@ impl Profile {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", content = "payload")]
-pub enum AnnouncementsPayload {
-    SetProfile(Profile),
-}
+/// What travels on an inbox topic: an [`InboxPlaintext`] only its sender and
+/// the device it is addressed to can read. Inboxes are not spaces, so nothing
+/// else encrypts them.
+pub type InboxPayload = Sealed<InboxPlaintext>;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
-pub enum InboxPayload {
+pub enum InboxPlaintext {
     /// Invites the recipient to add the sender as a contact. `reply_topic` is a
     /// private inbox the sender created for this exchange; the recipient sends
     /// its `ContactRequestAccept` there rather than on the (possibly shared)
     /// advertised inbox, so other scanners of the same QR code never see it.
     /// `agent_id` is the sender's agent id; the recipient records it against the
-    /// op author (device_pubkey)
+    /// op author (device_pubkey). No space exists for the direct chat yet: the
+    /// recipient creates it when accepting. Until then the chat goes by
+    /// [`crate::pending_direct_chat_id`]. The request stands until
+    /// `expires_at`, in microseconds like an operation's timestamp. If the
+    /// recipient writes a request back by then, the two cross: one of the
+    /// two accepts the other's without being asked, see
+    /// `ContactRequestAccept`.
     ContactRequest {
         profile: Profile,
+        /// The sender's spaces key bundle. It has to travel here: p2panda only
+        /// links a member's own key bundle log to us after a shared space
+        /// operation, and we need the bundle before we can create one.
+        keybundle: p2panda::spaces::Member,
         agent_id: AgentId,
         reply_topic: Topic<kind::Inbox>,
+        expires_at: u64,
     },
     /// Sent by the inbox owner back to the scanner over the scanner's private
     /// reply topic, carrying the owner's profile so the scanner learns it
-    /// immediately rather than waiting for announcements sync. `agent_id` is the
+    /// immediately rather than waiting for chat sync. `agent_id` is the
     /// owner's agent id; the scanner records it against the op author
     /// (device_pubkey), a step toward dropping `agent_id` from the QR code.
-    ContactRequestAccept { profile: Profile, agent_id: AgentId },
+    /// `direct_chat_id` is the space the owner created for their direct chat
+    /// with the scanner, with both of them in it.
+    ///
+    /// This is the one message that accepts a contact request. When each of
+    /// the two requested the other, one of them still sends it, in answer to
+    /// the other's request, and nothing answers their own.
+    ContactRequestAccept {
+        profile: Profile,
+        keybundle: p2panda::spaces::Member,
+        agent_id: AgentId,
+        direct_chat_id: ChatId,
+    },
+    /// A chat operation written into a direct chat before its contact request
+    /// was accepted. It lives in the sender's preaccept log of the recipient's
+    /// inbox (see [`crate::topic::preaccept_log_path`]), since the chat has no
+    /// space yet.
+    Preaccept {
+        /// The [`Payload::Chat`] exactly as the sender encoded it, so that it
+        /// keeps its [`OpReference`] once republished into the space.
+        #[serde(with = "serde_bytes")]
+        payload: Vec<u8>,
+    },
 }
+
+impl Cbor for InboxPlaintext {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupInfo {
@@ -95,41 +129,46 @@ pub enum ChatPayload {
 
     /// Edits the text content of a previously-sent message.
     ///
-    /// `edit_hash` refers to the operation being edited, which must be either a
+    /// `target` refers to the operation being edited, which must be either a
     /// `Message` or another `EditMessage` (edits can be chained). Only the text
     /// is editable — media attachments on the original message are preserved and
     /// cannot be changed. Edits must form a linear chain: an edit cannot target
     /// a message which already has another edit pointing at it.
     EditMessage {
         message: String,
-        edit_hash: Hash,
+        target: OpReference,
     },
 
     /// Deletes a previously-sent message for everyone.
     ///
-    /// `hashes` is the complete edit chain of the message being deleted: the
+    /// `targets` is the complete edit chain of the message being deleted: the
     /// original `Message` operation plus every `EditMessage` in its chain (a
-    /// single hash when the message was never edited). Processing a delete
+    /// single reference when the message was never edited). Processing a delete
     /// tombstones every referenced operation so its payload is dropped and
     /// never stored or synced again. Deletes are validated on both sides; see
     /// [`DeleteError`](crate::chat::DeleteError).
     DeleteMessage {
-        hashes: BTreeSet<Hash>,
+        targets: BTreeSet<OpReference>,
     },
 
     Reaction(ChatReaction),
 
     GroupInfo(GroupInfo),
 
+    /// The author's current profile, published into every chat they are in
+    /// so that it reaches exactly the people who can already see their
+    /// messages. The profile belongs to the author's agent; the latest by
+    /// operation timestamp across all chats and devices wins.
+    SetProfile(Profile),
+
     /// Used to tell other group members about agents they may not know about
-    /// (typically because they aren't contacts), so they can subscribe to those
-    /// agents' announcements topics and see their profiles. The inviter publishes
-    /// this on behalf of any agents they add, since a newly-added member may be
-    /// offline and can't announce themselves until they come online.
+    /// (typically because they aren't contacts), so they can attribute those
+    /// agents' profiles and messages to them. The inviter publishes this on
+    /// behalf of any agents they add, since a newly-added member may be offline
+    /// and can't introduce themselves until they come online.
     ///
     /// The mapping is from each member's device_id (which is what appears in the
-    /// group's auth extensions) to its agent_id (which identifies the
-    /// announcements topic to subscribe to).
+    /// group's auth extensions) to its agent_id.
     ///
     /// TODO: this will be unnecessary once device groups are implemented,
     /// because AgentIds will be added to groups directly, so everyone will already know
@@ -156,19 +195,45 @@ pub enum ChatPayload {
     },
 }
 
+impl ChatPayload {
+    /// Whether someone may write this to us before the contact request
+    /// between us is accepted: what a person writes in a chat, and nothing
+    /// that makes the reader join, fetch or record something.
+    pub fn allowed_before_accept(&self) -> bool {
+        matches!(
+            self,
+            Self::Message(_)
+                | Self::EditMessage { .. }
+                | Self::DeleteMessage { .. }
+                | Self::Reaction(_)
+        )
+    }
+}
+
 /// An entry in a [`ChatPayload::MessageAck`] map. `seq` duplicates the
 /// referenced operation's seq_num so receivers can do coverage checks without
-/// resolving `hash` against a log they may not have fully synced yet.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// resolving `reference` against a log they may not have fully synced yet.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AckedOp {
-    pub hash: Hash,
+    pub reference: OpReference,
     pub seq: SeqNum,
+}
+
+/// The chat an operation in our device group is about. A direct chat is
+/// named by the device it is with, which is known before its contact request
+/// is accepted, stays the same afterwards and is the same on each of our
+/// devices.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "type", content = "payload")]
+pub enum ChatRef {
+    Direct(DeviceId),
+    Group(ChatId),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ReadMessagesPayload {
-    pub chat_id: ChatId,
-    pub message_hashes: Vec<Hash>,
+    pub chat: ChatRef,
+    pub messages: Vec<OpReference>,
 }
 
 /// Deletes a previously-sent message only for the author's own device group.
@@ -176,22 +241,22 @@ pub struct ReadMessagesPayload {
 /// Unlike `DeleteMessage` (delete for everyone), this lives in the private
 /// device group topic, so it is only ever seen by the author's own devices and
 /// syncs the deletion between them. It names the *original* message
-/// (`message_hash`), not the whole edit chain as `DeleteMessage` does: a
+/// (`message`), not the whole edit chain as `DeleteMessage` does: a
 /// delete-for-me may target another author's message, who can keep editing it
-/// afterwards, so no hash set captured at delete time stays complete. Instead
+/// afterwards, so no set captured at delete time stays complete. Instead
 /// the receiver tombstones the named operation and walks its edits forward, and
 /// any edit arriving afterwards is tombstoned transitively.
 /// [`Node::delete_message_for_me`](crate::Node::delete_message_for_me) resolves
-/// whatever hash the caller names back to the root, falling back to that raw
-/// hash only when the op is unknown locally — in which case it has no chain to
-/// belong to yet. `chat_id` identifies the chat topic
+/// whatever hash the caller names back to the root, falling back to the named
+/// operation only when its body is already gone — in which case it has no
+/// chain left to walk. `chat` identifies the chat
 /// the message lives in, since the delete itself is stored in a different
 /// topic. Processing never scrubs the shared chat mailbox — the message remains
 /// visible to the other chat participants.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DeleteForMePayload {
-    pub chat_id: ChatId,
-    pub message_hash: Hash,
+    pub chat: ChatRef,
+    pub message: OpReference,
 }
 
 /// Recorded by the scanner the moment it sends a contact request, before it
@@ -211,9 +276,16 @@ pub struct PendingContactRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum DeviceGroupPayload {
+    /// My own profile, the record of truth that my devices share. The copies
+    /// in [`ChatPayload::SetProfile`] are how it reaches other people.
+    SetProfile(Profile),
     AddContact {
         agent_id: AgentId,
         direct_chat_topic_id: ChatId,
+        /// The contact's device that the direct chat is with, so the marker
+        /// says whose chat `direct_chat_topic_id` is whatever was replayed
+        /// before it.
+        device_pubkey: DeviceId,
     },
     PendingContactRequest(PendingContactRequest),
     RejectContactRequest(AgentId),
@@ -244,9 +316,6 @@ pub struct ReportContactPayload {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "payload")]
 pub enum Payload {
-    /// Pushing data out to my contacts.
-    Announcements(AnnouncementsPayload),
-
     /// Data sent to someone who is not your contact
     Inbox(InboxPayload),
 
@@ -256,29 +325,28 @@ pub enum Payload {
     /// Data only seen within your private device group.
     /// No other person sees these.
     DeviceGroup(DeviceGroupPayload),
-
-    // @TODO: this will be removed once spaces is integrated into p2panda node as they will move
-    // onto the provided extension type.
-    /// Groups control message.
-    GroupControl(GroupsArgs),
-}
-
-impl Payload {
-    pub fn group_control(
-        group_id: ChatId,
-        action: GroupAction<VerifyingKey, ()>,
-        dependencies: Vec<Hash>,
-    ) -> anyhow::Result<Self> {
-        Ok(Payload::GroupControl(GroupsArgs {
-            group_id: group_id.to_group_pubkey()?,
-            action,
-            dependencies,
-        }))
-    }
 }
 
 impl Cbor for Payload {}
 impl AsBody for Payload {}
+
+impl From<InboxPayload> for Payload {
+    fn from(payload: InboxPayload) -> Self {
+        Payload::Inbox(payload)
+    }
+}
+
+impl From<ChatPayload> for Payload {
+    fn from(payload: ChatPayload) -> Self {
+        Payload::Chat(payload)
+    }
+}
+
+impl From<DeviceGroupPayload> for Payload {
+    fn from(payload: DeviceGroupPayload) -> Self {
+        Payload::DeviceGroup(payload)
+    }
+}
 
 pub fn encode_gossip_message(header: &Header, body: Option<&Body>) -> Result<Vec<u8>, EncodeError> {
     encode_cbor(&(header.encode(), body.map(|body| body.to_bytes())))

@@ -72,6 +72,7 @@ export class Messages extends TestHelper {
 	readonly unreadDivider;
 	voicePlayButton = this.el(tid('voice-play-button'));
 	scrollBottom = this.el(tid('chat-scroll-bottom'));
+	spotlightBackdrop = this.el(tid('spotlight-backdrop'));
 	unreadBadge = this.el(tid('chat-unread-badge'));
 	/** The photo viewer opened by clicking a photo in this message list. */
 	lightbox = new Lightbox(this.agent);
@@ -79,6 +80,14 @@ export class Messages extends TestHelper {
 	/** The system message of `kind` rendered in this message list. */
 	systemMessage(kind: SystemMessageKind) {
 		return this.el(`${this.messagesSelector} ${tid(`system-message-${kind}`)}`);
+	}
+
+	/** The text of every system message of `kind`, in display order. */
+	async systemMessageTexts(kind: SystemMessageKind): Promise<string[]> {
+		const els = await this.agent.$$(
+			`${this.messagesSelector} ${tid(`system-message-${kind}`)}`,
+		);
+		return els.map(el => el.getText());
 	}
 
 	/** Read the data-status of the most recent message-status indicator. */
@@ -263,6 +272,11 @@ export class Messages extends TestHelper {
 			},
 			{ timeout, timeoutMsg: `Message "${text}" not found` },
 		);
+		// The app marks a message read only once it has been painted, so a caller
+		// that leaves the chat right after this must not get ahead of the paint.
+		await this.agent.executeAsync((done: () => void) => {
+			void window.__test.nextPaint().then(done);
+		});
 		return message!;
 	}
 

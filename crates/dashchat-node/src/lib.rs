@@ -1,3 +1,4 @@
+pub mod blob_crypto;
 pub mod blob_sync;
 mod chat;
 mod contact;
@@ -7,6 +8,7 @@ mod header_serde;
 mod network_change_notifier;
 pub mod node;
 mod payload;
+mod sealed;
 pub mod stores;
 mod sync;
 pub mod topic;
@@ -14,7 +16,9 @@ pub mod util;
 
 mod id;
 pub mod mailbox;
+pub mod membership;
 mod online_peers;
+mod op_reference;
 
 pub mod compat;
 #[cfg(feature = "testing")]
@@ -35,11 +39,13 @@ pub use error::{
     RemoveGroupMemberError, SendMessageError,
 };
 pub use id::*;
-pub use node::{Node, NodeConfig, Notification, OpNotification, SystemNotification};
+pub use node::{Node, NodeConfig, Notification, OpNotification, PreacceptOp, SystemNotification};
 pub use online_peers::OnlinePeers;
+pub use op_reference::{HashFnId, OpReference};
 pub use p2panda::SigningKey;
 pub use p2panda_spaces::ActorId;
 pub use payload::*;
+pub use sealed::{SealContext, SealError, Sealed};
 pub use topic::{Topic, TopicId};
 
 pub trait Cbor: serde::Serialize + serde::de::DeserializeOwned {

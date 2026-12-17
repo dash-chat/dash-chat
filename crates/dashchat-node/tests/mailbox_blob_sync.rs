@@ -103,7 +103,7 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
         .await
         .unwrap();
 
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
     let bobbi_agent_id = bobbi.agent_id();
 
     // Bobbi goes offline before any media exists.
@@ -290,7 +290,7 @@ async fn mailbox_gains_blob_without_needing_to_fetch_it() {
         .initiate_and_establish_contact(&bobbi)
         .await
         .unwrap();
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
 
     // Bobbi goes offline before any media exists.
     bobbi.shutdown().await;
@@ -373,8 +373,7 @@ async fn mailbox_gains_blob_without_needing_to_fetch_it() {
 /// to its p2panda address book.
 ///
 /// This exercises the full client-side wiring added for mailbox dialability:
-/// `Node::insert_peer_addr` → the `RegisterPeerAddr` actor command → the
-/// p2panda `Node::insert_node_addr` → `AddressBook::insert_node_info`. Without
+/// `Node::insert_peer_addr` through to `AddressBook::insert_node_info`. Without
 /// this path the iroh blob downloader can't reach a peer by its EndpointId.
 /// We feed it a real `EndpointAddr` (the host node's own) and assert the insert
 /// succeeds end-to-end.

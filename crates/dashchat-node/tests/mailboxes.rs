@@ -44,7 +44,7 @@ async fn mailbox_late_join() {
     //     .await
     //     .unwrap();
 
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
     alice.send_message_raw(chat, "Hello".into()).await.unwrap();
 
     // Introduce delay to let the first message be stored and force missing synchronization with the second one
@@ -124,7 +124,7 @@ async fn test_mailbox_restart_relay() {
 
     alice.behavior().accept_next_contact().await.unwrap();
 
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
 
     alice
         .send_message_raw(chat, "Hello 1".into())
@@ -179,7 +179,7 @@ async fn test_mailbox_restart_relay() {
 
     // === Phase 3: Post-restart — send more messages and verify all are received ===
 
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
 
     alice
         .send_message_raw(chat, "Hello 3".into())
@@ -270,7 +270,7 @@ async fn own_operations_reach_the_mailbox_without_waiting_for_a_poll() {
     let mailbox = TestMailbox::from_env();
     let alice = TestNode::new(config, "alice").await;
     let chat = alice
-        .create_group(std::collections::BTreeMap::new())
+        .create_chat_group(std::collections::BTreeMap::new())
         .await
         .unwrap();
 
@@ -297,10 +297,14 @@ async fn own_operations_reach_the_mailbox_without_waiting_for_a_poll() {
         .await
         .unwrap();
 
+    let alice_log = Log::new(
+        alice.device_id(),
+        dashchat_node::topic::application_log_id(*chat),
+    );
     let synced_before_send = alice
         .mailboxes
         .operation_tracker()
-        .get_synced(&mailbox_id, &chat, &alice.device_id())
+        .get_synced(&mailbox_id, &chat, &alice_log)
         .await
         .unwrap();
 
@@ -311,7 +315,7 @@ async fn own_operations_reach_the_mailbox_without_waiting_for_a_poll() {
             let synced = alice
                 .mailboxes
                 .operation_tracker()
-                .get_synced(&mailbox_id, &chat, &alice.device_id())
+                .get_synced(&mailbox_id, &chat, &alice_log)
                 .await
                 .unwrap();
             (synced > synced_before_send)

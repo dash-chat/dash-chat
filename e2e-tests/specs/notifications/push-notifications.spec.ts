@@ -86,7 +86,9 @@ describe('Push notifications (real device, end-to-end)', () => {
 		const preAcceptMessage = `hi PUSH_PREACCEPT_${Date.now()}`;
 		await sender.directChatPage.composer.sendMessage(preAcceptMessage);
 		await receiver.pause(15_000);
-		await expect(notifications).not.toHaveDelivered({ body: preAcceptMessage });
+		await expect(notifications).not.toHaveDelivered({
+			body: preAcceptMessage,
+		});
 
 		// Tap by the title: OEM shades (MIUI) render only the title while the
 		// notification is collapsed, so the body text is not a tappable anchor.

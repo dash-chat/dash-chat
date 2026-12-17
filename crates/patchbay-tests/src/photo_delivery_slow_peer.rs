@@ -30,7 +30,7 @@ async fn photo_arrives_once_it_is_on_the_mailbox_though_the_sender_is_far() -> a
         .behavior()
         .initiate_and_establish_contact(&bobbi)
         .await?;
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
 
     let sent = Instant::now();
     alice

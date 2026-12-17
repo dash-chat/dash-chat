@@ -37,8 +37,11 @@ export interface IContactsClient {
 		handler: (agents: Record<DeviceId, AgentId>) => void,
 	): UnsubscribeFunction;
 
-	// The direct-chat topic id shared with the peer device.
-	directChatId(devicePubkey: DeviceId): Promise<ChatId>;
+	/** A newer profile arrived; `agentId` is undefined while the publishing
+	 * device's agent is unknown. */
+	onProfileChanged(
+		handler: (agentId: AgentId | undefined) => void,
+	): UnsubscribeFunction;
 
 	// Sets the profile for this user
 	setProfile(profile: Profile): Promise<void>;
@@ -61,7 +64,9 @@ export interface IContactsClient {
 	addContact(code: string): Promise<AddContactResult>;
 
 	// Accept an incoming contact request
-	acceptContact(agentId: AgentId): Promise<void>;
+	/** Accepts the contact request of `agentId`, returning the id their
+	 * direct chat goes by from then on. */
+	acceptContact(agentId: AgentId): Promise<ChatId>;
 
 	// Block a contact
 	blockContact(agentId: AgentId): Promise<void>;
@@ -117,8 +122,12 @@ export class ContactsClient implements IContactsClient {
 		);
 	}
 
-	directChatId(devicePubkey: DeviceId): Promise<ChatId> {
-		return invokeAfterSetup('direct_chat_id', { peer: devicePubkey });
+	onProfileChanged(
+		handler: (agentId: AgentId | undefined) => void,
+	): UnsubscribeFunction {
+		return onSystemEvent('ProfileChanged', event =>
+			handler(event.payload.agent_id ?? undefined),
+		);
 	}
 
 	async setProfile(profile: Profile): Promise<void> {
@@ -147,8 +156,8 @@ export class ContactsClient implements IContactsClient {
 		return invokeAfterSetup('add_contact', { contactCode });
 	}
 
-	async acceptContact(agentId: AgentId): Promise<void> {
-		await invokeAfterSetup('accept_contact', { agentId });
+	async acceptContact(agentId: AgentId): Promise<ChatId> {
+		return await invokeAfterSetup('accept_contact', { agentId });
 	}
 
 	async blockContact(agentId: AgentId): Promise<void> {

@@ -17,27 +17,58 @@ use crate::{
 const PRIVATE_KEY_KEY: &str = "private_key";
 const IDENTITY_SECRET_KEY: &str = "identity_secret";
 const AGENT_ID_KEY: &str = "agent_id";
+const DEVICE_GROUP_TOPIC_KEY: &str = "device_group_topic";
 
 /// Distinguishes the roles an inbox topic can play for this node.
+///
+/// Through a normal flow between Alice and Bob, the roles show
+/// up in the following order:
+///
+/// - Alice creates a QR code for inbox X as role `Advertised`
+/// - Bob scans, then:
+///     - Bob creates inbox Y as role `Reply`
+///     - Bob publishes ContactRequest (declaring Y) to X
+///     - Bob registers X as role `Requested`
+/// - Alice receives ContactRequest on X
+/// - Alice accepts the request (either via UI or mutual request) and:
+///     - Alice creates the direct chat space S, with herself and Bob in it
+///     - Alice publishes ContactRequestAccept (declaring S) to Y
+///     - Alice registers Y as role `Accepted`
+/// - Bob receives ContactRequestAccept on Y and subscribes to S, finishing
+///   contact request flow
+/// - Bob drops X
+///
+/// If Alice also scanned Bob's code before accepting, the two requests cross.
+/// One of the two then accepts the other's request as above without a tap in
+/// the UI, and their own request stays unanswered.
+///
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
 #[repr(i64)]
 enum InboxRole {
     /// An inbox we advertise in our QR code and receive contact requests on.
+    ///
+    /// The QR creator's own inbox.
     Advertised = 0,
     /// A private inbox we minted while scanning someone's QR, used only to
     /// receive their `ContactRequestAccept`. Never pruned: a late acceptance —
     /// possibly of an older request, after a re-scan — is matched by topic
     /// whatever its expiry, so pruning one would strand that request.
+    ///
+    /// The QR scanner's own inbox.
     Reply = 1,
     /// A requester's private reply inbox that we published our
     /// `ContactRequestAccept` into. Kept subscribed across restarts until the
     /// code expires, so a requester that only reaches us directly can still
     /// sync it from us.
+    ///
+    /// The QR creator's subscription to the scanner's inbox.
     Accepted = 2,
     /// The advertised inbox of a device whose QR we scanned, where our
     /// `ContactRequest` lives. Restored at startup until they become a contact
     /// or the code expires, so a request that didn't sync before a restart still
     /// reaches them.
+    ///
+    /// The QR scanner's subscription to the creator's inbox.
     Requested = 3,
 }
 
@@ -46,7 +77,7 @@ const MIGRATIONS: &[&str] = &[
         key TEXT PRIMARY KEY,
         value BLOB NOT NULL
     )",
-    "CREATE TABLE IF NOT EXISTS subscribed_topics (
+    "CREATE TABLE IF NOT EXISTS subscribed_spaces (
         topic_id BLOB PRIMARY KEY
     )",
     "CREATE TABLE IF NOT EXISTS active_inboxes (
@@ -152,30 +183,54 @@ impl LocalStore {
         })
     }
 
-    pub async fn subscribed_topics(&self) -> anyhow::Result<BTreeSet<TopicId>> {
+    pub async fn subscribed_spaces(&self) -> anyhow::Result<BTreeSet<TopicId>> {
         let rows: Vec<(Topic<kind::Untyped>,)> =
-            sqlx::query_as("SELECT topic_id FROM subscribed_topics")
+            sqlx::query_as("SELECT topic_id FROM subscribed_spaces")
                 .fetch_all(&self.pool)
                 .await?;
         Ok(rows.into_iter().map(|(id,)| *id).collect())
     }
 
-    pub async fn register_topic_as_subscribed<K: AutoRegisteredTopic>(
+    /// Whether we subscribed to `topic` as a space rather than a plain stream.
+    // TODO: consider newtypes/marker types for topics, moving this into the type system.
+    pub async fn is_space(&self, topic: TopicId) -> anyhow::Result<bool> {
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT 1 FROM subscribed_spaces WHERE topic_id = ?")
+                .bind(topic.as_bytes().to_vec())
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.is_some())
+    }
+
+    /// Record that this node participates in a space, so startup rejoins it.
+    ///
+    /// Contract of a row: startup joins the topic (`Node::initialize_space`) and never
+    /// creates it. A row written by a create means p2panda already holds the space; a
+    /// row written by a join may precede the space's control messages, which p2panda
+    /// allows. No further setup is needed for a space with a row.
+    ///
+    /// This store and p2panda's store are separate SQLite databases, so no transaction
+    /// spans both. A join (`Node::register_and_join_space`) writes the row first and is
+    /// safe to repeat after a failure at any step. A create
+    /// (`Node::create_and_register_space`) writes it after p2panda made the space.
+    pub async fn register_space_as_subscribed<K: AutoRegisteredTopic>(
         &self,
         topic: Topic<K>,
     ) -> anyhow::Result<()> {
-        sqlx::query("INSERT OR IGNORE INTO subscribed_topics (topic_id) VALUES (?)")
+        sqlx::query("INSERT OR IGNORE INTO subscribed_spaces (topic_id) VALUES (?)")
             .bind(topic.to_vec())
             .execute(&self.pool)
             .await?;
         Ok(())
     }
 
+    /// Reads pick a topic's message log by its row (`Node::app_message_log_id`), so
+    /// without it the topic's messages are no longer found.
     pub async fn register_topic_as_unsubscribed<K: AutoRegisteredTopic>(
         &self,
         topic: Topic<K>,
     ) -> anyhow::Result<()> {
-        sqlx::query("DELETE FROM subscribed_topics WHERE topic_id = ?")
+        sqlx::query("DELETE FROM subscribed_spaces WHERE topic_id = ?")
             .bind(topic.to_vec())
             .execute(&self.pool)
             .await?;
@@ -213,6 +268,35 @@ impl LocalStore {
         let (bytes,) = row.ok_or_else(|| anyhow::anyhow!("Agent ID field not found"))?;
         let arr: [u8; 32] = bytes32(bytes, "identity.agent_id")?;
         Ok(AgentId::from(crate::ActorId::from_bytes(&arr)?))
+    }
+
+    /// The space holding this node's private device group, once it has been created.
+    pub async fn device_group_topic(&self) -> anyhow::Result<Option<DeviceGroupId>> {
+        let row: Option<(Vec<u8>,)> = sqlx::query_as("SELECT value FROM identity WHERE key = ?")
+            .bind(DEVICE_GROUP_TOPIC_KEY)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some((bytes,)) = row else {
+            return Ok(None);
+        };
+        let arr = bytes32(bytes, "identity.device_group_topic")?;
+        Ok(Some(DeviceGroupId::new(arr)))
+    }
+
+    /// Keep `topic` as the device group's space unless one is kept already,
+    /// and return the one that is.
+    pub async fn set_device_group_topic(
+        &self,
+        topic: DeviceGroupId,
+    ) -> anyhow::Result<DeviceGroupId> {
+        sqlx::query("INSERT OR IGNORE INTO identity (key, value) VALUES (?, ?)")
+            .bind(DEVICE_GROUP_TOPIC_KEY)
+            .bind(topic.to_vec())
+            .execute(&self.pool)
+            .await?;
+        self.device_group_topic()
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("the device group topic was not stored"))
     }
 
     /// Inbox topics this node created and advertises via its QR code.

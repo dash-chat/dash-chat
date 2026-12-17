@@ -31,6 +31,7 @@ import {
 	newReal,
 	openChatByTitle,
 	parkHub,
+	readDeviceId,
 	readNotificationTexts,
 } from './agents';
 import { expectNotifications } from './checks';
@@ -186,6 +187,7 @@ export class Fuzzer {
 		await this.setUp(this.agents);
 		for (const sa of this.real.agents) {
 			sa.notificationTexts = await readNotificationTexts(sa);
+			sa.deviceId = await readDeviceId(sa);
 		}
 		// A spec that took the mailbox down before preparing gets a model whose
 		// cloud is already unreachable, and a rebuild has to read it afresh.

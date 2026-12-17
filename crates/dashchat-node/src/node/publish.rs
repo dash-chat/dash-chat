@@ -5,18 +5,43 @@ use crate::topic::TopicKind;
 use super::*;
 
 impl Node {
-    #[tracing::instrument(skip_all, fields(me=?self.device_id().aliased()))]
     pub(super) async fn publish<K: TopicKind>(
         &self,
         topic: Topic<K>,
         payload: impl Into<Payload>,
         _alias: Option<&str>,
     ) -> Result<Header, anyhow::Error> {
-        let (reply_tx, reply_rx) = oneshot::channel();
+        self.publish_at(topic, None, payload.into()).await
+    }
 
-        // Construct a node actor command.
-        let payload: Payload = payload.into();
+    /// Publish into the sub-log at `path` of an inbox topic instead of the
+    /// topic's own log.
+    pub(super) async fn publish_to_path(
+        &self,
+        topic: Topic<kind::Inbox>,
+        path: &str,
+        payload: impl Into<Payload>,
+    ) -> Result<Header, anyhow::Error> {
+        self.publish_at(topic, Some(path), payload.into()).await
+    }
 
+    /// Publish a contact request or its acceptance on an inbox topic.
+    pub(super) async fn publish_contact_exchange(
+        &self,
+        topic: Topic<kind::Inbox>,
+        sealed: Sealed<InboxPlaintext>,
+    ) -> Result<Header, anyhow::Error> {
+        self.publish_to_path(topic, crate::topic::CONTACT_REQUESTS_LOG_PATH, sealed)
+            .await
+    }
+
+    #[tracing::instrument(skip_all, fields(me=?self.device_id().aliased()))]
+    async fn publish_at<K: TopicKind>(
+        &self,
+        topic: Topic<K>,
+        path: Option<&str>,
+        payload: Payload,
+    ) -> Result<Header, anyhow::Error> {
         // A read-only node (the push extension) must never land here: what it
         // publishes under the shared key the running app never processes.
         if self.config.read_only {
@@ -25,39 +50,59 @@ impl Node {
 
         debug!(topic = ?topic.aliased(), payload = ?payload.aliased(), "publish operation");
 
-        let command = Command::Publish {
-            topic: topic.into(),
-            payload,
-            reply_tx,
-        };
-
-        // Send the command to the node actor.
-        if let Err(err) = self.actor_tx.send(command).await {
-            tracing::warn!("failed to publish command to node actor: {}", err);
-            return Err(Error::AuthorOperation(err.to_string()).into());
-        }
-
-        // Await the response, this just means that the command has been handled, it does not mean
-        // the operation has been published or processed yet.
-        let process_fut = warn_if_slow("awaiting reply_rx", reply_rx).await??;
+        // This only means the operation has been handed to the pipeline, not that it has been
+        // published or processed yet.
+        let process_fut = warn_if_slow(
+            "awaiting publish",
+            // Boxed: this future is inlined into every caller of `publish`, and p2panda's
+            // space futures make it large enough to overflow their stacks.
+            Box::pin(async {
+                match path {
+                    Some(path) => {
+                        self.streams
+                            .publish_to_path(topic.into(), path, payload)
+                            .await
+                    }
+                    None => self.streams.publish(topic.into(), payload).await,
+                }
+            }),
+        )
+        .await?;
 
         // Now we await the operation being published and processed on the system layer.
-        let event = warn_if_slow("awaiting process_fut", process_fut).await?;
+        let header = warn_if_slow("awaiting process_fut", process_fut).await?;
 
         // Re-announce any still-unfetched blobs now that we've published.
         self.notify_blobs_changed();
 
-        Ok(event.header().to_owned())
+        Ok(header)
     }
 }
 
-async fn warn_if_slow<F: std::future::Future>(what: &str, fut: F) -> F::Output {
+impl Node {
+    /// Get the application LogId for a topic, i.e. where messages go for this topic.
+    /// For Space-based topics, this will be the application log of the space.
+    /// For inbox topics, this will be the log of contact requests.
+    pub async fn app_message_log_id(&self, topic: TopicId) -> anyhow::Result<LogId> {
+        Ok(if self.local_store.is_space(topic).await? {
+            crate::topic::application_log_id(topic)
+        } else {
+            crate::topic::contact_requests_log_id(topic)
+        })
+    }
+}
+
+/// Await `fut`, warning every 30s it is still pending.
+pub(super) async fn warn_if_slow<F: std::future::Future>(what: &str, fut: F) -> F::Output {
     tokio::pin!(fut);
-    match tokio::time::timeout(std::time::Duration::from_secs(30), &mut fut).await {
-        Ok(out) => out,
-        Err(_) => {
-            tracing::warn!("{what} is taking longer than 30s");
-            fut.await
+    let started = std::time::Instant::now();
+    loop {
+        match tokio::time::timeout(std::time::Duration::from_secs(30), &mut fut).await {
+            Ok(out) => return out,
+            Err(_) => tracing::warn!(
+                "{what} has been pending for {}s",
+                started.elapsed().as_secs()
+            ),
         }
     }
 }

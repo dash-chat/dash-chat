@@ -25,7 +25,7 @@ async fn contact_is_online_until_it_shuts_down_and_again_once_it_is_back() {
         .await
         .unwrap();
 
-    let topic = alice.direct_chat_with(&bobbi);
+    let topic = alice.direct_chat_with(&bobbi).await;
     let bobbi_device = bobbi.device_id();
 
     PollConfig::seconds(30)
@@ -61,6 +61,43 @@ async fn contact_is_online_until_it_shuts_down_and_again_once_it_is_back() {
             anyhow::ensure!(
                 devices.contains(&bobbi_device),
                 "expected bobbi online again, saw {devices:?}"
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+/// A peer that processes our acceptance twice joins the direct chat twice at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn contact_that_joined_the_chat_twice_at_once_is_online() {
+    dashchat_node::testing::setup_tracing(&TRACING_FILTER, true);
+
+    let config = NodeConfig::testing().random_network_id();
+    let alice = TestNode::new(config.clone(), "alice").await;
+    let bobbi = TestNode::new(config, "bobbi").await;
+    introduce_peers([&alice, &bobbi]).await.unwrap();
+    alice
+        .behavior()
+        .initiate_and_establish_contact(&bobbi)
+        .await
+        .unwrap();
+
+    let topic = alice.direct_chat_with(&bobbi).await;
+    let (first, second) = tokio::join!(
+        bobbi.join_space(topic.into()),
+        bobbi.join_space(topic.into())
+    );
+    first.unwrap();
+    second.unwrap();
+
+    let bobbi_device = bobbi.device_id();
+    PollConfig::seconds(30)
+        .wait_for(|| async {
+            let devices = online_devices(&alice, topic.into()).await;
+            anyhow::ensure!(
+                devices.contains(&bobbi_device),
+                "expected bobbi online, saw {devices:?}"
             );
             Ok(())
         })
@@ -106,7 +143,7 @@ async fn every_member_of_a_large_group_is_online() {
     .unwrap();
 
     let chat_id = alice
-        .create_group(
+        .create_chat_group(
             members
                 .iter()
                 .map(|member| (*member.device_id(), p2panda_auth::Access::write()))
@@ -161,7 +198,7 @@ async fn blocked_contact_is_offline_until_unblocked() {
             .unwrap();
     }
     let group_id = alice
-        .create_group(
+        .create_chat_group(
             [&bobbi, &cammy]
                 .iter()
                 .map(|member| (*member.device_id(), p2panda_auth::Access::write()))
@@ -177,7 +214,7 @@ async fn blocked_contact_is_offline_until_unblocked() {
             .unwrap();
     }
 
-    let direct_chat = alice.direct_chat_with(&bobbi);
+    let direct_chat = alice.direct_chat_with(&bobbi).await;
     let (alice_device, bobbi_device, cammy_device) =
         (alice.device_id(), bobbi.device_id(), cammy.device_id());
     let both = BTreeSet::from([bobbi_device, cammy_device]);
@@ -295,32 +332,27 @@ async fn contact_is_online_only_once_the_request_is_accepted() {
     let bobbi = TestNode::new(config, "bobbi").await;
     introduce_peers([&alice, &bobbi]).await.unwrap();
 
-    let direct_chat = alice.direct_chat_with(&bobbi);
-
     let qr = alice.create_add_contact_qr_code().await.unwrap();
     bobbi.add_contact(qr).await.unwrap();
-    PollConfig::seconds(15)
+    let pending_chat = bobbi.direct_chat_with(&alice).await;
+    tokio::join!(
+        stays_offline(&alice, pending_chat.into(), Duration::from_secs(8)),
+        stays_offline(&bobbi, pending_chat.into(), Duration::from_secs(8)),
+    );
+
+    alice.behavior().accept_next_contact().await.unwrap();
+    PollConfig::seconds(30)
         .wait_for(|| async {
-            for node in [&alice, &bobbi] {
-                if !node
-                    .local_store
-                    .subscribed_topics()
-                    .await?
-                    .contains(&*direct_chat)
-                {
-                    anyhow::bail!("the pending request's direct chat is not registered yet");
-                }
-            }
+            anyhow::ensure!(
+                bobbi.direct_chat_with(&alice).await != pending_chat,
+                "bobbi's chat is still pending"
+            );
             Ok(())
         })
         .await
         .unwrap();
-    tokio::join!(
-        stays_offline(&alice, direct_chat.into(), Duration::from_secs(8)),
-        stays_offline(&bobbi, direct_chat.into(), Duration::from_secs(8)),
-    );
-
-    alice.behavior().accept_next_contact().await.unwrap();
+    let direct_chat = bobbi.direct_chat_with(&alice).await;
+    assert_eq!(alice.direct_chat_with(&bobbi).await, direct_chat);
     let (alice_device, bobbi_device) = (alice.device_id(), bobbi.device_id());
     PollConfig::seconds(30)
         .wait_for(|| async {
@@ -360,7 +392,7 @@ async fn unblocking_right_after_blocking_keeps_both_online() {
         .await
         .unwrap();
 
-    let direct_chat = alice.direct_chat_with(&bobbi);
+    let direct_chat = alice.direct_chat_with(&bobbi).await;
     let (alice_device, bobbi_device) = (alice.device_id(), bobbi.device_id());
     PollConfig::seconds(30)
         .wait_for(|| async {

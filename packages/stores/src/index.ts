@@ -4,8 +4,6 @@ export * from './p2panda/simplified-types.js';
 export * from './p2panda/tauri-logs-client.js';
 export * from './p2panda/types.js';
 
-export * from './topics.js';
-
 export * from './types.js';
 
 export * from './contacts/contacts-store.js';
@@ -25,6 +23,7 @@ export * from './chats/chats-client.js';
 export * from './chats/messages-store.js';
 export * from './chats/messages-client.js';
 export * from './chats/replies.js';
+export * from './chats/chat-ref.js';
 
 export * from './settings/settings-client.js';
 export * from './settings/settings-store.js';

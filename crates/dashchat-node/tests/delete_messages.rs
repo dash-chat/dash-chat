@@ -5,11 +5,11 @@
 
 use std::collections::BTreeMap;
 
+use dashchat_node::topic::application_log_id;
 use dashchat_node::{testing::*, *};
 use mailbox_client::{FetchRequest, FetchResponse, MailboxClient, store::MailboxStore};
 use maplit::btreemap;
 use p2panda::Hash;
-use p2panda::operation::LogId;
 use tokio_stream::StreamExt;
 
 fn setup() {
@@ -36,7 +36,7 @@ async fn payload_present(
 ) -> Option<bool> {
     let logs = node
         .op_store
-        .get_interleaved_logs(LogId::from_topic(topic), vec![author])
+        .get_interleaved_logs(application_log_id(topic), vec![author])
         .await
         .unwrap();
     logs.into_iter()
@@ -116,7 +116,7 @@ async fn delete_tombstones_chain_and_hides_payloads_from_new_members() {
         .unwrap();
 
     let chat = alice
-        .create_group(btreemap! {
+        .create_chat_group(btreemap! {
             *bobbi.device_id() => p2panda_auth::Access::manage(),
         })
         .await
@@ -229,8 +229,9 @@ async fn delete_tombstones_chain_and_hides_payloads_from_new_members() {
 
     // Neither alice nor bobbi will ever transmit the deleted payloads: the
     // mailbox-facing log view serves the chain ops body-less.
+    let alice_log = Log::new(alice.device_id(), application_log_id(*chat));
     for node in [&alice, &bobbi] {
-        let served = MailboxStore::get_log(&node.op_store, &alice.device_id(), &chat, 0)
+        let served = MailboxStore::get_log(&node.op_store, &alice_log, &chat, 0)
             .await
             .unwrap()
             .unwrap();
@@ -384,7 +385,7 @@ async fn invalid_deletes_are_rejected() {
         .initiate_and_establish_contact(&bobbi)
         .await
         .unwrap();
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
 
     let msg = alice
         .send_message_raw(chat, "alice's".into())
@@ -410,8 +411,9 @@ async fn invalid_deletes_are_rejected() {
 
     // Receiver-side: bobbi injects the delete anyway, bypassing author-side
     // validation. It must be ignored everywhere.
+    let reference = alice.op_reference(chat, msg.hash()).await.unwrap();
     bobbi
-        .delete_message_raw(chat, std::iter::once(msg.hash()).collect())
+        .delete_message_raw(chat, std::iter::once(reference).collect())
         .await
         .unwrap();
 
@@ -471,7 +473,7 @@ async fn mixed_hash_delete_cannot_censor_another_author() {
         .initiate_and_establish_contact(&bobbi)
         .await
         .unwrap();
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
 
     let msg = alice
         .send_message_raw(chat, "alice's".into())
@@ -489,9 +491,13 @@ async fn mixed_hash_delete_cannot_censor_another_author() {
     // hash that is not a valid chat op, so the chain can't be reconstructed and
     // full validation is skipped. The per-target authorship check must still
     // reject it.
-    let not_a_chat_op = Hash::from_bytes([0xAB; 32]);
+    let not_a_chat_op = OpReference {
+        hash_fn: HashFnId::ContentV1,
+        digest: vec![0xAB; 32],
+    };
+    let reference = alice.op_reference(chat, msg.hash()).await.unwrap();
     bobbi
-        .delete_message_raw(chat, [msg.hash(), not_a_chat_op].into_iter().collect())
+        .delete_message_raw(chat, [reference, not_a_chat_op].into_iter().collect())
         .await
         .unwrap();
 
@@ -546,7 +552,7 @@ async fn delete_cannot_censor_unsynced_message_from_another_author() {
     }
 
     let chat = alice
-        .create_group(btreemap! {
+        .create_chat_group(btreemap! {
             *bobbi.device_id() => p2panda_auth::Access::manage(),
             *mallory.device_id() => p2panda_auth::Access::manage(),
         })
@@ -572,8 +578,9 @@ async fn delete_cannot_censor_unsynced_message_from_another_author() {
         .await
         .unwrap();
 
+    let reference = bobbi.op_reference(chat, msg.hash()).await.unwrap();
     mallory
-        .delete_message_raw(chat, std::iter::once(msg.hash()).collect())
+        .delete_message_raw(chat, std::iter::once(reference).collect())
         .await
         .unwrap();
 
@@ -670,7 +677,7 @@ async fn junk_hash_in_payload_cannot_disable_delete_chain_validation() {
         .initiate_and_establish_contact(&bobbi)
         .await
         .unwrap();
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
 
     let msg = alice
         .send_message_raw(chat, "my password is hunter2".into())
@@ -690,8 +697,9 @@ async fn junk_hash_in_payload_cannot_disable_delete_chain_validation() {
 
     // Control: deleting the tip edit alone is a partial chain, and every hash
     // resolves, so full validation runs and rejects it.
+    let edit_reference = alice.op_reference(chat, edit.hash()).await.unwrap();
     alice
-        .delete_message_raw(chat, maplit::btreeset![edit.hash()])
+        .delete_message_raw(chat, maplit::btreeset![edit_reference.clone()])
         .await
         .unwrap();
     alice.send_message_raw(chat, "after".into()).await.unwrap();
@@ -709,9 +717,12 @@ async fn junk_hash_in_payload_cannot_disable_delete_chain_validation() {
 
     // The same partial chain, plus one hash that is not a chat op. Nothing else
     // about the delete changes.
-    let not_a_chat_op = Hash::from_bytes([0xCD; 32]);
+    let not_a_chat_op = OpReference {
+        hash_fn: HashFnId::ContentV1,
+        digest: vec![0xCD; 32],
+    };
     alice
-        .delete_message_raw(chat, [edit.hash(), not_a_chat_op].into_iter().collect())
+        .delete_message_raw(chat, [edit_reference, not_a_chat_op].into_iter().collect())
         .await
         .unwrap();
     alice

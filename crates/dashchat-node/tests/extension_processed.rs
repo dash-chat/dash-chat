@@ -109,7 +109,7 @@ async fn a_group_operation_the_extension_applied_first_is_processed() {
             .unwrap();
     }
     let chat = alice
-        .create_group(maplit::btreemap! {
+        .create_chat_group(maplit::btreemap! {
             *bobbi.device_id() => p2panda_auth::Access::manage(),
         })
         .await
@@ -356,7 +356,7 @@ async fn extension_stores_a_photo() -> Stored {
         .initiate_and_establish_contact(&bobbi)
         .await
         .unwrap();
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
 
     let bobbi = TestNode::new_at_path(app_config(), "bobbi", bobbi.shutdown().await).await;
 
@@ -487,7 +487,7 @@ async fn an_ack_the_extension_recorded_first_is_still_announced() {
         .initiate_and_establish_contact(&bobbi)
         .await
         .unwrap();
-    let chat = alice.direct_chat_with(&bobbi);
+    let chat = alice.direct_chat_with(&bobbi).await;
 
     // Alice's app is running but not syncing, so the ack can only reach its
     // store through the extension.
@@ -516,17 +516,18 @@ async fn an_ack_the_extension_recorded_first_is_still_announced() {
 
     alice.resync().await.unwrap();
 
-    let acks = alice
+    // Alice's own acks of bobbi's operations are announced too, possibly first.
+    let acked = alice
         .watcher
         .lock()
         .await
         .watch_mapped(
             std::time::Duration::from_secs(30),
             |n: &Notification| match n {
-                Notification::System(SystemNotification::MessageAcks { topic, acks })
-                    if *topic == chat.into() =>
+                Notification::System(SystemNotification::MessageAcks { chat: named, acks })
+                    if *named == ChatRef::Direct(bobbi.device_id()) =>
                 {
-                    Some(acks.clone())
+                    acks.get(&alice.device_id()).cloned()
                 }
                 _ => None,
             },
@@ -534,10 +535,10 @@ async fn an_ack_the_extension_recorded_first_is_still_announced() {
         .await
         .expect("alice's app announces the ack the extension recorded first");
     assert_eq!(
-        acks.get(&alice.device_id()),
-        Some(&AckedOp {
-            hash: header.hash(),
+        acked,
+        AckedOp {
+            reference: alice.op_reference(chat, header.hash()).await.unwrap(),
             seq: header.seq_num,
-        })
+        }
     );
 }

@@ -1,4 +1,4 @@
-import { reactive } from 'signalium';
+import { reactive, relay } from 'signalium';
 
 import { type IMessagesClient } from '../chats/messages-client';
 import { Message, MessagesStore } from '../chats/messages-store';
@@ -30,7 +30,7 @@ export class DirectChatStore {
 		protected tombstoneStore: TombstoneStore,
 		messageAckStore: MessageAckStore,
 		public chatId: ChatId,
-		messagesClient: IMessagesClient,
+		protected messagesClient: IMessagesClient,
 	) {
 		this.messages = new MessagesStore(
 			logsStore,
@@ -39,9 +39,53 @@ export class DirectChatStore {
 			messageAckStore,
 			chatId,
 			messagesClient,
-			reactive(async () => await this.isBlocked()),
+			reactive(
+				async () =>
+					(await this.isBlocked()) || (await this.requestUnanswered()),
+			),
+			reactive(async () => []),
+			{
+				ops: () => this.preacceptOps(),
+				requestUnanswered: () => this.requestUnanswered(),
+			},
 		);
 	}
+
+	private preacceptOps = reactive(() =>
+		relay<SimplifiedOperation<Payload>[]>(state => {
+			// An operation republished into the chat drops out of the preaccept
+			// logs before its copy reaches the chat's log here, so it is kept:
+			// `withPreacceptOps` leaves it out once the copy is there.
+			const seen = new Map<Hash, SimplifiedOperation<Payload>>();
+			const fetchOps = async () => {
+				try {
+					const ops = await this.messagesClient.getPreacceptOps(this.chatId);
+					// One fetched while stored but not yet processed came without
+					// the reference `withPreacceptOps` matches its copy by.
+					let gainedReference = false;
+					for (const op of ops) {
+						const cached = seen.get(op.hash);
+						if (cached?.reference === undefined && op.reference !== undefined) {
+							gainedReference = true;
+						}
+						seen.set(op.hash, op);
+					}
+					if (state.value?.length !== seen.size || gainedReference) {
+						state.value = Array.from(seen.values());
+					}
+				} catch (error) {
+					state.setError(error);
+				}
+			};
+			fetchOps();
+
+			// A notification does not say whether its operation sits in a
+			// preaccept log, so any of this chat's could be one.
+			return this.logsStore.logsClient.onNewOperation(topicId => {
+				if (topicId === this.chatId) fetchOps();
+			});
+		}),
+	);
 
 	/** The established contact on the other side, if any. */
 	private contact = reactive(async () => {
@@ -89,6 +133,17 @@ export class DirectChatStore {
 		const contactRequests = await this.contactsStore.contactRequests();
 		return contactRequests.find(request => request.chatId === this.chatId);
 	});
+
+	private requestUnanswered = reactive(
+		async () => (await this.contactRequest()) !== undefined,
+	);
+
+	/** Whether we requested this contact and they have not accepted yet. */
+	awaitingAcceptance = reactive(
+		async () =>
+			(await this.contact()) === undefined &&
+			(await this.outgoingRequest()) !== undefined,
+	);
 
 	groupedEvents = reactive(async () => {
 		const messages = await this.messages.messages();

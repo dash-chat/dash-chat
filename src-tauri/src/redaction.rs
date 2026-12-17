@@ -43,6 +43,13 @@ pub static REDACTION_REGEXES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // `nodes=[]` stays readable: it says nobody was found, which is what a
         // discovery failure looks like, and it names no one.
         r"\b[a-z_]*(node|endpoint)(_id)?s?=\[[0-9a-fA-F][0-9a-fA-F,\s]*\]",
+        // Media blob decrypt parameters as Debug output prints them (decimal
+        // byte arrays), which the hex rules above miss. Hex-encoded forms are
+        // already caught by the 40-char hex rule.
+        r"\b(group_secret_id|nonce):\s*\[[0-9][0-9,\s]*\]",
+        // The digest of an operation reference as JSON prints it (a decimal
+        // byte array), which the hex rules above miss. Its Debug output is hex.
+        r#""digest"\s*:\s*\[[0-9][0-9,\s]*\]"#,
         // Socket addresses of peers and of this device, as the address book
         // prints them: `Ip(188.84.6.11:49882)`, and bracketed for v6,
         // `Ip([2a02:…:1]:41234)` / `Ip([fe80::…%en0]:…)`. A peer's address says
@@ -92,6 +99,10 @@ pub static REDACTION_REGEXES: LazyLock<Vec<Regex>> = LazyLock::new(|| {
         // them.
         r#"\bdata:\s*\[[\d,\s]*\]"#,
         r#""data"\s*:\s*\[[\d,\s]*\]"#,
+        // A message written before the contact request was accepted, as the
+        // encoded chat payload carried in the inbox (`payload: [1, 2, ...]`).
+        r#"\bpayload:\s*\[[\d,\s]*\]"#,
+        r#""payload"\s*:\s*\[[\d,\s]*\]"#,
         // Debug format: emoji: Some("...")
         r#"emoji:\s*Some\("[^"]*"\)"#,
         // Debug format: NotificationData fields carrying user content — title
@@ -136,6 +147,14 @@ mod tests {
     /// Assert the patterns through the same function that runs at egress.
     fn redact(input: &str) -> String {
         tauri_plugin_sentry_reporting::redact(&REDACTION_REGEXES, input)
+    }
+
+    #[test]
+    fn redacts_media_decrypt_params_debug_output() {
+        let line = "failed to load blob: Photo { name: ..., group_secret_id: [7, 7, 200], nonce: [9, 0, 13] }";
+        let redacted = redact(line);
+        assert!(!redacted.contains("[7, 7, 200]"), "{redacted}");
+        assert!(!redacted.contains("[9, 0, 13]"), "{redacted}");
     }
 
     #[test]
@@ -408,6 +427,17 @@ mod tests {
     }
 
     #[test]
+    fn redacts_preaccept_payload_bytes() {
+        for input in [
+            "Preaccept { payload: [104, 101, 108, 108, 111] }",
+            r#"{"type":"Preaccept","payload":{"payload":[104,101,108,108,111]}}"#,
+        ] {
+            let result = redact(input);
+            assert!(!result.contains("104"), "payload bytes leaked: {result}");
+        }
+    }
+
+    #[test]
     fn redacts_chat_message_media_photo() {
         let input = r#"ChatMessageContentV1 { message: "caption", media: Some(Photos { photos: [Photo { data: [137, 80, 78, 71, 13, 10, 26, 10], name: "private.jpg", mime_type: "image/jpeg" }] }) }"#;
         let result = redact(input);
@@ -482,7 +512,7 @@ mod tests {
 
     #[test]
     fn redacts_edit_message_debug() {
-        let input = r#"Chat(EditMessage { message: "edited secret", edit_hash: Hash([1, 2, 3]) })"#;
+        let input = r#"Chat(EditMessage { message: "edited secret", target: ContentV1:0102 })"#;
         let result = redact(input);
         assert!(
             !result.contains("edited secret"),
@@ -491,9 +521,15 @@ mod tests {
     }
 
     #[test]
+    fn redacts_op_reference_digest_json() {
+        let input = r#"{"emoji":null,"target":{"hash_fn":1,"digest":[7,7,200]}}"#;
+        let result = redact(input);
+        assert!(!result.contains("[7,7,200]"), "{result}");
+    }
+
+    #[test]
     fn redacts_edit_message_json() {
-        let input =
-            r#"{"type":"EditMessage","payload":{"message":"edited secret","edit_hash":"abc"}}"#;
+        let input = r#"{"type":"EditMessage","payload":{"message":"edited secret","target":{"hash_fn":1,"digest":[7,7,200]}}}"#;
         let result = redact(input);
         assert!(
             !result.contains("edited secret"),

@@ -28,15 +28,19 @@ async fn two_friends(mailbox: &MemMailbox<MailboxOperation>) -> (TestNode, TestN
         .await
         .unwrap();
 
-    let chat_id = alice.direct_chat_with(&bobbi);
-    assert_eq!(chat_id, bobbi.direct_chat_with(&alice));
+    let chat_id = alice.direct_chat_with(&bobbi).await;
+    assert_eq!(chat_id, bobbi.direct_chat_with(&alice).await);
     (alice, bobbi, chat_id)
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reply_propagates_to_peer() {
     setup();
-    let poll = PollConfig::default();
+    // A loaded Windows runner takes over 10s to deliver the first message.
+    let poll = PollConfig {
+        poll_timeout: std::time::Duration::from_secs(30),
+        ..PollConfig::default()
+    };
     let mailbox = MemMailbox::new();
     let (alice, bobbi, chat_id) = two_friends(&mailbox).await;
 
@@ -80,13 +84,7 @@ async fn cannot_reply_to_a_non_message_payload() {
 
     let msg = alice.send_message(chat_id, "hi", None, None).await.unwrap();
     let reaction = alice
-        .add_reaction(
-            chat_id,
-            ChatReaction {
-                emoji: Some("👍".into()),
-                target: msg.hash(),
-            },
-        )
+        .add_reaction(chat_id, msg.hash(), Some("👍".into()))
         .await
         .unwrap();
 
@@ -132,15 +130,14 @@ async fn receiver_renders_reply_to_unknown_message_as_a_normal_message() {
     // raw path, bypassing author-side validation. Bobbi must still receive
     // the message itself — the frontend renders it as a normal message with
     // no quote, exactly as it does for any other invalid reply annotation.
+    let unknown = OpReference {
+        hash_fn: HashFnId::ContentV1,
+        digest: vec![9; 32],
+    };
     alice
         .send_message_raw(
             chat_id,
-            ChatMessageContent::new(
-                "nope",
-                None,
-                Some(p2panda_core::Hash::from_bytes([9; 32])),
-                0,
-            ),
+            ChatMessageContent::new("nope", None, Some(unknown.clone()), 0),
         )
         .await
         .unwrap();
@@ -155,10 +152,7 @@ async fn receiver_renders_reply_to_unknown_message_as_a_normal_message() {
     let bobbi_messages = bobbi.get_messages(chat_id).await.unwrap();
     let content = &bobbi_messages.first().unwrap().content;
     assert_eq!(content.message(), "nope");
-    assert_eq!(
-        content.reply(),
-        Some(p2panda_core::Hash::from_bytes([9; 32]))
-    );
+    assert_eq!(content.reply(), Some(&unknown));
 
     for node in [&alice, &bobbi] {
         let replies = node.valid_replies(chat_id).await.unwrap();
@@ -234,13 +228,7 @@ async fn receiver_ignores_reply_to_a_reaction() {
 
     let msg = alice.send_message(chat_id, "hi", None, None).await.unwrap();
     let reaction = alice
-        .add_reaction(
-            chat_id,
-            ChatReaction {
-                emoji: Some("👍".into()),
-                target: msg.hash(),
-            },
-        )
+        .add_reaction(chat_id, msg.hash(), Some("👍".into()))
         .await
         .unwrap();
 
@@ -254,10 +242,11 @@ async fn receiver_ignores_reply_to_a_reaction() {
     .await
     .unwrap();
 
+    let reaction_reference = alice.op_reference(chat_id, reaction.hash()).await.unwrap();
     bobbi
         .send_message_raw(
             chat_id,
-            ChatMessageContent::new("sneaky", None, Some(reaction.hash()), 0),
+            ChatMessageContent::new("sneaky", None, Some(reaction_reference), 0),
         )
         .await
         .unwrap();
@@ -293,10 +282,11 @@ async fn receiver_accepts_reply_to_an_edit_it_knows_is_superseded() {
 
     // Bobbi replies to the original while alice concurrently edits it. Bobbi
     // could not have known of the edit, so every node keeps his reply valid.
+    let original_reference = alice.op_reference(chat_id, original.hash()).await.unwrap();
     bobbi
         .send_message_raw(
             chat_id,
-            ChatMessageContent::new("crossing reply", None, Some(original.hash()), 0),
+            ChatMessageContent::new("crossing reply", None, Some(original_reference), 0),
         )
         .await
         .unwrap();
@@ -338,7 +328,7 @@ async fn late_joiner_syncing_crossing_replies_can_hit_target_not_found() {
         .unwrap();
 
     let chat_id = alice
-        .create_group(maplit::btreemap! {
+        .create_chat_group(maplit::btreemap! {
             *bobbi.device_id() => p2panda_auth::Access::write(),
         })
         .await

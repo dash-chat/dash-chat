@@ -21,8 +21,9 @@
 		/** Rendered in a pill-shaped popover above the target; omit to show no
 		 * popover there. */
 		above?: Snippet;
-		/** Rendered in a popover below the target. */
-		below: Snippet;
+		/** Rendered in a popover below the target; omit to show no popover
+		 * there. */
+		below?: Snippet;
 	}
 
 	let {
@@ -216,6 +217,7 @@
 	     in from the screen edges for a frame, flashing the page around them. -->
 	<button
 		class="fixed inset-0 z-[32] h-full w-full cursor-default bg-black/90 active:transform-none"
+		data-testid="spotlight-backdrop"
 		aria-label={m.close()}
 		transition:fade={{ duration: 200 }}
 		onclick={onClose}
@@ -254,14 +256,16 @@
 	</Popover>
 {/if}
 
-<Popover
-	opened={panelsShown && belowAnchor !== undefined}
-	target={belowAnchor}
-	backdrop={false}
-	style={edgeStyle}
-	class="!z-[36] !w-auto !min-w-44 !origin-top [&>div]:!rounded-2xl [&>div]:!translate-y-0 {panelDelay}"
->
-	<div bind:offsetHeight={belowHeight}>
-		{@render below()}
-	</div>
-</Popover>
+{#if below}
+	<Popover
+		opened={panelsShown && belowAnchor !== undefined}
+		target={belowAnchor}
+		backdrop={false}
+		style={edgeStyle}
+		class="!z-[36] !w-auto !min-w-44 !origin-top [&>div]:!rounded-2xl [&>div]:!translate-y-0 {panelDelay}"
+	>
+		<div bind:offsetHeight={belowHeight}>
+			{@render below()}
+		</div>
+	</Popover>
+{/if}

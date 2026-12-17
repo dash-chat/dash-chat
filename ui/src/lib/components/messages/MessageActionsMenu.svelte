@@ -12,10 +12,9 @@
 		type DeviceId,
 		type Message,
 		type MessagesStore,
-		hasBody,
 	} from 'dash-chat-stores';
 	import { useReactivePromise } from '$lib/stores/use-signal';
-	import { canEditMessage } from './message-helpers';
+	import { canCopyMessage, canEditMessage } from './message-helpers';
 	import ListAction from '$lib/components/navigation/ListAction.svelte';
 	import DeleteMessageDialog from './DeleteMessageDialog.svelte';
 
@@ -47,11 +46,10 @@
 
 	const store: MessagesStore = getContext('messages-store');
 	const readOnly = useReactivePromise(store.readOnly);
+	const canDelete = useReactivePromise(store.canDelete);
 
 	const canEdit = $derived(canEditMessage(message, myDeviceId));
-	const canCopy = $derived(
-		hasBody(message.content) && message.content.message !== '',
-	);
+	const canCopy = $derived(canCopyMessage(message));
 
 	let confirmingDelete = $state(false);
 </script>
@@ -85,16 +83,20 @@
 			data-testid="message-action-copy"
 		/>
 	{/if}
-	<ListAction
-		title={m.delete()}
-		icon={mdiDeleteOutline}
-		actionType="danger"
-		onClick={() => {
-			onDelete?.();
-			confirmingDelete = true;
-		}}
-		data-testid="message-action-delete"
-	/>
+	{#await $canDelete then canDelete}
+		{#if canDelete}
+			<ListAction
+				title={m.delete()}
+				icon={mdiDeleteOutline}
+				actionType="danger"
+				onClick={() => {
+					onDelete?.();
+					confirmingDelete = true;
+				}}
+				data-testid="message-action-delete"
+			/>
+		{/if}
+	{/await}
 </List>
 
 <DeleteMessageDialog {message} {myDeviceId} bind:opened={confirmingDelete} />

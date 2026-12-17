@@ -19,6 +19,7 @@
 		type Hash,
 		type Message,
 		type Profile,
+		opReferenceKey,
 	} from 'dash-chat-stores';
 	import { createReadMessagesTracker } from '$lib/actions/track-read-messages';
 	import type { AddContactError } from 'dash-chat-stores';
@@ -97,6 +98,7 @@
 	const peerProfile = useReactivePromise(store.peerProfile);
 	const peerName = useReactivePromise(store.peerName);
 	const contactRequest = useReactivePromise(store.contactRequest);
+	const awaitingAcceptance = useReactiveValue(store.awaitingAcceptance);
 	const messageListData = useReactivePromises(() => [
 		store.groupedEvents(),
 		store.messages.readOnly(),
@@ -145,6 +147,14 @@
 	let isAtBottom = $state(true);
 
 	const unreadDividerTracker = createUnreadDividerTracker();
+
+	/** A message's row outlives the republication of its operation into the
+	 * chat's space on acceptance, which changes its hash. */
+	function rowKey(hash: Hash, event: DirectChatEvent): string {
+		return event.kind === 'message' && event.message.reference !== undefined
+			? opReferenceKey(event.message.reference)
+			: hash;
+	}
 
 	function countMessages(
 		days: Array<{ eventsGroups: Array<Array<[Hash, DirectChatEvent]>> }>,
@@ -514,7 +524,7 @@
 										</div>
 
 										<div class="column">
-											{#each groupedEvents(messageGroupsInDay.eventsGroups) as { hash, item, group: messageGroup, indexInGroup: i } (hash)}
+											{#each groupedEvents(messageGroupsInDay.eventsGroups) as { hash, item, group: messageGroup, indexInGroup: i } (rowKey(hash, item))}
 												<div
 													class="column"
 													class:pt-[1.5px]={i > 0 && isMobile}
@@ -712,6 +722,7 @@
 										bind:this={composer}
 										store={store.messages}
 										destinationName={profile ? fullName(profile) : undefined}
+										attachmentsDisabled={$awaitingAcceptance === true}
 										onSent={onMessageSent}
 									/>
 								</div>

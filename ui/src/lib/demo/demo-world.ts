@@ -1,11 +1,5 @@
-import {
-	type Me,
-	MockBackend,
-	type Person,
-	chatIdForDevices,
-	minutesAgo,
-} from 'dash-chat-mock';
-import type { ChatId } from 'dash-chat-stores';
+import { type Me, MockBackend, type Person, minutesAgo } from 'dash-chat-mock';
+import { type ChatId, directChatIdOf } from 'dash-chat-stores';
 
 export const ME: Me = {
 	agentId: 'aa'.repeat(32),
@@ -60,7 +54,7 @@ export const EVE = {
 export const GROUP_CHAT_ID: ChatId = 'ee'.repeat(32);
 
 export function directChatId(contact: Person): ChatId {
-	return chatIdForDevices(ME.deviceId, contact.deviceId);
+	return directChatIdOf(contact.deviceId);
 }
 
 /** My device, nobody having set it up yet. */
@@ -72,27 +66,19 @@ export function emptyBackend(): MockBackend {
  * contact request. */
 export function demoBackend(): MockBackend {
 	const backend = emptyBackend();
-	backend.profileOperation(
-		ME,
-		{
-			name: 'You',
-			surname: undefined,
-			avatar: undefined,
-			about: 'Testing preview mode',
-		},
-		minutesAgo(120),
-	);
+	backend.setProfile(ME, {
+		name: 'You',
+		surname: undefined,
+		avatar: undefined,
+		about: 'Testing preview mode',
+	});
 	for (const contact of CONTACTS) {
-		backend.profileOperation(
-			contact,
-			{
-				name: contact.name,
-				surname: contact.surname,
-				avatar: undefined,
-				about: contact.about,
-			},
-			minutesAgo(100),
-		);
+		backend.setProfile(contact, {
+			name: contact.name,
+			surname: contact.surname,
+			avatar: undefined,
+			about: contact.about,
+		});
 	}
 	CONTACTS.forEach((contact, i) => {
 		backend.addContact(contact, minutesAgo(90 - i));
@@ -161,6 +147,7 @@ export function demoBackend(): MockBackend {
 				payload: {
 					agent_id: EVE.agentId,
 					reply_topic: ME.inboxTopic,
+					expires_at: (Date.now() + 7 * 24 * 60 * 60_000) * 1000,
 					profile: {
 						name: EVE.name,
 						surname: EVE.surname,
@@ -178,7 +165,7 @@ export function demoBackend(): MockBackend {
 /** My device with nothing but my own profile, as right after onboarding. */
 export function backendWithOnlyMyProfile(): MockBackend {
 	const backend = emptyBackend();
-	backend.profileOperation(ME, {
+	backend.setProfile(ME, {
 		name: 'You',
 		surname: undefined,
 		avatar: undefined,
