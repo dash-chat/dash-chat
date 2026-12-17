@@ -328,8 +328,8 @@ async fn test_blocked_group_member_control_and_info_still_apply() {
         .await
         .unwrap();
 
-    // Wait until alice has synced and processed all three ops. The dropped chat
-    // message is still acked as processed, so consistency covers it too.
+    // Wait until alice has synced and processed the rename and the message. The
+    // dropped chat message is still acked as processed, so consistency covers it too.
     poll.consistency([&alice, &cammy], &[chat.into()])
         .await
         .unwrap();
@@ -337,24 +337,39 @@ async fn test_blocked_group_member_control_and_info_still_apply() {
     // Collect every notification alice emitted for cammy's post-block ops.
     // Membership changes arrive as a system notification that names no author,
     // so cammy's removal of bobbi is the only one that can be in the buffer.
+    // The removal is not an operation consistency counts, so it is waited for.
     let mut from_cammy: Vec<OpNotification> = vec![];
-    let mut members_changed = false;
-    {
+    let members_changed = {
         let mut watcher = alice.watcher.lock().await;
+        let removal = async {
+            while let Some(n) = watcher.recv().await {
+                match n {
+                    Notification::Op(n) if notification_author(&n) == cammy.device_id() => {
+                        from_cammy.push(n)
+                    }
+                    Notification::System(SystemNotification::GroupMembersChanged { chat_id })
+                        if chat_id == chat =>
+                    {
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            false
+        };
+        let members_changed = tokio::time::timeout(Duration::from_secs(30), removal)
+            .await
+            .unwrap_or(false);
+        // Her operations may be notified after the removal.
         while let Ok(n) = watcher.try_recv() {
-            match n {
-                Notification::Op(n) if notification_author(&n) == cammy.device_id() => {
-                    from_cammy.push(n)
-                }
-                Notification::System(SystemNotification::GroupMembersChanged { chat_id })
-                    if chat_id == chat =>
-                {
-                    members_changed = true
-                }
-                _ => {}
+            if let Notification::Op(n) = n
+                && notification_author(&n) == cammy.device_id()
+            {
+                from_cammy.push(n)
             }
         }
-    }
+        members_changed
+    };
 
     // The blocked chat message was never surfaced to alice...
     assert!(
