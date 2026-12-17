@@ -357,9 +357,18 @@ async fn test_blocked_group_member_control_and_info_still_apply() {
             }
             false
         };
-        tokio::time::timeout(Duration::from_secs(30), removal)
+        let members_changed = tokio::time::timeout(Duration::from_secs(30), removal)
             .await
-            .unwrap_or(false)
+            .unwrap_or(false);
+        // Her operations may be notified after the removal.
+        while let Ok(n) = watcher.try_recv() {
+            if let Notification::Op(n) = n
+                && notification_author(&n) == cammy.device_id()
+            {
+                from_cammy.push(n)
+            }
+        }
+        members_changed
     };
 
     // The blocked chat message was never surfaced to alice...
