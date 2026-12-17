@@ -322,10 +322,6 @@ export class GroupChatStore {
 		);
 		this.membersVersion.value++;
 	}
-
-	async setInfo(info: GroupInfo): Promise<void> {
-		await this.client.setInfo(this.chatId, info);
-	}
 }
 
 function findName(

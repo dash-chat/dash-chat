@@ -16,6 +16,7 @@ import {
 	timelineQuery,
 } from '../chats/queries';
 import { todoInvoke } from '../todo-invoke';
+import { getGroupInfo } from './commands';
 
 export const groupChatQueries = {
 	all: ['groupChats'] as const,
@@ -28,7 +29,12 @@ export const groupChatQueries = {
 	info: (chatId: ChatId) =>
 		queryOptions({
 			queryKey: [...groupChatQueries.chat(chatId), 'info'] as const,
-			queryFn: todoInvoke<GroupInfo>(),
+			queryFn: async (): Promise<GroupInfo> =>
+				(await getGroupInfo(chatId)) ?? {
+					name: '',
+					description: null,
+					image: null,
+				},
 		}),
 	members: (chatId: ChatId) =>
 		queryOptions({
