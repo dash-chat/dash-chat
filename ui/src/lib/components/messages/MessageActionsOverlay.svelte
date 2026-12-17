@@ -1,11 +1,11 @@
 <script lang="ts">
-	import { getContext } from 'svelte';
+	import { type Message, isLive } from 'dash-chat-queries';
 	import {
-		type Message,
-		type DeviceId,
-		type MessagesStore,
-		hasBody,
-	} from 'dash-chat-stores';
+		getMessagesContext,
+		type MessagesContext,
+	} from '$lib/messages/messages-context';
+	import { getContext } from 'svelte';
+	import { type DeviceId } from 'dash-chat-stores';
 	import { useReactivePromise } from '$lib/stores/use-signal';
 	import SpotlightOverlay from '$lib/components/SpotlightOverlay.svelte';
 	import QuickReactionBar from './QuickReactionBar.svelte';
@@ -33,7 +33,7 @@
 		onReply,
 	}: Props = $props();
 
-	const store: MessagesStore = getContext('messages-store');
+	const store = getMessagesContext();
 	const readOnly = useReactivePromise(store.readOnly);
 
 	let expanded = $state(false);
@@ -67,8 +67,8 @@
 
 	async function copy() {
 		close();
-		if (!hasBody(message.content)) return;
-		await writeText(message.content.message);
+		if (!isLive(message)) return;
+		await writeText(message.text);
 	}
 </script>
 

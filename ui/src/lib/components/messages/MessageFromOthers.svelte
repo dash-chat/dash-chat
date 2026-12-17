@@ -1,20 +1,19 @@
 <script lang="ts">
-	import { Card } from 'konsta/svelte';
 	import {
-		fullName,
-		hasBody,
-		isDeleted,
-		isUndecryptable,
-		type DeviceId,
-		type Hash,
+		type DeliveryStatus,
 		type Message,
-		type MessagesStore,
-		type Profile,
-	} from 'dash-chat-stores';
+		type MessageId,
+		isLive,
+	} from 'dash-chat-queries';
+	import {
+		getMessagesContext,
+		type MessagesContext,
+	} from '$lib/messages/messages-context';
+	import { Card } from 'konsta/svelte';
+	import { fullName, type DeviceId, type Profile } from 'dash-chat-stores';
 	import { type MessagePosition } from './message-helpers';
 	import MessageContent from './MessageContent.svelte';
 	import DeletedMessage from './DeletedMessage.svelte';
-	import UndecryptableMessage from './UndecryptableMessage.svelte';
 	import MessageTimestamp from './MessageTimestamp.svelte';
 	import EditedIndicator from './EditedIndicator.svelte';
 	import Reactions from './Reactions.svelte';
@@ -51,24 +50,19 @@
 		showAvatar?: boolean;
 		readOnly: boolean;
 		onReply?: () => void;
-		onNavigateToMessage?: (hash: Hash) => void;
+		onNavigateToMessage?: (id: MessageId) => void;
 	} = $props();
 
 	const isLast = $derived(position === 'last' || position === 'single');
-	const deleted = $derived(isDeleted(message.content));
-	const undecryptable = $derived(isUndecryptable(message.content));
+	const deleted = $derived(!isLive(message));
 	const senderDisplayName = $derived(
 		sender && sender.name ? fullName(sender) : m.unknownSender(),
 	);
 
-	const reactions = $derived(
-		hasBody(message.content) ? message.content.reactions : {},
-	);
-	const editHistory = $derived(
-		hasBody(message.content) ? message.content.editHistory : [],
-	);
+	const reactions = $derived(isLive(message) ? message.reactions : {});
+	const edited = $derived(message.status === 'edited');
 
-	const store: MessagesStore = getContext('messages-store');
+	const store = getMessagesContext();
 
 	let reactionsOpened = $state(false);
 	// Most of each row's DOM, so only mounted once the bubble is pressed; a
@@ -89,11 +83,11 @@
 </script>
 
 {#snippet metadata()}
-	{#if editHistory.length > 0}
+	{#if edited}
 		<EditedIndicator class="quiet" />
 	{/if}
 	{#if isLast}
-		<MessageTimestamp timestamp={message.timestamp} class="quiet" />
+		<MessageTimestamp timestamp={message.sentAt} class="quiet" />
 	{/if}
 {/snippet}
 
@@ -107,7 +101,7 @@
 				: 'max-w-[85%]',
 		]}
 	>
-		{#if !isMobile && hasBody(message.content)}
+		{#if !isMobile && isLive(message)}
 			<MessageHoverToolbar {message} {myDeviceId} {onReply} />
 		{/if}
 		<div class="row items-end gap-2">
@@ -126,8 +120,6 @@
 						{myDeviceId}
 						senderName={senderDisplayName}
 					/>
-				{:else if undecryptable}
-					<UndecryptableMessage {message} {position} {myDeviceId} />
 				{:else}
 					<Card
 						contentWrapPadding="px-2 py-(--message-padding-y)"
@@ -139,7 +131,7 @@
 							senderName={senderDisplayName}
 							{showSenderName}
 							{onNavigateToMessage}
-							metadata={isLast || editHistory.length > 0 ? metadata : undefined}
+							metadata={isLast || edited ? metadata : undefined}
 						/>
 					</Card>
 				{/if}
@@ -171,7 +163,7 @@
 	</div>
 {/snippet}
 
-{#if deleted || undecryptable}
+{#if deleted}
 	<div class="group flex justify-start">{@render bubble()}</div>
 {:else if isMobile}
 	<SwipeToReply {readOnly} {onReply} target={slideEl}

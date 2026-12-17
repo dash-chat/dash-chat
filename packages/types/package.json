@@ -1,0 +1,16 @@
+{
+	"name": "dash-chat-types",
+	"version": "0.0.1",
+	"type": "module",
+	"description": "The types the app's frontend packages share, and the small functions that go with them",
+	"scripts": {
+		"format": "prettier --write 'src/**/*.ts'",
+		"check": "tsc --noEmit && prettier --check 'src/**/*.ts'"
+	},
+	"devDependencies": {
+		"typescript": "^5.9.3"
+	},
+	"exports": {
+		".": "./src/index.ts"
+	}
+}

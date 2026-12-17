@@ -4,19 +4,21 @@
 	import {
 		useReactivePromise,
 		useReactivePromises,
+		useReactiveValue,
 	} from '$lib/stores/use-signal';
-	import { getContext, setContext } from 'svelte';
+	import { getContext } from 'svelte';
 	import type { Action } from 'svelte/action';
 	import { goto } from '$app/navigation';
 	import {
 		fullName,
 		type ChatsStore,
-		type ContactsStore,
 		type DeviceId,
-		type Hash,
+		opReferenceKey,
 		type GroupMemberWithProfile,
-		type Message,
 	} from 'dash-chat-stores';
+	import type { MessageId } from 'dash-chat-queries';
+	import { useChatTimeline } from '$lib/messages/chat-timeline.svelte';
+	import { provideMessagesContext } from '$lib/messages/messages-context';
 	import { createReadMessagesTracker } from '$lib/actions/track-read-messages';
 	import { Navbar, NavbarBackLink, Link, useTheme } from 'konsta/svelte';
 	import { page } from '$app/state';
@@ -36,9 +38,8 @@
 	import ScrollToBottomButton from '$lib/components/messages/ScrollToBottomButton.svelte';
 	import {
 		endsDeliveryStatusRun,
-		groupedEvents,
 		messagePosition,
-		scrollToMessage,
+		rowsInBlocks,
 	} from '$lib/components/messages/message-helpers';
 	import { createUnreadDividerTracker } from '$lib/actions/unread-divider';
 	import { useDeviceId } from '$lib/stores/my-device-id';
@@ -46,31 +47,28 @@
 
 	let chatId = page.params.chatId!;
 
-	const contactsStore: ContactsStore = getContext('contacts-store');
-
 	const chatsStore: ChatsStore = getContext('chats-store');
 	const store = chatsStore.groupChats(chatId);
-	setContext('messages-store', store.messages);
+	const myDeviceId = useDeviceId();
 
-	const readTracker = createReadMessagesTracker(store.messages, useDeviceId());
+	const messages = provideMessagesContext(chatId, store.messages);
+
+	const readTracker = createReadMessagesTracker(messages.markMessagesAsRead);
 	const readMessageOnObserve = readTracker.observe;
 
 	const info = useReactivePromise(store.info);
-	const readMessageHashes = useReactivePromise(
-		store.messages.readMessageHashes,
-	);
-	const unreadCount = useReactivePromise(store.messages.unreadCount);
 
 	const headerData = useReactivePromises(() => [
 		store.info(),
 		store.allMembers(),
 	]);
 	const messageListData = useReactivePromises(() => [
-		contactsStore.myDeviceId(),
-		store.groupedEvents(),
 		store.allMembers(),
 		store.messages.readOnly(),
 	]);
+
+	const controlEvents = useReactiveValue(store.controlEvents);
+
 	const composerData = useReactivePromises(() => [store.me(), store.info()]);
 
 	let bottomBarHeight: number = $state(60);
@@ -80,36 +78,47 @@
 	let reverseScrollPage: ReturnType<typeof ReverseScrollPage> | undefined =
 		$state();
 
+	const timeline = useChatTimeline({
+		chatId,
+		otherEvents: () =>
+			$controlEvents &&
+			Object.fromEntries(
+				Object.entries($controlEvents).map(([hash, event]) => [
+					hash,
+					{ event, at: event.timestamp },
+				]),
+			),
+		scrollPage: () => reverseScrollPage,
+		messagesRoot: () => messagesEl,
+	});
+
 	const unreadDividerTracker = createUnreadDividerTracker();
 
 	let composer: ReturnType<typeof MessageComposer> | undefined = $state();
 
 	// Scroll the message we just sent into view once its bubble mounts.
-	let justSentMessageHash: Hash | null = $state(null);
-	const scrollToBottomOnMount: Action<HTMLElement, Hash> = (_node, hash) => {
-		if (hash === justSentMessageHash) {
-			justSentMessageHash = null;
+	let justSentMessageKey: string | null = $state(null);
+	const scrollToBottomOnMount: Action<HTMLElement, string> = (_node, key) => {
+		if (key === justSentMessageKey) {
+			justSentMessageKey = null;
 			setTimeout(() => reverseScrollPage?.scrollToBottom());
 		}
 	};
 
-	function onMessageSent(messageHash: Hash) {
-		// The bubble renders off the new-operation event, which can beat
+	function onMessageSent(id: MessageId) {
+		const key = opReferenceKey(id);
+		// The bubble renders off the message-created event, which can beat
 		// sendMessage's response — if it already mounted, the action missed
 		// the handshake, so scroll now.
-		if (document.querySelector(`[data-message-hash="${messageHash}"]`)) {
+		if (document.querySelector(`[data-message-id="${key}"]`)) {
 			setTimeout(() => reverseScrollPage?.scrollToBottom());
 		} else {
-			justSentMessageHash = messageHash;
+			justSentMessageKey = key;
 		}
 		unreadDividerTracker.reset();
 	}
 
 	const theme = $derived(useTheme());
-
-	function navigateToMessage(hash: Hash) {
-		scrollToMessage(messagesEl, hash);
-	}
 
 	function deviceDisplayName(
 		deviceId: DeviceId,
@@ -199,16 +208,27 @@
 				{/await}
 			</div>
 
+			{#if timeline.hasOlderPages}
+				{#key timeline.oldestShownRow}
+					<div use:timeline.fetchOlderPageWhenSeen></div>
+				{/key}
+			{/if}
+
 			<div
 				bind:this={messagesEl}
 				class="swipe-clip-boundary column my-2 gap-1 ps-3 pe-4"
 				data-testid="group-chat-messages"
 			>
-				{#await $readMessageHashes then readHashes}
-					{#await $messageListData then [myDeviceId, messageGroupsInDays, members, readOnly]}
+				{#await $messageListData then [members, readOnly]}
+					{#if timeline.error}
+						<ErrorPlaceholder
+							message={m.errorUnexpected()}
+							error={timeline.error}
+						/>
+					{:else if timeline.days}
+						{@const messageGroupsInDays = timeline.days}
 						{@const unreadDivider = unreadDividerTracker.compute(
 							messageGroupsInDays,
-							readHashes,
 							myDeviceId,
 							isAtBottom,
 						)}
@@ -218,19 +238,19 @@
 							</div>
 
 							<div class="column">
-								{#each groupedEvents(messageGroupsInDay.eventsGroups) as { hash, item, group: messageGroup, indexInGroup: i } (hash)}
+								{#each rowsInBlocks(messageGroupsInDay.blocks) as { row, block: messageGroup, indexInBlock: i } (row.key)}
 									<div
 										class="column"
 										class:pt-[1.5px]={i > 0 && isMobile}
 										class:pt-px={i > 0 && !isMobile}
 										class:pt-3={i === 0 &&
-											messageGroup !== messageGroupsInDay.eventsGroups[0]}
+											messageGroup !== messageGroupsInDay.blocks[0]}
 										class:pb-[3px]={i === messageGroup.length - 1 &&
-											item.kind !== 'control' &&
-											item.message.author !== myDeviceId}
-										data-message-group={messageGroup[0][0]}
+											row.kind === 'message' &&
+											row.message.author !== myDeviceId}
+										data-message-group={messageGroup[0].key}
 									>
-										{#if unreadDivider.hash === hash}
+										{#if unreadDivider.key === row.key}
 											<div
 												class="unread-divider"
 												data-testid="group-chat-unread-divider"
@@ -238,10 +258,10 @@
 												{m.unreadMessages({ count: unreadDivider.count })}
 											</div>
 										{/if}
-										{#if item.kind === 'control'}
-											<SystemMessage event={item.event} />
+										{#if row.kind === 'other'}
+											<SystemMessage event={row.event} />
 										{:else}
-											{@const message = item.message}
+											{@const message = row.message}
 											{@const position = messagePosition(
 												messageGroup.length,
 												i,
@@ -249,11 +269,12 @@
 											{#if myDeviceId === message.author}
 												<div
 													class="w-full"
-													data-message-hash={hash}
-													use:scrollToBottomOnMount={hash}
+													data-message-id={row.key}
+													use:scrollToBottomOnMount={row.key}
 												>
 													<MessageFromMe
 														{message}
+														delivery={row.delivery}
 														{position}
 														{myDeviceId}
 														{readOnly}
@@ -272,7 +293,7 @@
 																	members,
 																),
 															)}
-														onNavigateToMessage={navigateToMessage}
+														onNavigateToMessage={timeline.showMessage}
 													/>
 												</div>
 											{:else}
@@ -281,10 +302,10 @@
 												)}
 												<div
 													class="w-full"
-													data-message-hash={hash}
-													use:readMessageOnObserve={readHashes?.has(hash)
+													data-message-id={row.key}
+													use:readMessageOnObserve={!row.unread
 														? null
-														: hash}
+														: message.id}
 												>
 													<MessageFromOthers
 														{message}
@@ -305,7 +326,7 @@
 																	members,
 																),
 															)}
-														onNavigateToMessage={navigateToMessage}
+														onNavigateToMessage={timeline.showMessage}
 													/>
 												</div>
 											{/if}
@@ -314,9 +335,7 @@
 								{/each}
 							</div>
 						{/each}
-					{:catch error}
-						<ErrorPlaceholder message={m.errorUnexpected()} {error} />
-					{/await}
+					{/if}
 				{:catch error}
 					<ErrorPlaceholder message={m.errorUnexpected()} {error} />
 				{/await}
@@ -325,14 +344,12 @@
 	</ReverseScrollPage>
 
 	{#if !isAtBottom}
-		{#await $unreadCount then count}
-			<div class="absolute end-4" style={`bottom: ${bottomBarHeight + 8}px`}>
-				<ScrollToBottomButton
-					unreadCount={count ?? 0}
-					onClick={() => reverseScrollPage?.scrollToBottom()}
-				/>
-			</div>
-		{/await}
+		<div class="absolute end-4" style={`bottom: ${bottomBarHeight + 8}px`}>
+			<ScrollToBottomButton
+				unreadCount={timeline.unreadCount}
+				onClick={() => reverseScrollPage?.scrollToBottom()}
+			/>
+		</div>
 	{/if}
 
 	<div
@@ -345,7 +362,7 @@
 					<div class={theme === 'ios' ? 'pb-safe' : ''}>
 						<MessageComposer
 							bind:this={composer}
-							store={store.messages}
+							store={messages}
 							destinationName={info.name}
 							onSent={onMessageSent}
 						/>

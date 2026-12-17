@@ -1,15 +1,13 @@
+import type { Day } from '$lib/messages/days';
 import { m } from '$lib/paraglide/messages.js';
 import { withinWindow } from '$lib/utils/time';
+import { type Message, type Row, isLive } from 'dash-chat-queries';
 import {
 	DELETE_FOR_EVERYONE_WINDOW_MS,
 	type DeviceId,
-	type DirectChatEvent,
 	EDIT_WINDOW_MS,
-	type Hash,
-	type Message,
 	type MessageBody,
 	type MessageDisplay,
-	hasBody,
 } from 'dash-chat-stores';
 import { find } from 'linkifyjs';
 
@@ -31,56 +29,59 @@ export function canEditMessage(
 	message: Message,
 	myDeviceId: DeviceId,
 ): boolean {
-	if (!hasBody(message.content)) return false;
+	if (!isLive(message)) return false;
 	if (message.author !== myDeviceId) return false;
 	// An edit only rewrites the text, so a caption-less attachment (image,
 	// file, voice note) has nothing to edit.
-	if (message.content.message.trim() === '') return false;
+	if (message.text.trim() === '') return false;
 	// `timestamp` is the original message op's; edits never change it.
-	return withinWindow(message.timestamp, EDIT_WINDOW_MS);
+	return withinWindow(message.sentAt, EDIT_WINDOW_MS);
 }
 
 export function canCopyMessage(message: Message): boolean {
-	return hasBody(message.content) && message.content.message !== '';
+	return isLive(message) && message.text !== '';
 }
 
 export function canDeleteMessageForEveryone(
 	message: Message,
 	myDeviceId: DeviceId,
 ): boolean {
-	if (!hasBody(message.content)) return false;
+	if (!isLive(message)) return false;
 	if (message.author !== myDeviceId) return false;
 	// `timestamp` is the original message op's; edits never change it.
-	return withinWindow(message.timestamp, DELETE_FOR_EVERYONE_WINDOW_MS);
+	return withinWindow(message.sentAt, DELETE_FOR_EVERYONE_WINDOW_MS);
 }
 
 /** The request-messages disclosure only hides actual messages; system bubbles
  * (report, block) must stay visible while the request is pending. */
-export function withoutMessages<
-	T extends { eventsGroups: Array<Array<[Hash, DirectChatEvent]>> },
->(days: T[]): T[] {
+export function withoutMessages<Other>(
+	days: Array<Day<Row<Other>>>,
+): Array<Day<Row<Other>>> {
 	return days
 		.map(day => ({
 			...day,
-			eventsGroups: day.eventsGroups
-				.map(group => group.filter(([, item]) => item.kind !== 'message'))
-				.filter(group => group.length > 0),
+			blocks: day.blocks
+				.map(block => block.filter(row => row.kind !== 'message'))
+				.filter(block => block.length > 0),
 		}))
-		.filter(day => day.eventsGroups.length > 0);
+		.filter(day => day.blocks.length > 0);
 }
 
-/** Whether the message at `index` in its group should render its delivery
- * status indicator: it carries a status, and the next event in the group does
+/** Whether the message at `index` in its block should render its delivery
+ * status indicator: it carries a status, and the next row in the block does
  * not continue the same status run. Rendering one indicator per run keeps
  * every distinct status visible without splitting the group. */
-export function endsDeliveryStatusRun<
-	T extends { kind: string; message?: Message },
->(group: Array<[Hash, T]>, index: number): boolean {
-	const message = group[index][1].message;
-	if (message?.deliveryStatus === undefined) return false;
-	return (
-		message.deliveryStatus !== group[index + 1]?.[1].message?.deliveryStatus
-	);
+export function endsDeliveryStatusRun<Other>(
+	block: Array<Row<Other>>,
+	index: number,
+): boolean {
+	const deliveryAt = (i: number) => {
+		const row = block.at(i);
+		return row?.kind === 'message' ? row.delivery : undefined;
+	};
+	const delivery = deliveryAt(index);
+	if (delivery === undefined) return false;
+	return delivery !== deliveryAt(index + 1);
 }
 
 export function messagePosition(
@@ -93,27 +94,19 @@ export function messagePosition(
 	return 'middle';
 }
 
-export interface GroupedEvent<T> {
-	hash: Hash;
-	item: T;
-	group: Array<[Hash, T]>;
-	indexInGroup: number;
+export interface RowInBlock<R> {
+	row: R;
+	block: R[];
+	indexInBlock: number;
 }
 
-/** A day's groups as one list of events, each still knowing its group, so the
- * list can be keyed by event hash alone: keying rows under their group would
- * re-mount every row of a group whenever a late arrival or a deletion changes
- * which event starts it. */
-export function groupedEvents<T>(
-	eventsGroups: Array<Array<[Hash, T]>>,
-): Array<GroupedEvent<T>> {
-	return eventsGroups.flatMap(group =>
-		group.map(([hash, item], indexInGroup) => ({
-			hash,
-			item,
-			group,
-			indexInGroup,
-		})),
+/** A day's blocks as one list of rows, each still knowing its block, so the
+ * list can be keyed by row alone: keying rows under their block would
+ * re-mount every row of a block whenever a late arrival or a deletion changes
+ * which row starts it. */
+export function rowsInBlocks<R>(blocks: R[][]): Array<RowInBlock<R>> {
+	return blocks.flatMap(block =>
+		block.map((row, indexInBlock) => ({ row, block, indexInBlock })),
 	);
 }
 
@@ -187,14 +180,15 @@ function afterScrollSettles(
 
 let pendingFlash = 0;
 
-/** Scroll `root` to the message with `hash` and flash its bubble once the
- * scroll has landed. Used by both chat search and reply-quote navigation. */
+/** Scroll `root` to the message whose id has the `opReferenceKey` `key`, and
+ * flash its bubble once the scroll has landed. Used by both chat search and
+ * reply-quote navigation. */
 export function scrollToMessage(
 	root: HTMLElement | undefined,
-	hash: string,
+	key: string,
 ): void {
 	if (!root) return;
-	const el = root.querySelector(`[data-message-hash="${hash}"]`);
+	const el = root.querySelector(`[data-message-id="${key}"]`);
 	if (!el) return;
 	el.scrollIntoView({ behavior: 'smooth', block: 'center' });
 	root

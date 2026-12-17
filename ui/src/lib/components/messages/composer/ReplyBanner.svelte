@@ -1,14 +1,11 @@
 <script lang="ts">
+	import { type Message, isLive } from 'dash-chat-queries';
 	import '@awesome.me/webawesome/dist/components/icon/icon.js';
 	import { slide } from 'svelte/transition';
 	import { m } from '$lib/paraglide/messages.js';
 	import { mdiClose } from '@mdi/js';
 	import { wrapPathInSvg } from '$lib/utils/icon';
-	import {
-		type Message,
-		hasBody,
-		mediaBundleToAttachment,
-	} from 'dash-chat-stores';
+	import { mediaBundleToAttachment } from 'dash-chat-stores';
 	import IconButton from '$lib/components/IconButton.svelte';
 	import QuoteFrame from '$lib/components/messages/QuoteFrame.svelte';
 
@@ -23,10 +20,10 @@
 		onCancel: () => void;
 	} = $props();
 
-	const body = $derived(hasBody(message.content) ? message.content : null);
+	const body = $derived(isLive(message) ? message : null);
 	const media = $derived(mediaBundleToAttachment(body?.media));
 	const preview = $derived(
-		body?.message ||
+		body?.text ||
 			(media?.kind === 'photos'
 				? m.photo()
 				: media?.kind === 'file'

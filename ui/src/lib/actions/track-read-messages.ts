@@ -1,4 +1,5 @@
-import type { DeviceId, Hash, Message, MessagesStore } from 'dash-chat-stores';
+import type { MessageId } from 'dash-chat-queries';
+import { opReferenceKey } from 'dash-chat-stores';
 import type { Action } from 'svelte/action';
 
 interface TrackReadMessagesOptions {
@@ -6,55 +7,21 @@ interface TrackReadMessagesOptions {
 }
 
 export interface ReadMessagesTracker {
-	observe: Action<HTMLElement, Hash | null>;
+	/** Marks the message as read once it comes into view. `null` for one that
+	 * needs no marking. */
+	observe: Action<HTMLElement, MessageId | null>;
 	destroy(): void;
 }
 
-/** Chronological display order of two messages: timestamp, hash as
- * tiebreak — the same ordering the message list renders in. */
-function messageOrder(a: Message, b: Message): number {
-	return a.timestamp - b.timestamp || a.hash.localeCompare(b.hash);
-}
-
-/** Marks the seen messages as read, together with every earlier unread
- * message from other devices — seeing a message implies having seen
- * everything before it in the conversation. */
-async function markSeenAndEarlierAsRead(
-	store: MessagesStore,
-	me: DeviceId,
-	seen: Hash[],
-): Promise<void> {
-	const messages = await store.messages();
-	const readHashes = await store.readMessageHashes();
-
-	let latest: Message | undefined;
-	for (const hash of seen) {
-		const message = messages[hash];
-		if (message && (!latest || messageOrder(latest, message) < 0)) {
-			latest = message;
-		}
-	}
-
-	const toMark = new Set(seen);
-	if (latest) {
-		for (const message of Object.values(messages)) {
-			if (message.author === me) continue;
-			if (readHashes.has(message.hash)) continue;
-			if (messageOrder(message, latest) <= 0) toMark.add(message.hash);
-		}
-	}
-	await store.markAsRead(Array.from(toMark));
-}
-
+/** Marks the messages that come into view as read, in batches. */
 export function createReadMessagesTracker(
-	store: MessagesStore,
-	myDeviceId: DeviceId,
+	markAsRead: (messages: MessageId[]) => Promise<unknown>,
 	options: TrackReadMessagesOptions = {},
 ): ReadMessagesTracker {
 	const { debounceMs = 500 } = options;
 	const maxRetryDelayMs = 30_000;
-	const visible = new Set<Hash>();
-	const ids = new WeakMap<Element, Hash>();
+	const visible = new Map<string, MessageId>();
+	const ids = new WeakMap<Element, MessageId>();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let retryDelay = debounceMs;
 	let destroyed = false;
@@ -62,16 +29,16 @@ export function createReadMessagesTracker(
 
 	const flush = () => {
 		if (destroyed || visible.size === 0) return;
-		const batch = Array.from(visible);
+		const batch = new Map(visible);
 		visible.clear();
-		markSeenAndEarlierAsRead(store, myDeviceId, batch)
+		markAsRead([...batch.values()])
 			.then(() => {
 				retryDelay = debounceMs;
 			})
 			.catch(err => {
 				if (destroyed) return;
-				console.error('marking messages read failed, re-queuing hashes', err);
-				for (const hash of batch) visible.add(hash);
+				console.error('marking messages read failed, re-queuing them', err);
+				for (const [key, id] of batch) visible.set(key, id);
 				retryDelay = Math.min(retryDelay * 2, maxRetryDelayMs);
 				clearTimeout(timer);
 				timer = setTimeout(flush, retryDelay);
@@ -82,7 +49,7 @@ export function createReadMessagesTracker(
 		for (const entry of entries) {
 			if (!entry.isIntersecting) continue;
 			const id = ids.get(entry.target);
-			if (id !== undefined) visible.add(id);
+			if (id !== undefined) visible.set(opReferenceKey(id), id);
 		}
 		clearTimeout(timer);
 		if (!flushedOnce) {
@@ -93,7 +60,7 @@ export function createReadMessagesTracker(
 	});
 
 	// A message counts as read once its bottom edge scrolls into view
-	const observe: Action<HTMLElement, Hash | null> = (node, id) => {
+	const observe: Action<HTMLElement, MessageId | null> = (node, id) => {
 		const sentinel = document.createElement('div');
 		sentinel.style.height = '1px';
 		sentinel.style.marginTop = '-1px';
@@ -104,11 +71,11 @@ export function createReadMessagesTracker(
 			observer.observe(sentinel);
 		}
 		return {
-			update(newId: Hash | null) {
+			update(newId: MessageId | null) {
 				if (newId === null) {
 					observer.unobserve(sentinel);
 					ids.delete(sentinel);
-				} else if (ids.get(sentinel) !== newId) {
+				} else if (!ids.has(sentinel)) {
 					ids.set(sentinel, newId);
 					observer.observe(sentinel);
 				}

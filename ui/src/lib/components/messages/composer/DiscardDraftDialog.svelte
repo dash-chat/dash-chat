@@ -1,7 +1,7 @@
 <script lang="ts">
+	import type { Message } from 'dash-chat-queries';
 	import { m } from '$lib/paraglide/messages.js';
 	import ActionDialog from '$lib/components/navigation/ActionDialog.svelte';
-	import type { Message } from 'dash-chat-stores';
 
 	interface Props {
 		/** Called with the message once the user agrees to drop the draft. */

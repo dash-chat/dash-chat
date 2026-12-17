@@ -1,13 +1,16 @@
 <script lang="ts">
-	import { Card } from 'konsta/svelte';
 	import {
-		type DeviceId,
-		type Hash,
+		type DeliveryStatus,
 		type Message,
-		type MessagesStore,
-		hasBody,
-		isDeleted,
-	} from 'dash-chat-stores';
+		type MessageId,
+		isLive,
+	} from 'dash-chat-queries';
+	import {
+		getMessagesContext,
+		type MessagesContext,
+	} from '$lib/messages/messages-context';
+	import { Card } from 'konsta/svelte';
+	import { type DeviceId } from 'dash-chat-stores';
 	import { type MessagePosition } from './message-helpers';
 	import MessageContent from './MessageContent.svelte';
 	import DeletedMessage from './DeletedMessage.svelte';
@@ -31,6 +34,7 @@
 		position,
 		myDeviceId,
 		searchQuery,
+		delivery,
 		showDeliveryStatus = false,
 		readOnly,
 		onEdit,
@@ -41,26 +45,24 @@
 		position: MessagePosition;
 		myDeviceId: DeviceId;
 		searchQuery: string;
+		/** How far the message has got. */
+		delivery: DeliveryStatus | undefined;
 		/** Whether to render the message's delivery status indicator — see
 		 * `endsDeliveryStatusRun`. */
 		showDeliveryStatus?: boolean;
 		readOnly: boolean;
 		onEdit?: () => void;
 		onReply?: () => void;
-		onNavigateToMessage?: (hash: Hash) => void;
+		onNavigateToMessage?: (id: MessageId) => void;
 	} = $props();
 
 	const isLast = $derived(position === 'last' || position === 'single');
-	const deleted = $derived(isDeleted(message.content));
+	const deleted = $derived(!isLive(message));
 
-	const reactions = $derived(
-		hasBody(message.content) ? message.content.reactions : {},
-	);
-	const editHistory = $derived(
-		hasBody(message.content) ? message.content.editHistory : [],
-	);
+	const reactions = $derived(isLive(message) ? message.reactions : {});
+	const edited = $derived(message.status === 'edited');
 
-	const store: MessagesStore = getContext('messages-store');
+	const store = getMessagesContext();
 
 	let reactionsOpened = $state(false);
 	// Most of each row's DOM, so only mounted once the bubble is pressed; a
@@ -81,16 +83,16 @@
 
 {#snippet metadata()}
 	<span class="flex items-center gap-1 opacity-80">
-		{#if editHistory.length > 0}
+		{#if edited}
 			<EditedIndicator />
 		{/if}
 		{#if isLast}
-			<MessageTimestamp timestamp={message.timestamp} />
+			<MessageTimestamp timestamp={message.sentAt} />
 		{/if}
-		{#if showDeliveryStatus && message.deliveryStatus}
+		{#if showDeliveryStatus && delivery}
 			<MessageStatusIndicator
-				status={message.deliveryStatus}
-				timestamp={message.timestamp}
+				status={delivery === 'hub' ? 'mailbox' : delivery}
+				timestamp={message.sentAt}
 			/>
 		{/if}
 	</span>
@@ -106,7 +108,7 @@
 				: 'max-w-[85%]',
 		]}
 	>
-		{#if !isMobile && hasBody(message.content)}
+		{#if !isMobile && isLive(message)}
 			<MessageHoverToolbar {message} {myDeviceId} {onEdit} {onReply} reverse />
 		{/if}
 		{#if deleted}
@@ -128,7 +130,7 @@
 					senderName={m.you()}
 					mine
 					{onNavigateToMessage}
-					metadata={isLast || editHistory.length > 0 || showDeliveryStatus
+					metadata={isLast || edited || showDeliveryStatus
 						? metadata
 						: undefined}
 				/>

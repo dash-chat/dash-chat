@@ -1,6 +1,11 @@
 <script lang="ts">
+	import type { Message } from 'dash-chat-queries';
+	import {
+		getMessagesContext,
+		type MessagesContext,
+	} from '$lib/messages/messages-context';
 	import { m } from '$lib/paraglide/messages.js';
-	import type { DeviceId, Message, MessagesStore } from 'dash-chat-stores';
+	import type { DeviceId } from 'dash-chat-stores';
 	import { getContext } from 'svelte';
 	import ActionDialog from '$lib/components/navigation/ActionDialog.svelte';
 	import { canDeleteMessageForEveryone } from './message-helpers';
@@ -13,7 +18,7 @@
 
 	let { message, myDeviceId, opened = $bindable() }: Props = $props();
 
-	const store: MessagesStore = getContext('messages-store');
+	const store = getMessagesContext();
 
 	// Delete-for-me is offered on every message; delete-for-everyone only on my
 	// own, and only within the delete window.

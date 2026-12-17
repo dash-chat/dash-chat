@@ -1,6 +1,7 @@
 <script lang="ts">
+	import { type Message, type MessageId, isLive } from 'dash-chat-queries';
 	import type { Snippet } from 'svelte';
-	import { type Hash, type Message, hasBody } from 'dash-chat-stores';
+	import { type Hash } from 'dash-chat-stores';
 	import { senderColor } from './message-helpers';
 	import { shrinkToWidestLine } from '$lib/actions/shrink-to-widest-line';
 	import { timelineImageBox } from '$lib/utils/media';
@@ -8,7 +9,7 @@
 	import FileAttachment from './attachments/FileAttachment.svelte';
 	import VoiceNoteAttachment from './attachments/voice-notes/VoiceNoteAttachment.svelte';
 	import MessageText from './MessageText.svelte';
-	import ReplyQuote from './ReplyQuote.svelte';
+	import MessageQuote from './MessageQuote.svelte';
 
 	let {
 		message,
@@ -28,17 +29,17 @@
 		showSenderName?: boolean;
 		/** Whether the enclosing bubble is my own message. */
 		mine?: boolean;
-		onNavigateToMessage?: (hash: Hash) => void;
+		onNavigateToMessage?: (id: MessageId) => void;
 	} = $props();
 
-	const body = $derived(hasBody(message.content) ? message.content : null);
+	const body = $derived(isLive(message) ? message : null);
 	const media = $derived(body?.media ?? null);
 	const voiceNote = $derived(media?.find(m => m.kind === 'VoiceNote'));
 	const file = $derived(media?.find(m => m.kind === 'File'));
 	const photos = $derived(
 		file ? [] : (media?.filter(m => m.kind === 'Photo') ?? []),
 	);
-	const hasText = $derived(!!body?.message);
+	const hasText = $derived(!!body?.text);
 	const isMediaOnly = $derived(
 		!hasText && (photos.length > 0 || !!file || !!voiceNote),
 	);
@@ -69,18 +70,14 @@
 	</div>
 {/if}
 <div class="content flex flex-col gap-1">
-	{#if message.replyQuote}
+	{#if message.replyTo}
 		<div class="quote" style={mediaCapStyle}>
-			<ReplyQuote
-				reply={message.replyQuote}
-				{mine}
-				onNavigate={onNavigateToMessage}
-			/>
+			<MessageQuote replyTo={message.replyTo} {mine} {onNavigateToMessage} />
 		</div>
 	{/if}
 	{#if photos.length > 0}
 		<div class="media photos">
-			<PhotosAttachment {photos} {senderName} timestamp={message.timestamp} />
+			<PhotosAttachment {photos} {senderName} timestamp={message.sentAt} />
 			{#if isMediaOnly && metadata}
 				<div
 					class="photo-meta pointer-events-none absolute inset-x-0 bottom-0 flex items-center justify-end gap-1 px-2 pt-4 pb-1"
@@ -112,7 +109,7 @@
 				</div>
 			{/if}
 			<div class="relative top-px max-w-full" use:shrinkToWidestLine>
-				<MessageText text={body?.message ?? ''} {searchQuery} />
+				<MessageText text={body?.text ?? ''} {searchQuery} />
 				<!-- Reserves the metadata's space in the bottom-end corner, since
 			     wrapped text cannot be made to avoid an absolute box via CSS. -->
 				{#if metadata}

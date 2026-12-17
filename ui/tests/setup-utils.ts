@@ -714,12 +714,12 @@ function collectFilePickers(): FilePickerRequest[] {
  * touchmove's preventDefault. Synthesized as bare events with a `touches`
  * list: WebKit and Chromium disagree about constructing real `Touch` objects,
  * and the handler only reads coordinates. */
-function swipeToReply(messageHash: string): boolean {
+function swipeToReply(messageId: string): boolean {
 	const row = document.querySelector(
-		`[data-message-hash="${messageHash}"] [data-testid="swipe-to-reply"]`,
+		`[data-message-id="${messageId}"] [data-testid="swipe-to-reply"]`,
 	);
 	if (!row) {
-		throw new Error(`No swipeable row for message hash ${messageHash}`);
+		throw new Error(`No swipeable row for message ${messageId}`);
 	}
 	const sign = getComputedStyle(row).direction === 'rtl' ? -1 : 1;
 	const startX = sign === 1 ? 40 : window.innerWidth - 40;

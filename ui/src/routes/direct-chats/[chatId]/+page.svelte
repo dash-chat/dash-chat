@@ -7,7 +7,14 @@
 		useReactivePromises,
 		useReactiveValue,
 	} from '$lib/stores/use-signal';
-	import { getContext, setContext, onMount, tick } from 'svelte';
+	import { getContext, onMount } from 'svelte';
+	import {
+		messageNearestTo,
+		searchMessages,
+		type MessageId,
+	} from 'dash-chat-queries';
+	import { useChatTimeline } from '$lib/messages/chat-timeline.svelte';
+	import { provideMessagesContext } from '$lib/messages/messages-context';
 	import { goto } from '$app/navigation';
 	import {
 		fullName,
@@ -17,7 +24,6 @@
 		type DeviceId,
 		type DirectChatEvent,
 		type Hash,
-		type Message,
 		type Profile,
 		opReferenceKey,
 	} from 'dash-chat-stores';
@@ -67,9 +73,8 @@
 	import SystemMessage from '$lib/components/messages/SystemMessage.svelte';
 	import {
 		endsDeliveryStatusRun,
-		groupedEvents,
+		rowsInBlocks,
 		messagePosition,
-		scrollToMessage,
 		withoutMessages,
 	} from '$lib/components/messages/message-helpers';
 	import { createUnreadDividerTracker } from '$lib/actions/unread-divider';
@@ -85,13 +90,13 @@
 
 	const chatsStore: ChatsStore = getContext('chats-store');
 	const store = chatsStore.directChats(chatId);
-	setContext('messages-store', store.messages);
+	const messages = provideMessagesContext(chatId, store.messages);
 
 	const blocked = useReactivePromise(store.isBlocked);
 
 	const peerAgentId = useReactiveValue(store.peerAgentId);
 
-	const readTracker = createReadMessagesTracker(store.messages, useDeviceId());
+	const readTracker = createReadMessagesTracker(messages.markMessagesAsRead);
 	const readMessageOnObserve = readTracker.observe;
 
 	const myDeviceId = useReactivePromise(contactsStore.myDeviceId);
@@ -100,13 +105,32 @@
 	const contactRequest = useReactivePromise(store.contactRequest);
 	const awaitingAcceptance = useReactiveValue(store.awaitingAcceptance);
 	const messageListData = useReactivePromises(() => [
-		store.groupedEvents(),
 		store.messages.readOnly(),
 	]);
-	const readMessageHashes = useReactivePromise(
-		store.messages.readMessageHashes,
+
+	type OtherEvent = Exclude<DirectChatEvent, { kind: 'message' }>;
+
+	// The store builds the chat's report and block bubbles only as part of
+	// its own list of the chat's events.
+	const storeEvents = useReactiveValue(store.groupedEvents);
+
+	function otherEvent(hash: Hash, event: OtherEvent) {
+		const at =
+			event.kind === 'report' ? event.report.timestamp : event.event.timestamp;
+		return [hash, { event, at }] as const;
+	}
+
+	const otherEvents = $derived(
+		$storeEvents &&
+			Object.fromEntries(
+				$storeEvents
+					.flatMap(day => day.eventsGroups)
+					.flat()
+					.flatMap(([hash, event]) =>
+						event.kind === 'message' ? [] : [otherEvent(hash, event)],
+					),
+			),
 	);
-	const unreadCount = useReactivePromise(store.messages.unreadCount);
 
 	async function acceptContactRequest(contactRequest: ContactRequest) {
 		try {
@@ -148,28 +172,11 @@
 
 	const unreadDividerTracker = createUnreadDividerTracker();
 
-	/** A message's row outlives the republication of its operation into the
-	 * chat's space on acceptance, which changes its hash. */
-	function rowKey(hash: Hash, event: DirectChatEvent): string {
-		return event.kind === 'message' && event.message.reference !== undefined
-			? opReferenceKey(event.message.reference)
-			: hash;
-	}
-
-	function countMessages(
-		days: Array<{ eventsGroups: Array<Array<[Hash, DirectChatEvent]>> }>,
-	): number {
-		return days
-			.flatMap(day => day.eventsGroups)
-			.flat()
-			.filter(([, item]) => item.kind === 'message').length;
-	}
-
 	// Search state
 	let searchMode = $state(page.url.searchParams.has('search'));
 	let searchQuery = $state('');
 	let currentMatchIndex = $state(0);
-	let matchingHashes: Hash[] = $state([]);
+	let matches: MessageId[] = $state([]);
 
 	const focusOnMount: Action = node => {
 		node.focus();
@@ -179,23 +186,31 @@
 		$state();
 	let parentDivEl: HTMLDivElement | null = $state(null);
 
+	const timeline = useChatTimeline({
+		chatId,
+		otherEvents: () => otherEvents,
+		scrollPage: () => reverseScrollPage,
+		messagesRoot: () => parentDivEl ?? undefined,
+	});
+
 	// Scroll the message we just sent into view once its bubble mounts.
-	let justSentMessageHash: Hash | null = $state(null);
-	const scrollToBottomOnMount: Action<HTMLElement, Hash> = (_node, hash) => {
-		if (hash === justSentMessageHash) {
-			justSentMessageHash = null;
+	let justSentMessageKey: string | null = $state(null);
+	const scrollToBottomOnMount: Action<HTMLElement, string> = (_node, key) => {
+		if (key === justSentMessageKey) {
+			justSentMessageKey = null;
 			setTimeout(() => reverseScrollPage?.scrollToBottom());
 		}
 	};
 
-	function onMessageSent(messageHash: Hash) {
-		// The bubble renders off the new-operation event, which can beat
+	function onMessageSent(id: MessageId) {
+		const key = opReferenceKey(id);
+		// The bubble renders off the message-created event, which can beat
 		// sendMessage's response — if it already mounted, the action missed
 		// the handshake, so scroll now.
-		if (document.querySelector(`[data-message-hash="${messageHash}"]`)) {
+		if (document.querySelector(`[data-message-id="${key}"]`)) {
 			setTimeout(() => reverseScrollPage?.scrollToBottom());
 		} else {
-			justSentMessageHash = messageHash;
+			justSentMessageKey = key;
 		}
 		unreadDividerTracker.reset();
 	}
@@ -206,38 +221,36 @@
 		}
 	});
 
+	const SEARCH_DEBOUNCE_MS = 200;
+
+	function showMatches(found: MessageId[]) {
+		matches = found;
+		// A search opens on its newest match.
+		currentMatchIndex = Math.max(found.length - 1, 0);
+		scrollToMatch();
+	}
+
 	$effect(() => {
-		const q = searchQuery;
-		tick().then(() => {
-			if (!q || !searchMode) {
-				matchingHashes = [];
-				currentMatchIndex = 0;
-				return;
-			}
-			const lowerQ = q.toLowerCase();
-			const els = parentDivEl?.querySelectorAll('[data-message-hash]') ?? [];
-			const matches: Hash[] = [];
-			els.forEach(el => {
-				const hash = el.getAttribute('data-message-hash') as Hash;
-				const text = el.querySelector('[data-message-text]')?.textContent || '';
-				if (text.toLowerCase().includes(lowerQ)) matches.push(hash);
+		const text = searchMode ? searchQuery.trim() : '';
+		if (text === '') {
+			matches = [];
+			return;
+		}
+		let superseded = false;
+		const debounce = setTimeout(() => {
+			searchMessages(chatId, text).then(found => {
+				if (!superseded) showMatches(found);
 			});
-			matchingHashes = matches;
-			currentMatchIndex = matches.length > 0 ? matches.length - 1 : 0;
-			if (matches.length > 0) scrollToMatch();
-		});
+		}, SEARCH_DEBOUNCE_MS);
+		return () => {
+			superseded = true;
+			clearTimeout(debounce);
+		};
 	});
 
 	function scrollToMatch() {
-		if (matchingHashes.length === 0) return;
-		scrollToMessage(
-			parentDivEl ?? undefined,
-			matchingHashes[currentMatchIndex],
-		);
-	}
-
-	function navigateToMessage(hash: Hash) {
-		scrollToMessage(parentDivEl ?? undefined, hash);
+		const match = matches[currentMatchIndex];
+		if (match !== undefined) timeline.showMessage(match);
 	}
 
 	function deviceDisplayName(
@@ -250,41 +263,27 @@
 	}
 
 	function goToPreviousMatch() {
-		if (!matchingHashes.length) return;
+		if (matches.length === 0) return;
 		currentMatchIndex =
-			(currentMatchIndex - 1 + matchingHashes.length) % matchingHashes.length;
+			(currentMatchIndex - 1 + matches.length) % matches.length;
 		scrollToMatch();
 	}
 
 	function goToNextMatch() {
-		if (!matchingHashes.length) return;
-		currentMatchIndex = (currentMatchIndex + 1) % matchingHashes.length;
+		if (matches.length === 0) return;
+		currentMatchIndex = (currentMatchIndex + 1) % matches.length;
 		scrollToMatch();
 	}
 
 	function closeSearch() {
 		searchMode = false;
 		searchQuery = '';
-		matchingHashes = [];
 		currentMatchIndex = 0;
 	}
 
-	function jumpToDate(dateStr: string) {
-		const target = new Date(dateStr).getTime();
-		const dayTags = Array.from(
-			parentDivEl?.querySelectorAll('[data-day]') ?? [],
-		);
-		let closest: Element | null = null;
-		let closestDiff = Infinity;
-		for (const el of dayTags) {
-			const day = new Date(el.getAttribute('data-day')!).getTime();
-			const diff = Math.abs(day - target);
-			if (diff < closestDiff) {
-				closestDiff = diff;
-				closest = el;
-			}
-		}
-		closest?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+	async function jumpToDate(dateStr: string) {
+		const nearest = await messageNearestTo(chatId, new Date(dateStr).getTime());
+		if (nearest !== null) await timeline.showMessage(nearest);
 	}
 
 	const theme = $derived(useTheme());
@@ -391,17 +390,25 @@
 						{/if}
 					{/snippet}
 
-					{#await $readMessageHashes then readHashes}
-						{#await $messageListData then [messageGroupsInDays, readOnly]}
+					{#await $messageListData then [readOnly]}
+						{#if timeline.error}
+							<ErrorPlaceholder
+								message={m.errorUnexpected()}
+								error={timeline.error}
+							/>
+						{:else if timeline.days}
+							{@const messageGroupsInDays = timeline.days}
 							{@const unreadDivider = unreadDividerTracker.compute(
 								messageGroupsInDays,
-								readHashes,
 								myDeviceId,
 								isAtBottom,
 							)}
 							{@const requestMessageCount =
 								contactRequest !== undefined
-									? countMessages(messageGroupsInDays)
+									? messageGroupsInDays
+											.flatMap(day => day.blocks)
+											.flat()
+											.filter(row => row.kind === 'message').length
 									: 0}
 							{@const visibleGroupsInDays =
 								contactRequest === undefined || requestMessagesRevealed
@@ -507,6 +514,12 @@
 									</div>
 								</div>
 
+								{#if timeline.hasOlderPages}
+									{#key timeline.oldestShownRow}
+										<div use:timeline.fetchOlderPageWhenSeen></div>
+									{/key}
+								{/if}
+
 								{#if requestMessageCount > 0}
 									<RequestMessagesDisclosure
 										count={requestMessageCount}
@@ -524,19 +537,19 @@
 										</div>
 
 										<div class="column">
-											{#each groupedEvents(messageGroupsInDay.eventsGroups) as { hash, item, group: messageGroup, indexInGroup: i } (rowKey(hash, item))}
+											{#each rowsInBlocks(messageGroupsInDay.blocks) as { row, block: messageGroup, indexInBlock: i } (row.key)}
 												<div
 													class="column"
 													class:pt-[1.5px]={i > 0 && isMobile}
 													class:pt-px={i > 0 && !isMobile}
 													class:pt-3={i === 0 &&
-														messageGroup !== messageGroupsInDay.eventsGroups[0]}
+														messageGroup !== messageGroupsInDay.blocks[0]}
 													class:pb-[3px]={i === messageGroup.length - 1 &&
-														item.kind === 'message' &&
-														item.message.author !== myDeviceId}
-													data-message-group={messageGroup[0][0]}
+														row.kind === 'message' &&
+														row.message.author !== myDeviceId}
+													data-message-group={messageGroup[0].key}
 												>
-													{#if unreadDivider.hash === hash}
+													{#if unreadDivider.key === row.key}
 														<div
 															class="unread-divider"
 															data-testid="direct-chat-unread-divider"
@@ -546,12 +559,14 @@
 															})}
 														</div>
 													{/if}
-													{#if item.kind === 'report'}
-														<ReportMessage />
-													{:else if item.kind === 'block'}
-														<SystemMessage event={item.event} />
+													{#if row.kind === 'other'}
+														{#if row.event.kind === 'report'}
+															<ReportMessage />
+														{:else}
+															<SystemMessage event={row.event.event} />
+														{/if}
 													{:else}
-														{@const message = item.message}
+														{@const message = row.message}
 														{@const position = messagePosition(
 															messageGroup.length,
 															i,
@@ -559,11 +574,12 @@
 														{#if myDeviceId == message.author}
 															<div
 																class="w-full"
-																data-message-hash={hash}
-																use:scrollToBottomOnMount={hash}
+																data-message-id={row.key}
+																use:scrollToBottomOnMount={row.key}
 															>
 																<MessageFromMe
 																	{message}
+																	delivery={row.delivery}
 																	{position}
 																	{myDeviceId}
 																	{readOnly}
@@ -582,17 +598,17 @@
 																				profile,
 																			),
 																		)}
-																	onNavigateToMessage={navigateToMessage}
+																	onNavigateToMessage={timeline.showMessage}
 																/>
 															</div>
 														{:else}
 															<div
 																class="w-full"
-																data-message-hash={hash}
+																data-message-id={row.key}
 																use:readMessageOnObserve={contactRequest !==
-																	undefined || readHashes?.has(hash)
+																	undefined || !row.unread
 																	? null
-																	: hash}
+																	: message.id}
 															>
 																<MessageFromOthers
 																	{message}
@@ -610,7 +626,7 @@
 																				profile,
 																			),
 																		)}
-																	onNavigateToMessage={navigateToMessage}
+																	onNavigateToMessage={timeline.showMessage}
 																/>
 															</div>
 														{/if}
@@ -621,9 +637,7 @@
 									{/each}
 								</div>
 							</div>
-						{:catch error}
-							<ErrorPlaceholder message={m.errorUnexpected()} {error} />
-						{/await}
+						{/if}
 					{:catch error}
 						<ErrorPlaceholder message={m.errorUnexpected()} {error} />
 					{/await}
@@ -695,17 +709,15 @@
 				/>
 
 				{#if !isAtBottom}
-					{#await $unreadCount then count}
-						<div
-							class="absolute end-4"
-							style={`bottom: ${bottomBarHeight + 8}px`}
-						>
-							<ScrollToBottomButton
-								unreadCount={count ?? 0}
-								onClick={() => reverseScrollPage?.scrollToBottom()}
-							/>
-						</div>
-					{/await}
+					<div
+						class="absolute end-4"
+						style={`bottom: ${bottomBarHeight + 8}px`}
+					>
+						<ScrollToBottomButton
+							unreadCount={timeline.unreadCount}
+							onClick={() => reverseScrollPage?.scrollToBottom()}
+						/>
+					</div>
 				{/if}
 
 				<div
@@ -720,7 +732,7 @@
 								<div class={theme === 'ios' ? 'pb-safe' : ''}>
 									<MessageComposer
 										bind:this={composer}
-										store={store.messages}
+										store={messages}
 										destinationName={profile ? fullName(profile) : undefined}
 										attachmentsDisabled={$awaitingAcceptance === true}
 										onSent={onMessageSent}
@@ -737,7 +749,7 @@
 									{#if searchMode}
 										<SearchNavBar
 											current={currentMatchIndex + 1}
-											total={matchingHashes.length}
+											total={matches.length}
 											hasQuery={searchQuery !== ''}
 											onPrevious={goToPreviousMatch}
 											onNext={goToNextMatch}

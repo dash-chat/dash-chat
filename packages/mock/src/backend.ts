@@ -1,4 +1,10 @@
 import blakejs from 'blakejs';
+import type {
+	DeliveryMarkers,
+	ReadMarker,
+	SortKey,
+	TimelineEntry,
+} from 'dash-chat-queries';
 import {
 	type AgentId,
 	type AllMailboxesConnectionState,
@@ -16,6 +22,7 @@ import {
 	type MailboxConnectionHealth,
 	type MediaBundle,
 	type MessageAcks,
+	type OpReference,
 	type OperationSyncState,
 	type Payload,
 	type Profile,
@@ -28,10 +35,22 @@ import {
 	chatRefOf,
 	directChatIdOf,
 	mailboxLogKey,
+	opReferenceKey,
 } from 'dash-chat-stores';
 import type { WifiNetwork } from 'tauri-plugin-wifi-api';
 
 import { hashOfMockOpReference, mockOpReference } from './op-reference';
+import {
+	type Chat,
+	type MessageEvent,
+	chatOf,
+	deliveryMarkersOf,
+	messageNearestTo,
+	readAlongWith,
+	readMarkersOf,
+	searchMessages,
+	timelinePage,
+} from './timeline';
 
 export interface Person {
 	agentId: AgentId;
@@ -166,6 +185,14 @@ function append(
 	return operation;
 }
 
+/** The values `byKey` holds for `ids`, by their `opReferenceKey`. */
+function held<Value>(byKey: Map<string, Value>, ids: OpReference[]): Value[] {
+	return ids.flatMap(id => {
+		const value = byKey.get(opReferenceKey(id));
+		return value === undefined ? [] : [value];
+	});
+}
+
 function individual(person: Person): AuthGroupMember {
 	return { Individual: person.deviceId };
 }
@@ -215,6 +242,7 @@ export class MockBackend {
 
 	setWorld(changes: Partial<World>): void {
 		Object.assign(this.world, changes);
+		this.emitDeliveryMarkers();
 		if (changes.messageAcks !== undefined) {
 			for (const topic of this.logs.keys()) {
 				this.emit({
@@ -258,6 +286,7 @@ export class MockBackend {
 		);
 		this.outbox.event('p2panda://new-operation', operation);
 		this.emitTombstonesOf(operation);
+		this.emitMessageChangesOf(operation);
 		this.feedStreams();
 		return operation.hash;
 	}
@@ -659,9 +688,102 @@ export class MockBackend {
 			case 'get_group_members':
 				return this.groupMembers.get(args.chatId as ChatId) ?? [];
 			case 'get_group_control_log':
-				return [
-					...(this.controlLogs.get(args.chatId as ChatId)?.values() ?? []),
-				].flat();
+				return this.controlOperationsOf(args.chatId as ChatId);
+			case 'get_timeline_page':
+				return timelinePage(
+					this.chatOf(args.chatId as ChatId).entries,
+					args.from as SortKey | null,
+					args.to as SortKey | null,
+					args.limit as number,
+				);
+			case 'get_messages':
+				return held(
+					this.chatOf(args.chatId as ChatId).messages,
+					args.messageIds as OpReference[],
+				);
+			case 'get_versions':
+				return held(
+					this.chatOf(args.chatId as ChatId).versions,
+					args.versionIds as OpReference[],
+				);
+			case 'search_messages':
+				return searchMessages(
+					this.chatOf(args.chatId as ChatId),
+					args.query as string,
+				);
+			case 'get_message_nearest_to':
+				return messageNearestTo(
+					this.chatOf(args.chatId as ChatId),
+					args.at as number,
+				);
+			case 'get_delivery_markers':
+				return (args.authors as DeviceId[]).map(author =>
+					this.deliveryMarkersOf(args.chatId as ChatId, author),
+				);
+			case 'get_read_markers':
+				return this.readMarkersOf(args.chatId as ChatId);
+			case 'mark_messages_as_read':
+				return this.markAsRead(
+					args.chatId as ChatId,
+					args.messages as OpReference[],
+				);
+			case 'send_message_in_reply': {
+				const sent = this.writeToChat(args.chatId as ChatId, {
+					type: 'Message',
+					payload: {
+						message: args.message as string,
+						media: null,
+						reply: args.replyTo
+							? this.currentVersion(
+									args.chatId as ChatId,
+									args.replyTo as OpReference,
+								)
+							: undefined,
+					},
+				});
+				return this.messageEntryOf(args.chatId as ChatId, sent);
+			}
+			case 'edit_message_text':
+				this.writeToChat(args.chatId as ChatId, {
+					type: 'EditMessage',
+					payload: {
+						message: args.text as string,
+						target: this.currentVersion(
+							args.chatId as ChatId,
+							args.messageId as OpReference,
+						),
+					},
+				});
+				return undefined;
+			case 'react_to_message':
+				this.writeToChat(args.chatId as ChatId, {
+					type: 'Reaction',
+					payload: {
+						emoji: args.emoji as string | null,
+						target: args.messageId as OpReference,
+					},
+				});
+				return undefined;
+			case 'delete_message_for_everyone':
+				this.writeToChat(args.chatId as ChatId, {
+					type: 'DeleteMessage',
+					payload: {
+						targets: this.editsOf(
+							args.chatId as ChatId,
+							hashOfMockOpReference(args.messageId as OpReference),
+						).map(mockOpReference),
+					},
+				});
+				return undefined;
+			case 'delete_message_only_for_me':
+				this.deviceGroupOperation({
+					type: 'DeleteForMe',
+					payload: {
+						chat: chatRefOf(args.chatId as ChatId),
+						message: args.messageId as OpReference,
+					},
+				});
+				return undefined;
 
 			case 'send_message':
 				return this.writeToChat(args.chatId as ChatId, {
@@ -853,7 +975,212 @@ export class MockBackend {
 		}
 	}
 
-	private emit(event: SystemEvent): void {
+	private controlOperationsOf(chatId: ChatId): Operation[] {
+		return [...(this.controlLogs.get(chatId)?.values() ?? [])].flat();
+	}
+
+	/** The direct chat with the agent a device group operation reports,
+	 * blocks or unblocks. */
+	private directChatActedOnBy({ body }: Operation): ChatId | undefined {
+		if (body?.type !== 'DeviceGroupPayload') return undefined;
+		const { payload } = body;
+		const agent =
+			payload.type === 'ReportContact'
+				? payload.payload.agent_id
+				: payload.type === 'BlockAgent' || payload.type === 'UnblockAgent'
+					? payload.payload
+					: undefined;
+		const device = agent === undefined ? undefined : this.deviceOf(agent);
+		return device === undefined ? undefined : directChatIdOf(device);
+	}
+
+	private chatOf(chatId: ChatId): Chat {
+		return chatOf({
+			chatOps: this.operationsOf(chatId),
+			otherOps: [
+				...this.controlOperationsOf(chatId),
+				...this.operationsOf(this.me.deviceGroupTopic).filter(
+					operation => this.directChatActedOnBy(operation) === chatId,
+				),
+			],
+			tombstones: this.tombstonesOf(chatId),
+			deviceAgents: Object.fromEntries(
+				[this.me, ...this.people].map(person => [
+					person.deviceId,
+					person.agentId,
+				]),
+			),
+		});
+	}
+
+	private deliveryMarkersOf(chatId: ChatId, author: DeviceId): DeliveryMarkers {
+		return deliveryMarkersOf(
+			this.chatOf(chatId),
+			author,
+			this.world.operationsReachMailboxes,
+			this.world.messageAcks[author]?.seq,
+		);
+	}
+
+	/** The `opReferenceKey` of each message of the chat we marked as read. */
+	private readOf(chatId: ChatId): Set<string> {
+		const read = new Set<string>();
+		for (const { body } of this.operationsOf(this.me.deviceGroupTopic)) {
+			if (
+				body?.type === 'DeviceGroupPayload' &&
+				body.payload.type === 'ReadMessages' &&
+				chatIdOf(body.payload.payload.chat) === chatId
+			) {
+				body.payload.payload.messages.forEach(message =>
+					read.add(opReferenceKey(message)),
+				);
+			}
+		}
+		return read;
+	}
+
+	private readMarkersOf(chatId: ChatId): ReadMarker[] {
+		return readMarkersOf(
+			this.chatOf(chatId),
+			this.readOf(chatId),
+			this.me.deviceId,
+		);
+	}
+
+	/** Mark as read what reading `messages` reads, and return the markers of
+	 * the authors it read a message of. */
+	private markAsRead(chatId: ChatId, messages: OpReference[]): ReadMarker[] {
+		const newlyRead = readAlongWith(
+			this.chatOf(chatId),
+			this.readOf(chatId),
+			this.me.deviceId,
+			messages,
+		);
+		if (newlyRead.length === 0) return [];
+		this.deviceGroupOperation({
+			type: 'ReadMessages',
+			payload: {
+				chat: chatRefOf(chatId),
+				messages: newlyRead.map(message => message.id),
+			},
+		});
+		const authors = new Set(newlyRead.map(message => message.author));
+		return this.readMarkersOf(chatId).filter(({ author }) =>
+			authors.has(author),
+		);
+	}
+
+	/** The version of the message an edit, a delete or a reply names now. */
+	private currentVersion(chatId: ChatId, messageId: OpReference): OpReference {
+		const message = this.chatOf(chatId).messages.get(opReferenceKey(messageId));
+		return message !== undefined && message.status !== 'deletedForEveryone'
+			? message.version
+			: messageId;
+	}
+
+	/** The message `version` is a version of. */
+	private messageOf(chatId: ChatId, version: OpReference): OpReference {
+		const body = this.operationsOf(chatId).find(
+			operation => operation.hash === hashOfMockOpReference(version),
+		)?.body;
+		return body?.type === 'Chat' && body.payload.type === 'EditMessage'
+			? this.messageOf(chatId, body.payload.payload.target)
+			: version;
+	}
+
+	/** The timeline entry of the message the operation `hash` created. */
+	private messageEntryOf(
+		chatId: ChatId,
+		hash: Hash,
+	): TimelineEntry | undefined {
+		const key = opReferenceKey(mockOpReference(hash));
+		return this.chatOf(chatId).entries.find(
+			entry => entry.kind === 'message' && opReferenceKey(entry.id) === key,
+		);
+	}
+
+	private emitChatChangesOf(
+		chatId: ChatId,
+		{ hash, header }: Operation,
+		payload: ChatPayload,
+	): void {
+		const chat_id = chatId;
+		switch (payload.type) {
+			case 'Message': {
+				const entry = this.messageEntryOf(chatId, hash);
+				if (entry !== undefined) {
+					this.emit({ type: 'MessageCreated', payload: { chat_id, entry } });
+				}
+				return;
+			}
+			case 'Reaction': {
+				const agent = this.agentFor(header.verifying_key);
+				if (agent === undefined) return;
+				const { target: id, emoji } = payload.payload;
+				this.emit({
+					type: 'MessageReacted',
+					payload: { chat_id, id, agent, emoji },
+				});
+				return;
+			}
+			case 'EditMessage': {
+				const id = this.messageOf(chatId, payload.payload.target);
+				this.emit({ type: 'MessageEdited', payload: { chat_id, id } });
+				return;
+			}
+			case 'DeleteMessage': {
+				const id = this.messageOf(chatId, payload.payload.targets[0]);
+				this.emit({
+					type: 'MessageDeletedForEveryone',
+					payload: { chat_id, id },
+				});
+				return;
+			}
+		}
+	}
+
+	private emitMessageChangesOf(operation: Operation): void {
+		const { body, header } = operation;
+		if (body?.type === 'Chat') {
+			this.emitChatChangesOf(header.topic_id, operation, body.payload);
+		}
+		if (
+			body?.type === 'DeviceGroupPayload' &&
+			body.payload.type === 'DeleteForMe'
+		) {
+			const { chat, message } = body.payload.payload;
+			this.emit({
+				type: 'MessageDeletedForMe',
+				payload: { chat_id: chatIdOf(chat), id: message },
+			});
+		}
+	}
+
+	/** Tell how far my messages have got in every chat, as the world has it
+	 * now. */
+	private emitDeliveryMarkers(): void {
+		for (const chat_id of this.logs.keys()) {
+			const { hub, delivered } = this.deliveryMarkersOf(
+				chat_id,
+				this.me.deviceId,
+			);
+			const author = this.me.deviceId;
+			if (hub !== null) {
+				this.emit({
+					type: 'MessagesReachedHub',
+					payload: { chat_id, author, up_to: hub },
+				});
+			}
+			if (delivered !== null) {
+				this.emit({
+					type: 'MessagesDelivered',
+					payload: { chat_id, author, up_to: delivered },
+				});
+			}
+		}
+	}
+
+	private emit(event: SystemEvent | MessageEvent): void {
 		this.outbox.event('dashchat://system-event', event);
 	}
 

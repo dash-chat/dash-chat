@@ -125,7 +125,7 @@ export class Messages extends TestHelper {
 		return this.agent.execute(
 			(messagesSel: string, statusSel: string, t: string, group: boolean) => {
 				const wrappers = document.querySelectorAll<HTMLElement>(
-					`${messagesSel} [data-message-hash]`,
+					`${messagesSel} [data-message-id]`,
 				);
 				for (const wrapper of wrappers) {
 					if (!wrapper.textContent?.includes(t)) continue;
@@ -193,16 +193,16 @@ export class Messages extends TestHelper {
 	}
 
 	/** The rendered message whose text contains `text`, as a `Message` helper
-	 * scoped to it (by its message hash), or null if none is rendered. */
+	 * scoped to it (by its message id), or null if none is rendered. */
 	async messageWithText(text: string): Promise<Message | null> {
-		const hash = await this.agent.execute(
+		const id = await this.agent.execute(
 			(messagesSel: string, t: string) => {
 				const wrappers = document.querySelectorAll<HTMLElement>(
-					`${messagesSel} [data-message-hash]`,
+					`${messagesSel} [data-message-id]`,
 				);
 				for (const wrapper of wrappers) {
 					if (wrapper.textContent?.includes(t)) {
-						return wrapper.getAttribute('data-message-hash');
+						return wrapper.getAttribute('data-message-id');
 					}
 				}
 				return null;
@@ -210,55 +210,55 @@ export class Messages extends TestHelper {
 			this.messagesSelector,
 			text,
 		);
-		return hash === null
+		return id === null
 			? null
-			: new Message(this.agent, this, hash, this.composer);
+			: new Message(this.agent, this, id, this.composer);
 	}
 
 	/** The rendered message holding a photo whose alt contains `label`, as a
-	 * `Message` helper scoped to it (by its message hash), or null if none is
+	 * `Message` helper scoped to it (by its message id), or null if none is
 	 * rendered. */
 	async messageWithPhoto(label: string): Promise<Message | null> {
-		const hash = await this.agent.execute(
+		const id = await this.agent.execute(
 			(messagesSel: string, photosSel: string, name: string) => {
 				const wrappers = document.querySelectorAll<HTMLElement>(
-					`${messagesSel} [data-message-hash]`,
+					`${messagesSel} [data-message-id]`,
 				);
 				const wrapper = Array.from(wrappers).find(w =>
 					Array.from(w.querySelectorAll(`${photosSel} img`)).some(img =>
 						(img as HTMLImageElement).alt.includes(name),
 					),
 				);
-				return wrapper?.getAttribute('data-message-hash') ?? null;
+				return wrapper?.getAttribute('data-message-id') ?? null;
 			},
 			this.messagesSelector,
 			tid('message-attachment-photos'),
 			label,
 		);
-		return hash === null
+		return id === null
 			? null
-			: new Message(this.agent, this, hash, this.composer);
+			: new Message(this.agent, this, id, this.composer);
 	}
 
 	/** The last rendered message holding a voice note, as a `Message` helper
-	 * scoped to it (by its message hash), or null if none is rendered. */
+	 * scoped to it (by its message id), or null if none is rendered. */
 	async lastVoiceMessage(): Promise<Message | null> {
-		const hash = await this.agent.execute(
+		const id = await this.agent.execute(
 			(messagesSel: string, voiceSel: string) => {
 				const wrappers = document.querySelectorAll<HTMLElement>(
-					`${messagesSel} [data-message-hash]`,
+					`${messagesSel} [data-message-id]`,
 				);
 				const wrapper = Array.from(wrappers)
 					.reverse()
 					.find(w => w.querySelector(voiceSel) !== null);
-				return wrapper?.getAttribute('data-message-hash') ?? null;
+				return wrapper?.getAttribute('data-message-id') ?? null;
 			},
 			this.messagesSelector,
 			tid('message-attachment-voice'),
 		);
-		return hash === null
+		return id === null
 			? null
-			: new Message(this.agent, this, hash, this.composer);
+			: new Message(this.agent, this, id, this.composer);
 	}
 
 	/** Wait until a message whose text contains `text` renders, and return its
@@ -541,7 +541,7 @@ export class Messages extends TestHelper {
 				chipPrefix: string,
 			) => {
 				const wrappers = document.querySelectorAll<HTMLElement>(
-					`${messagesSel} [data-message-hash]`,
+					`${messagesSel} [data-message-id]`,
 				);
 				return Array.from(wrappers).map(w => {
 					const imgs = Array.from(
@@ -661,18 +661,18 @@ function dispatchBubbleContextMenu(wrapperSel: string) {
 	);
 }
 
-// Driver for a single rendered message, identified by its message hash.
+// Driver for a single rendered message, identified by its message id.
 // Obtain one via `Messages.messageWithText()`. Elements re-resolve on every
 // use, so a Message never holds a stale handle across re-renders.
 export class Message extends TestHelper {
 	constructor(
 		agent: WebdriverIO.Browser,
 		private messages: Messages,
-		readonly hash: string,
+		readonly id: string,
 		private composer: Composer,
 	) {
 		super(agent);
-		this.wrapperSelector = `${messages.messagesSelector} [data-message-hash="${hash}"]`;
+		this.wrapperSelector = `${messages.messagesSelector} [data-message-id="${id}"]`;
 		this.wrapper = this.el(this.wrapperSelector);
 	}
 
@@ -791,7 +791,7 @@ export class Message extends TestHelper {
 		const deadline = Date.now() + ms;
 		while (Date.now() < deadline) {
 			if (!(await this.actionsMenu.isDisplayed())) {
-				throw new Error(`Actions menu on message ${this.hash} closed`);
+				throw new Error(`Actions menu on message ${this.id} closed`);
 			}
 			await this.agent.pause(100);
 		}
@@ -879,7 +879,7 @@ export class Message extends TestHelper {
 		);
 		if (!clicked)
 			throw new Error(
-				`Hover-toolbar button "${testid}" on message ${this.hash} not found`,
+				`Hover-toolbar button "${testid}" on message ${this.id} not found`,
 			);
 	}
 
@@ -915,7 +915,7 @@ export class Message extends TestHelper {
 	async openReactionsSheet(emoji: string) {
 		await this.wrapper.$(tid(`reaction-chip-${emoji}`)).click();
 		await this.agent.waitUntil(() => this.reactionsSheetOpen(), {
-			timeoutMsg: `Reactions sheet for message ${this.hash} did not open`,
+			timeoutMsg: `Reactions sheet for message ${this.id} did not open`,
 		});
 	}
 
@@ -950,14 +950,14 @@ export class Message extends TestHelper {
 	async waitForReaction(emoji: string, timeout = SYNC_TIMEOUT) {
 		await this.agent.waitUntil(() => this.hasReaction(emoji), {
 			timeout,
-			timeoutMsg: `Reaction "${emoji}" on message ${this.hash} not found`,
+			timeoutMsg: `Reaction "${emoji}" on message ${this.id} not found`,
 		});
 	}
 
 	async waitForNoReaction(emoji: string, timeout = SYNC_TIMEOUT) {
 		await this.agent.waitUntil(async () => !(await this.hasReaction(emoji)), {
 			timeout,
-			timeoutMsg: `Reaction "${emoji}" on message ${this.hash} still present`,
+			timeoutMsg: `Reaction "${emoji}" on message ${this.id} still present`,
 		});
 	}
 
@@ -1057,8 +1057,8 @@ export class Message extends TestHelper {
 	 * a drag is not expressible as a click. */
 	async replyBySwipe(replyText: string): Promise<void> {
 		await this.agent.execute(
-			(hash: string) => window.__test.swipeToReply(hash),
-			this.hash,
+			(id: string) => window.__test.swipeToReply(id),
+			this.id,
 		);
 		await this.composeReply(replyText);
 	}
@@ -1240,7 +1240,7 @@ export class Message extends TestHelper {
 
 	/** Wait for this message to render the deleted-for-everyone placeholder
 	 * reading `text`. A delete tombstones the original message rather than
-	 * replacing it, so the hash — and this helper — stays valid across it. */
+	 * replacing it, so the id — and this helper — stays valid across it. */
 	async waitForDeleted(text: string, timeout = SYNC_TIMEOUT): Promise<void> {
 		await this.agent.waitUntil(
 			async () =>
@@ -1248,7 +1248,7 @@ export class Message extends TestHelper {
 				(await this.deletedPlaceholder.getText()).trim() === text,
 			{
 				timeout,
-				timeoutMsg: `Message ${this.hash} does not show the deleted placeholder "${text}"`,
+				timeoutMsg: `Message ${this.id} does not show the deleted placeholder "${text}"`,
 			},
 		);
 	}

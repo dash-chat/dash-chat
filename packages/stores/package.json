@@ -16,6 +16,7 @@
 	"dependencies": {
 		"@tauri-apps/api": "^2.12.4",
 		"blakejs": "^1.2.1",
+		"dash-chat-types": "workspace:*",
 		"emittery": "^1.2.0",
 		"rimraf": "^6.1.0",
 		"signalium": "^3.0.1",

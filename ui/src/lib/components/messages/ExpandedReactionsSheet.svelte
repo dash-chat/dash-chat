@@ -1,7 +1,8 @@
 <script lang="ts">
+	import { type Message, isLive } from 'dash-chat-queries';
 	import { condenseReactions } from '$lib/utils/emojis';
 	import { Block, Button, Chip } from 'konsta/svelte';
-	import { type Message, hasBody } from 'dash-chat-stores';
+	import { hasBody } from 'dash-chat-stores';
 	import EmojiPickerSheet from './EmojiPickerSheet.svelte';
 	import { useMyAgentId } from '$lib/stores/my-agent-id';
 
@@ -20,10 +21,7 @@
 	const myAgentId = useMyAgentId();
 
 	const condensed = $derived(
-		condenseReactions(
-			hasBody(message.content) ? message.content.reactions : {},
-			myAgentId,
-		),
+		condenseReactions(isLive(message) ? message.reactions : {}, myAgentId),
 	);
 </script>
 

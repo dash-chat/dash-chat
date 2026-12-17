@@ -1,7 +1,8 @@
 <script lang="ts">
 	import { m } from '$lib/paraglide/messages.js';
-	import { getContext } from 'svelte';
-	import type { AgentId, ContactsStore } from 'dash-chat-stores';
+	import { createMutation, useQueryClient } from '@tanstack/svelte-query';
+	import { unblockContactMutation } from 'dash-chat-queries';
+	import type { AgentId } from 'dash-chat-stores';
 	import ActionDialog from '$lib/components/navigation/ActionDialog.svelte';
 	import { showToast } from '$lib/utils/toasts';
 
@@ -15,11 +16,12 @@
 		name: string;
 	} = $props();
 
-	const contactsStore: ContactsStore = getContext('contacts-store');
+	const queryClient = useQueryClient();
+	const unblock = createMutation(() => unblockContactMutation(queryClient));
 
 	async function confirm() {
 		try {
-			await contactsStore.client.unblockContact(agentId);
+			await unblock.mutateAsync(agentId);
 			// Closing can unmount whatever owns `name`, so resolve the toast first.
 			const toast = m.contactUnblockedToast({ name });
 			opened = false;

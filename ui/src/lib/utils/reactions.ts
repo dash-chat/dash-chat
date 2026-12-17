@@ -1,10 +1,11 @@
+import type { MessagesContext } from '$lib/messages/messages-context';
 import { m } from '$lib/paraglide/messages.js';
 import { showToast } from '$lib/utils/toasts';
-import { type Message, type MessagesStore } from 'dash-chat-stores';
+import type { Message } from 'dash-chat-queries';
 
 /** Toggles my emoji reaction on the message, showing a toast on failure. */
 export async function toggleReaction(
-	store: MessagesStore,
+	store: MessagesContext,
 	message: Message,
 	emoji: string,
 ) {

@@ -1,4 +1,9 @@
 <script lang="ts">
+	import { type Message, type MessageId, isLive } from 'dash-chat-queries';
+	import {
+		getMessagesContext,
+		type MessagesContext,
+	} from '$lib/messages/messages-context';
 	import { m } from '$lib/paraglide/messages.js';
 	import { useTheme } from 'konsta/svelte';
 	import { onDestroy, onMount } from 'svelte';
@@ -22,12 +27,6 @@
 	import VoiceRecordButton from '$lib/components/messages/composer/voice/VoiceRecordButton.svelte';
 	import VoiceRecordingBar from '$lib/components/messages/composer/voice/VoiceRecordingBar.svelte';
 	import { VoiceRecorder } from '$lib/components/messages/composer/voice/voice-recorder.svelte';
-	import {
-		type Hash,
-		type Message,
-		type MessagesStore,
-		hasBody,
-	} from 'dash-chat-stores';
 	import { keepKeyboardOpen } from '$lib/actions/keep-keyboard-open';
 	import { renderAboveKeyboard } from '$lib/utils/virtual-keyboard/render-above-keyboard';
 	import { hideKeyboard } from 'tauri-plugin-virtual-keyboard';
@@ -58,13 +57,13 @@
 		value?: string;
 		placeholder?: string;
 		/** The direct- or group-chat store the composer persists messages to. */
-		store: MessagesStore;
+		store: MessagesContext;
 		/** Name of the chat, shown in the mobile staged-media page header. */
 		destinationName?: string;
 		/** Leaves the composer with text only: no photos, files or voice notes. */
 		attachmentsDisabled?: boolean;
 		/** Called after a message is successfully sent (e.g. to scroll the chat). */
-		onSent?: (messageHash: Hash) => void;
+		onSent?: (id: MessageId) => void;
 	}
 
 	let {
@@ -116,11 +115,11 @@
 	}
 
 	function startEdit(message: Message) {
-		if (!hasBody(message.content)) return;
+		if (!isLive(message)) return;
 		// Replying and editing are mutually exclusive composer states.
 		replying = null;
 		editing = message;
-		value = message.content.message;
+		value = message.text;
 	}
 
 	function discardDraftAndEdit(message: Message) {
@@ -135,9 +134,9 @@
 
 	async function submitEdit() {
 		const target = editing;
-		if (!target || sending || !hasBody(target.content)) return;
+		if (!target || sending || !isLive(target)) return;
 		const text = value.trim();
-		if (!text || text === target.content.message) {
+		if (!text || text === target.text) {
 			cancelEdit();
 			return;
 		}
@@ -196,7 +195,7 @@
 		const replyTo = replying;
 		try {
 			const wireMedia = stagedMedia ? await draftToMedia(stagedMedia) : null;
-			const hash = await store.sendMessage({
+			const id = await store.sendMessage({
 				message,
 				media: wireMedia,
 				replyTo,
@@ -206,7 +205,7 @@
 			if (value === message) value = '';
 			if (stagedMedia) mediaDraft.discardSent(stagedMedia);
 			if (replying === replyTo) replying = null;
-			onSent?.(hash);
+			onSent?.(id);
 			return true;
 		} catch (e) {
 			if (e instanceof AttachmentTooLargeError) {

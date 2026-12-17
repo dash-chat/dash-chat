@@ -75,8 +75,8 @@ describe('Messages read in a contact request are not announced again', () => {
 		await alice.homePage.openChat('Bob');
 		await alice.waitUntil(
 			async () =>
-				(await alice.directChatPage.messages.messageWithText(SEEN[1]))?.hash !==
-				requestCopy.hash,
+				(await alice.directChatPage.messages.messageWithText(SEEN[1]))?.id !==
+				requestCopy.id,
 			{
 				timeout: SYNC_TIMEOUT,
 				timeoutMsg: 'Alice never republished the request messages',

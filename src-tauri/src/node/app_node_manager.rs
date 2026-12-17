@@ -9,10 +9,12 @@ use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
 
 use crate::commands::logs::{simplify, SimplifiedOperation};
+use crate::commands::messages::{self, MessageEvent};
 use crate::node::node_context::{NodeContext, NodeRole};
 use crate::node::node_slot;
 use crate::node::FrontendTopic;
 use crate::notifications::NotifiedOperationsStore;
+use futures::StreamExt;
 
 /// The app's handle onto the process-wide [`Node`] in [`node_slot`].
 ///
@@ -61,6 +63,7 @@ impl AppNodeManager {
         // App-lifetime loop: it outlives node rebuilds, so it is started once here
         // and detached rather than tracked in a node's task set.
         tokio::spawn(notification_loop(app.clone(), notification_rx));
+        tokio::spawn(hub_sync_loop(app.clone()));
         let app_node_manager = Self {
             data_path,
             notification_tx,
@@ -173,6 +176,23 @@ async fn frontend_operation(
     Ok(operation.in_topic(frontend_topic(node, notification.topic.into()).await?))
 }
 
+fn emit_message_events(app_handle: &AppHandle, events: impl IntoIterator<Item = MessageEvent>) {
+    for event in events {
+        if let Err(err) = app_handle.emit("dashchat://system-event", &event) {
+            log::error!("Failed to emit message event: {err:?}");
+        }
+    }
+}
+
+/// Tell the webview what reaches a hub, for as long as the app runs and
+/// whichever node it runs on.
+async fn hub_sync_loop(app_handle: AppHandle) {
+    let mut events = std::pin::pin!(node_slot::node_stream_values(messages::of_hub_sync));
+    while let Some(event) = events.next().await {
+        emit_message_events(&app_handle, [event]);
+    }
+}
+
 /// Forward node notifications to the webview (`p2panda://new-operation`) and show
 /// system notifications. App-lifetime (tied to the notification channel), so it is
 /// spawned once (detached) rather than tracked in a node's task set.
@@ -211,11 +231,33 @@ async fn notification_loop(
                     log::error!("Failed to emit operation: {err:?}");
                 }
 
+                if let Some(node) = node {
+                    match messages::of_operation(node, &n).await {
+                        Ok(event) => emit_message_events(&app_handle, event),
+                        Err(err) => {
+                            log::error!("Failed to tell what an operation changed: {err:?}")
+                        }
+                    }
+                    match messages::of_reading(node, &n).await {
+                        Ok(events) => emit_message_events(&app_handle, events),
+                        Err(err) => log::error!("Failed to tell what was read: {err:?}"),
+                    }
+                }
+
                 crate::notifications::show_sync_notification(&app_handle, &n).await;
             }
             Notification::System(n) => {
                 if let Err(err) = app_handle.emit("dashchat://system-event", &n) {
                     log::error!("Failed to emit system event: {err:?}");
+                }
+                if let SystemNotification::MessageAcks { chat, acks } = &n {
+                    let app_node = node_slot::current_node().await;
+                    if let Some(app_node) = &app_node {
+                        match messages::of_acks(&app_node.node, *chat, acks).await {
+                            Ok(events) => emit_message_events(&app_handle, events),
+                            Err(err) => log::error!("Failed to tell what was delivered: {err:?}"),
+                        }
+                    }
                 }
                 if let SystemNotification::Membership { topic, header } = n {
                     let op = OpNotification {

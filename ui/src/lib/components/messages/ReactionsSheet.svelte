@@ -1,7 +1,11 @@
 <script lang="ts">
+	import {
+		getMessagesContext,
+		type MessagesContext,
+	} from '$lib/messages/messages-context';
 	import { Dialog, List, ListItem, Button } from 'konsta/svelte';
 	import { getContext } from 'svelte';
-	import { fullName, type AgentId, type MessagesStore } from 'dash-chat-stores';
+	import { fullName, type AgentId } from 'dash-chat-stores';
 	import { m } from '$lib/paraglide/messages.js';
 	import { condenseReactions } from '$lib/utils/emojis';
 	import { isWideScreen } from '$lib/stores/screen.svelte';
@@ -22,7 +26,7 @@
 		opened: boolean;
 	} = $props();
 
-	const store: MessagesStore = getContext('messages-store');
+	const store = getMessagesContext();
 	const myAgentId = useMyAgentId();
 
 	const listData = useReactivePromises(() => [

@@ -45,8 +45,8 @@ describe('block contact', () => {
 			await agent1.directChatPage.messages.waitForMessage('Hello Bob');
 		if (agent1.platform !== 'desktop') {
 			const engaged = await agent1.execute(
-				(hash: string) => window.__test.swipeToReply(hash),
-				target.hash,
+				(id: string) => window.__test.swipeToReply(id),
+				target.id,
 			);
 			expect(engaged).toBe(false);
 		} else {

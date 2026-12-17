@@ -74,8 +74,8 @@ describe('Leaving group', () => {
 		// SwipeToReply only renders on mobile; the hover toolbar only on desktop.
 		if (agent1.platform !== 'desktop') {
 			const engaged = await agent1.execute(
-				(hash: string) => window.__test.swipeToReply(hash),
-				target.hash,
+				(id: string) => window.__test.swipeToReply(id),
+				target.id,
 			);
 			expect(engaged).toBe(false);
 		} else {

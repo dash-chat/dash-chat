@@ -1,7 +1,8 @@
 <script lang="ts">
+	import type { Message } from 'dash-chat-queries';
 	import '@awesome.me/webawesome/dist/components/icon/icon.js';
 	import { Card } from 'konsta/svelte';
-	import type { DeviceId, Message } from 'dash-chat-stores';
+	import type { DeviceId } from 'dash-chat-stores';
 	import { wrapPathInSvg } from '$lib/utils/icon';
 	import type { MessagePosition } from './message-helpers';
 	import MessageTimestamp from './MessageTimestamp.svelte';
@@ -44,7 +45,7 @@
 			{text}
 		</span>
 		{#if isLast}
-			<MessageTimestamp timestamp={message.timestamp} class="self-end" />
+			<MessageTimestamp timestamp={message.sentAt} class="self-end" />
 		{/if}
 	</div>
 </Card>

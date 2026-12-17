@@ -1,6 +1,7 @@
 <script lang="ts">
+	import type { Message } from 'dash-chat-queries';
 	import { mdiCloseCircleOutline } from '@mdi/js';
-	import type { DeviceId, Message } from 'dash-chat-stores';
+	import type { DeviceId } from 'dash-chat-stores';
 	import { m } from '$lib/paraglide/messages.js';
 	import type { MessagePosition } from './message-helpers';
 	import MessagePlaceholder from './MessagePlaceholder.svelte';

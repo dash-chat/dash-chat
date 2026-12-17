@@ -29,6 +29,7 @@
 		MessageAckStore,
 	} from 'dash-chat-stores';
 	import { App, KonstaProvider, Preloader } from 'konsta/svelte';
+	import { QueryClient, QueryClientProvider } from '@tanstack/svelte-query';
 
 	import OnboardingWrapper from '$lib/components/onboarding/OnboardingWrapper.svelte';
 	import ToastManager from '$lib/components/toast/ToastManager.svelte';
@@ -117,6 +118,14 @@
 	);
 	const onlinePeersStore = new OnlinePeersStore(contactsStore, chatsStore);
 
+	// The backend is on this device: a query has no network to wait for.
+	const queryClient = new QueryClient({
+		defaultOptions: {
+			queries: { networkMode: 'always' },
+			mutations: { networkMode: 'always' },
+		},
+	});
+
 	invokeAfterSetup('log_webview_info', {
 		userAgent: navigator.userAgent,
 	}).catch(() => {});
@@ -200,19 +209,21 @@
 				<Preloader></Preloader>
 			</div>
 		{:then}
-			<OnboardingWrapper>
-				{#key currentLocale}
-					{#if isWideScreen.value}
-						<DesktopLayout>
-							{@render children()}
-						</DesktopLayout>
-					{:else}
-						<MobileLayout>
-							{@render children()}
-						</MobileLayout>
-					{/if}
-				{/key}
-			</OnboardingWrapper>
+			<QueryClientProvider client={queryClient}>
+				<OnboardingWrapper>
+					{#key currentLocale}
+						{#if isWideScreen.value}
+							<DesktopLayout>
+								{@render children()}
+							</DesktopLayout>
+						{:else}
+							<MobileLayout>
+								{@render children()}
+							</MobileLayout>
+						{/if}
+					{/key}
+				</OnboardingWrapper>
+			</QueryClientProvider>
 		{/await}
 		{#if addContactPending.value}
 			<div

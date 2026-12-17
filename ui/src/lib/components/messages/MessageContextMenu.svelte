@@ -1,6 +1,7 @@
 <script lang="ts">
+	import { type Message, isLive } from 'dash-chat-queries';
 	import { Popover } from 'konsta/svelte';
-	import { type Message, type DeviceId, hasBody } from 'dash-chat-stores';
+	import { type DeviceId } from 'dash-chat-stores';
 	import MessageActionsMenu from './MessageActionsMenu.svelte';
 	import { writeText } from '$lib/utils/clipboard';
 
@@ -62,8 +63,8 @@
 
 	async function copy() {
 		close();
-		if (!hasBody(message.content)) return;
-		await writeText(message.content.message);
+		if (!isLive(message)) return;
+		await writeText(message.text);
 	}
 </script>
 

@@ -9,6 +9,7 @@ pub mod chats;
 pub mod lan_multicast;
 pub mod mailbox_state;
 pub mod media;
+pub mod messages;
 pub mod online_peers;
 pub mod settings;
 pub mod voice;

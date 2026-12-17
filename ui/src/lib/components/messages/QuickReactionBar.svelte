@@ -1,10 +1,11 @@
 <script lang="ts">
+	import { type Message, isLive } from 'dash-chat-queries';
 	import '@awesome.me/webawesome/dist/components/icon/icon.js';
 	import { QUICK_EMOJIS } from '$lib/utils/emojis';
 	import { m } from '$lib/paraglide/messages.js';
 	import { mdiDotsHorizontal } from '@mdi/js';
 	import { wrapPathInSvg } from '$lib/utils/icon';
-	import { type Message, hasBody } from 'dash-chat-stores';
+	import { hasBody } from 'dash-chat-stores';
 	import IconButton from '$lib/components/IconButton.svelte';
 	import { useMyAgentId } from '$lib/stores/my-agent-id';
 
@@ -20,8 +21,8 @@
 	const myAgentId = useMyAgentId();
 
 	function hasReacted(emoji: string): boolean {
-		if (!hasBody(message.content)) return false;
-		return message.content.reactions[myAgentId] === emoji;
+		if (!isLive(message)) return false;
+		return message.reactions[myAgentId] === emoji;
 	}
 </script>
 

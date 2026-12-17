@@ -1,4 +1,9 @@
 <script lang="ts">
+	import type { Message } from 'dash-chat-queries';
+	import {
+		getMessagesContext,
+		type MessagesContext,
+	} from '$lib/messages/messages-context';
 	import { m } from '$lib/paraglide/messages.js';
 	import {
 		mdiContentCopy,
@@ -8,11 +13,7 @@
 	} from '@mdi/js';
 	import { List } from 'konsta/svelte';
 	import { getContext } from 'svelte';
-	import {
-		type DeviceId,
-		type Message,
-		type MessagesStore,
-	} from 'dash-chat-stores';
+	import { type DeviceId } from 'dash-chat-stores';
 	import { useReactivePromise } from '$lib/stores/use-signal';
 	import { canCopyMessage, canEditMessage } from './message-helpers';
 	import ListAction from '$lib/components/navigation/ListAction.svelte';
@@ -44,7 +45,7 @@
 		testid = 'message-actions-menu',
 	}: Props = $props();
 
-	const store: MessagesStore = getContext('messages-store');
+	const store = getMessagesContext();
 	const readOnly = useReactivePromise(store.readOnly);
 	const canDelete = useReactivePromise(store.canDelete);
 

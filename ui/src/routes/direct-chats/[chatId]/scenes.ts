@@ -597,15 +597,6 @@ scene('direct-chat-awaiting-acceptance', {
 	route: directChatPath(STRANGER),
 });
 
-scene('direct-chat-undecryptable-message', {
-	backend: () => {
-		const backend = demoBackend();
-		backend.undecryptableOperation(ALICE, directChatId(ALICE), minutesAgo(1));
-		return backend;
-	},
-	route: chat,
-});
-
 scene('profile-names', {
 	backend: demoBackend,
 	route: chat,

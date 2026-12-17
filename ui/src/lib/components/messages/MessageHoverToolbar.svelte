@@ -1,4 +1,9 @@
 <script lang="ts">
+	import { type Message, isLive } from 'dash-chat-queries';
+	import {
+		getMessagesContext,
+		type MessagesContext,
+	} from '$lib/messages/messages-context';
 	import '@awesome.me/webawesome/dist/components/icon/icon.js';
 	import { m } from '$lib/paraglide/messages.js';
 	import {
@@ -9,12 +14,7 @@
 	import { wrapPathInSvg } from '$lib/utils/icon';
 	import { Popover } from 'konsta/svelte';
 	import { getContext } from 'svelte';
-	import {
-		type Message,
-		type DeviceId,
-		type MessagesStore,
-		hasBody,
-	} from 'dash-chat-stores';
+	import { type DeviceId } from 'dash-chat-stores';
 	import { useReactivePromise } from '$lib/stores/use-signal';
 	import IconButton from '$lib/components/IconButton.svelte';
 	import QuickReactionBar from './QuickReactionBar.svelte';
@@ -40,7 +40,7 @@
 		reverse = false,
 	}: Props = $props();
 
-	const store: MessagesStore = getContext('messages-store');
+	const store = getMessagesContext();
 	const readOnly = useReactivePromise(store.readOnly);
 
 	let open = $state<'reactions' | 'menu' | null>(null);
@@ -92,8 +92,8 @@
 
 	async function copy() {
 		close();
-		if (!hasBody(message.content)) return;
-		await writeText(message.content.message);
+		if (!isLive(message)) return;
+		await writeText(message.text);
 	}
 </script>
 

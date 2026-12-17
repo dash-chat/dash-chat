@@ -34,5 +34,6 @@
 	"areYouSureDemote",
 	"promote",
 	"deleteGroup",
-	"areYouSureDeleteGroup"
+	"areYouSureDeleteGroup",
+	"messageNotDecrypted"
 ]
