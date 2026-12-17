@@ -134,8 +134,45 @@ describe('Pre-accept: accepting leaves the requester’s chat as it was', () => 
 			const list = document.querySelector(
 				'[data-testid="direct-chat-messages"]',
 			) as HTMLElement;
-			const inner = list.parentElement as HTMLElement;
-			const node = inner.parentElement as HTMLElement;
+			let node = list.parentElement as HTMLElement;
+			while (!/auto|scroll/.test(getComputedStyle(node).overflowY)) {
+				node = node.parentElement as HTMLElement;
+			}
+			const inner = node.lastElementChild as HTMLElement;
+			const trace = () =>
+				(new Error().stack ?? '')
+					.split('\n')
+					.slice(2, 7)
+					.map(l => l.trim().replace(/https?:\/\/[^/]+\//, ''))
+					.join(' < ');
+			const proto = Object.getOwnPropertyDescriptor(
+				Element.prototype,
+				'scrollTop',
+			) as PropertyDescriptor;
+			Object.defineProperty(node, 'scrollTop', {
+				configurable: true,
+				get() {
+					return proto.get?.call(node);
+				},
+				set(v: number) {
+					log.push(
+						`SET scrollTop ${proto.get?.call(node)} -> ${v} :: ${trace()}`,
+					);
+					proto.set?.call(node, v);
+				},
+			});
+			for (const name of ['scrollTo', 'scrollBy', 'scrollIntoView'] as const) {
+				const original = Element.prototype[name] as (
+					this: Element,
+					...args: unknown[]
+				) => void;
+				Element.prototype[name] = function (this: Element, ...args: unknown[]) {
+					log.push(
+						`CALL ${name} on ${describe(this)} ${JSON.stringify(args)} :: ${trace()}`,
+					);
+					original.apply(this, args);
+				} as never;
+			}
 			const describe = (n: Node): string => {
 				if (!(n instanceof Element))
 					return `#text(${n.textContent?.slice(0, 20)})`;
@@ -155,7 +192,7 @@ describe('Pre-accept: accepting leaves the requester’s chat as it was', () => 
 			);
 			new MutationObserver(records => {
 				if (log.length > 600) return;
-				const parts = records.slice(0, 12).map(
+				const parts = records.slice(0, 4).map(
 					rec =>
 						`${rec.type}@${describe(rec.target)} +[${Array.from(rec.addedNodes).map(describe).join(',')}] -[${Array.from(
 							rec.removedNodes,
