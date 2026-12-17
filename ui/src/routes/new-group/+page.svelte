@@ -6,12 +6,16 @@
 		ContactsStore,
 		VerifyingKey,
 	} from 'dash-chat-stores';
+	import { createMutation, useQueryClient } from '@tanstack/svelte-query';
+	import { setGroupInfoMutation } from 'dash-chat-queries';
 	import { useReactiveValue } from '$lib/stores/use-signal';
 	import MembersStep from './MembersStep.svelte';
 	import GroupInfoStep from './GroupInfoStep.svelte';
 
 	const chatsStore: ChatsStore = getContext('chats-store');
 	const contactsStore: ContactsStore = getContext('contacts-store');
+	const queryClient = useQueryClient();
+	const setInfo = createMutation(() => setGroupInfoMutation(queryClient));
 	const contacts = useReactiveValue(contactsStore.profilesForUnblockedContacts);
 	const resolvedContacts = $derived($contacts ?? []);
 
@@ -27,10 +31,13 @@
 			const groupStore = await chatsStore.createGroup(
 				Array.from(selectedContacts),
 			);
-			await groupStore.setInfo({
-				name: groupName.trim(),
-				description: undefined,
-				image: groupImage,
+			await setInfo.mutateAsync({
+				chatId: groupStore.chatId,
+				info: {
+					name: groupName.trim(),
+					description: undefined,
+					image: groupImage,
+				},
 			});
 			await goto(`/group-chat/${groupStore.chatId}`);
 		} finally {
