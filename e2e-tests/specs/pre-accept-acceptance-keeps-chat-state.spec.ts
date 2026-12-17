@@ -204,8 +204,41 @@ describe('Pre-accept: accepting leaves the requester’s chat as it was', () => 
 							)
 							.join(',')}]`,
 				);
-				log.push(`MO n=${records.length} ${state()} :: ${parts.join(' ;; ')}`);
+				log.push(
+					`MO n=${records.length} t=${Math.round(performance.now())} ${layout()} :: ${parts.join(' ;; ').slice(0, 300)}`,
+				);
 			}).observe(inner, { childList: true, subtree: true });
+			const rowTop = (n: number) => {
+				const row = Array.from(
+					list.querySelectorAll('[data-message-hash]'),
+				).find(el => el.textContent?.includes(`Scrolled request ${n} `));
+				return row ? Math.round(row.getBoundingClientRect().top) : 'none';
+			};
+			const layout = () =>
+				`st=${node.scrollTop} ih=${inner.getBoundingClientRect().height.toFixed(1)} top3=${rowTop(3)} top10=${rowTop(10)} top20=${rowTop(20)} top28=${rowTop(28)} tall=${Array.from(
+					list.querySelectorAll('[data-message-hash]'),
+				)
+					.filter(el => Math.round(el.getBoundingClientRect().height) !== 35)
+					.map(
+						el =>
+							`${(el.textContent ?? '').replace(/[^0-9]/g, '')}:${Math.round(el.getBoundingClientRect().height)}`,
+					)
+					.join(',')}`;
+			let lastLayout = layout();
+			log.push(`FRAME0 ${lastLayout}`);
+			const sample = () => {
+				const now = layout();
+				if (now !== lastLayout && log.length <= 600) {
+					lastLayout = now;
+					log.push(`FRAME t=${Math.round(performance.now())} ${now}`);
+				}
+				requestAnimationFrame(sample);
+			};
+			requestAnimationFrame(sample);
+			new ResizeObserver(() => {
+				if (log.length <= 600)
+					log.push(`RO t=${Math.round(performance.now())} ${layout()}`);
+			}).observe(inner);
 			node.addEventListener('scroll', () => {
 				if (log.length <= 600) log.push(`SCROLL ${state()}`);
 			});
