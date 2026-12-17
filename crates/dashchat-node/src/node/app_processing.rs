@@ -534,7 +534,12 @@ impl Node {
         // but still allow it to be acknowledged as processed.
         match self
             .projection
-            .reduce(self.agent_id(), operation, BadUseOfNode::from(self.clone()))
+            .reduce(
+                self.agent_id(),
+                self.device_id(),
+                operation,
+                BadUseOfNode::from(self.clone()),
+            )
             .await
         {
             // Continue processing.

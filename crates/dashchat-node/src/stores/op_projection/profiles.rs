@@ -1,0 +1,235 @@
+use p2panda::streams::ProcessedOperation;
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
+use std::collections::HashMap;
+
+use super::{OpProjection, operation_timestamp};
+use crate::{AgentId, DeviceId, Payload, Profile, SystemNotification};
+
+pub(super) const TABLES: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS devices (
+        device_id BLOB PRIMARY KEY,
+        agent_id BLOB NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS agents (
+        agent_id BLOB PRIMARY KEY,
+        blocked BOOLEAN NOT NULL DEFAULT FALSE
+    )",
+    "CREATE TABLE IF NOT EXISTS device_profiles (
+        device_id BLOB NOT NULL PRIMARY KEY,
+        profile BLOB NOT NULL,
+        timestamp INTEGER NOT NULL
+    )",
+];
+
+impl OpProjection {
+    pub async fn all_contact_agent_ids(&self) -> anyhow::Result<BTreeSet<AgentId>> {
+        let rows: Vec<(AgentId,)> = sqlx::query_as("SELECT agent_id FROM agents")
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
+    pub async fn lookup_contact_by_device_id(
+        &self,
+        device_id: DeviceId,
+    ) -> anyhow::Result<Option<AgentId>> {
+        let row: Option<(AgentId,)> =
+            sqlx::query_as("SELECT agent_id FROM devices WHERE device_id = ?")
+                .bind(device_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|(id,)| id))
+    }
+
+    /// Look up the device ID for a given agent ID.
+    ///
+    /// This is temporary, and will not be needed once device gropus are
+    /// implemented and [ChatMember] becomes [AgentId].
+    pub async fn lookup_contact_by_agent_id(
+        &self,
+        agent_id: AgentId,
+    ) -> anyhow::Result<Option<DeviceId>> {
+        let row: Option<(DeviceId,)> =
+            sqlx::query_as("SELECT device_id FROM devices WHERE agent_id = ?")
+                .bind(agent_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        Ok(row.map(|(id,)| id))
+    }
+
+    /// Look up every device known to belong to a given agent.
+    pub async fn lookup_devices_by_agent_id(
+        &self,
+        agent_id: AgentId,
+    ) -> anyhow::Result<Vec<DeviceId>> {
+        let rows: Vec<(DeviceId,)> =
+            sqlx::query_as("SELECT device_id FROM devices WHERE agent_id = ?")
+                .bind(agent_id)
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().map(|(id,)| id).collect())
+    }
+
+    /// Look up multiple contacts in a single query.
+    ///
+    /// Returns a map from `DeviceId` to its `AgentId`. Devices that have no
+    /// contact entry are simply absent from the map — the caller can compare
+    /// against the input slice to find which lookups missed.
+    pub async fn lookup_contacts(
+        &self,
+        device_ids: impl IntoIterator<Item = &DeviceId>,
+    ) -> anyhow::Result<HashMap<DeviceId, AgentId>> {
+        let device_ids = device_ids.into_iter().collect::<Vec<_>>();
+        if device_ids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut q = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+            "SELECT device_id, agent_id FROM devices WHERE device_id IN (",
+        );
+        let mut ids = q.separated(", ");
+        for id in device_ids {
+            ids.push_bind(*id);
+        }
+        q.push(")");
+        Ok(q.build_query_as::<(DeviceId, AgentId)>()
+            .fetch_all(&self.pool)
+            .await?
+            .into_iter()
+            .collect())
+    }
+
+    pub async fn is_author_blocked(&self, device_id: &DeviceId) -> anyhow::Result<bool> {
+        let row: Option<(bool,)> = sqlx::query_as(
+            "
+            SELECT blocked FROM agents
+            JOIN devices ON agents.agent_id = devices.agent_id
+            WHERE devices.device_id = ?
+            ",
+        )
+        .bind(device_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(blocked,)| blocked).unwrap_or(false))
+    }
+
+    pub async fn is_agent_blocked(&self, agent_id: AgentId) -> anyhow::Result<bool> {
+        let row: Option<(bool,)> = sqlx::query_as("SELECT blocked FROM agents WHERE agent_id = ?")
+            .bind(agent_id)
+            .fetch_optional(&self.pool)
+            .await?;
+        Ok(row.map(|(blocked,)| blocked).unwrap_or(false))
+    }
+
+    /// The newest profile published by any device known to belong to the agent.
+    pub async fn get_profile(&self, agent_id: AgentId) -> anyhow::Result<Option<Profile>> {
+        let row: Option<(Profile,)> = sqlx::query_as(
+            "
+            SELECT profile FROM device_profiles
+            JOIN devices ON device_profiles.device_id = devices.device_id
+            WHERE devices.agent_id = ?
+            ORDER BY timestamp DESC
+            LIMIT 1
+            ",
+        )
+        .bind(agent_id)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(profile,)| profile))
+    }
+
+    pub(super) async fn introduce_agent(
+        &self,
+        device_id: DeviceId,
+        agent_id: AgentId,
+        profile: &Profile,
+        operation: &ProcessedOperation<Payload>,
+    ) -> anyhow::Result<SystemNotification> {
+        self.save_agent_mapping(device_id, agent_id).await?;
+        self.save_profile(device_id, profile.clone(), operation_timestamp(operation))
+            .await?;
+        Ok(SystemNotification::AgentsIntroduced {
+            agents: BTreeMap::from([(device_id, agent_id)]),
+        })
+    }
+
+    pub(super) async fn save_agent_mapping(
+        &self,
+        device_id: DeviceId,
+        agent_id: AgentId,
+    ) -> anyhow::Result<()> {
+        sqlx::query("INSERT OR IGNORE INTO devices (device_id, agent_id) VALUES (?, ?)")
+            .bind(device_id)
+            .bind(agent_id)
+            .execute(&self.pool)
+            .await?;
+
+        sqlx::query("INSERT OR IGNORE INTO agents (agent_id) VALUES (?)")
+            .bind(agent_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn ensure_agent(&self, agent_id: AgentId) -> anyhow::Result<()> {
+        sqlx::query("INSERT OR IGNORE INTO agents (agent_id) VALUES (?)")
+            .bind(agent_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    /// Keep the newest profile per device. The same profile reaches us once
+    /// per chat it was published to, and an older one may arrive after a newer
+    /// one, so a write only lands when `timestamp` is newer than the row's.
+    /// Returns whether the held profile differs from before.
+    pub(super) async fn save_profile(
+        &self,
+        device_id: DeviceId,
+        profile: Profile,
+        timestamp: u64,
+    ) -> anyhow::Result<bool> {
+        let current: Option<(Profile, i64)> =
+            sqlx::query_as("SELECT profile, timestamp FROM device_profiles WHERE device_id = ?")
+                .bind(device_id)
+                .fetch_optional(&self.pool)
+                .await?;
+        let timestamp = i64::try_from(timestamp)?;
+        if let Some((_, held)) = current
+            && held >= timestamp
+        {
+            return Ok(false);
+        }
+        let changed = current.is_none_or(|(held, _)| held != profile);
+        sqlx::query(
+            "
+            INSERT INTO device_profiles (device_id, profile, timestamp) VALUES (?, ?, ?)
+            ON CONFLICT(device_id) DO UPDATE SET
+                profile = excluded.profile,
+                timestamp = excluded.timestamp
+            ",
+        )
+        .bind(device_id)
+        .bind(profile)
+        .bind(timestamp)
+        .execute(&self.pool)
+        .await?;
+        Ok(changed)
+    }
+
+    pub(super) async fn block_agent(&self, agent_id: AgentId) -> anyhow::Result<()> {
+        sqlx::query("UPDATE agents SET blocked = TRUE WHERE agent_id = ?")
+            .bind(agent_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn unblock_agent(&self, agent_id: AgentId) -> anyhow::Result<()> {
+        sqlx::query("UPDATE agents SET blocked = FALSE WHERE agent_id = ?")
+            .bind(agent_id)
+            .execute(&self.pool)
+            .await?;
+        Ok(())
+    }
+}
