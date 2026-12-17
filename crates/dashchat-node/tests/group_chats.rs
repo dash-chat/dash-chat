@@ -1171,7 +1171,10 @@ async fn late_joiner_decrypts_pre_join_media() {
         }],
     };
     alice
-        .send_message(chat_id, "pre-join photo", Some(media), None)
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("pre-join photo", Some(media), None)
         .await
         .unwrap();
 

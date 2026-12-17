@@ -704,7 +704,13 @@ mod tests {
     /// Publish `text` in `chat` on `node` and return the operation the way
     /// the sync loop hands it to the builder.
     async fn message_op(node: &TestNode, chat: ChatId, text: &str) -> (Header, Payload) {
-        let header = node.send_message(chat, text, None, None).await.unwrap();
+        let header = node
+            .domain_api()
+            .chats(chat)
+            .messages()
+            .create(text, None, None)
+            .await
+            .unwrap();
         let op = node
             .op_store
             .get_log(&node.device_id(), &LogId::from(chat), None)

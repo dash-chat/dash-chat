@@ -62,7 +62,10 @@ async fn app_acknowledges_a_later_operation() -> (TestNode, ChatId, iroh_blobs::
     } = extension_stores_a_photo().await;
 
     alice
-        .send_message(chat, "and this", None, None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("and this", None, None)
         .await
         .unwrap();
     let bobbi = bobbi.add_mailbox(&mailbox).await;
@@ -361,7 +364,10 @@ async fn extension_stores_a_photo() -> Stored {
     let bobbi = TestNode::new_at_path(app_config(), "bobbi", bobbi.shutdown().await).await;
 
     alice
-        .send_message(chat, "look at this", Some(photo()), None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("look at this", Some(photo()), None)
         .await
         .unwrap();
     let photo = alice

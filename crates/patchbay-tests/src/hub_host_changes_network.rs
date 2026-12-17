@@ -48,7 +48,10 @@ async fn phone_becomes_a_contact_of_a_hub_host_that_moved_to_its_wifi() -> anyho
     let photos = desktop.create_chat_group(BTreeMap::new()).await?;
     let before_the_photo = wait_until_photos_synced_with_own_hub(&desktop, photos, None).await?;
     desktop
-        .send_message(photos, "a photo", Some(media::photo(1024)), None)
+        .domain_api()
+        .chats(photos)
+        .messages()
+        .create("a photo", Some(media::photo(1024)), None)
         .await?;
     wait_until_photos_synced_with_own_hub(&desktop, photos, Some(&before_the_photo)).await?;
 

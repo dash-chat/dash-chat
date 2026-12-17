@@ -1,15 +1,19 @@
 use crate::ChatId;
+use crate::Node;
 
-use super::{DomainApi, MessagesContext};
+use super::MessagesContext;
 
 /// Operations on a specific chat.
 pub struct ChatsContext<'a> {
-    pub(crate) api: &'a DomainApi<'a>,
+    pub(crate) node: &'a Node,
     pub(crate) chat_id: ChatId,
 }
 
 impl<'a> ChatsContext<'a> {
-    pub fn messages(&'a self) -> MessagesContext<'a> {
-        MessagesContext { chat_ctx: self }
+    pub fn messages(&self) -> MessagesContext<'a> {
+        MessagesContext {
+            node: self.node,
+            chat_id: self.chat_id,
+        }
     }
 }

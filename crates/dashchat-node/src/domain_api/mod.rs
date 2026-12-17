@@ -18,8 +18,11 @@ impl<'a> DomainApi<'a> {
         Self { node }
     }
 
-    pub fn chats(&self, chat_id: ChatId) -> ChatsContext<'_> {
-        ChatsContext { api: self, chat_id }
+    pub fn chats(&self, chat_id: ChatId) -> ChatsContext<'a> {
+        ChatsContext {
+            node: self.node,
+            chat_id,
+        }
     }
 }
 
