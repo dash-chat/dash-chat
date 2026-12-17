@@ -139,8 +139,8 @@ swarm-discovery = { git = "https://github.com/dash-chat/swarm-discovery", rev = 
 # p2panda-encryption = { path = "/home/michael/work/p2panda/p2panda-encryption" }
 
 [workspace.lints.rust]
-deprecated = "allow"
-deprecated_in_future = "allow"
+deprecated = "warn"
+deprecated_in_future = "warn"
 
 [workspace.lints.clippy]
 all = { level = "deny", priority = -1 }

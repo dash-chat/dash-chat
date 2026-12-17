@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::node::UpdateEvent;
 use crate::{
-    AckedOp, ChatId, ChatPayload, ChatRef, DeviceGroupPayload, InboxPlaintext, Payload, Topic,
+    AckedOp, ChatId, ChatPayload, ChatRef, DeviceGroupPayload, InboxPlaintext, Notification,
+    Payload, Topic,
 };
 use crate::{
     AgentId, DeleteCandidate, DeviceId, HashFnId, OpReference, Profile, SystemNotification,
@@ -726,7 +728,7 @@ impl OpProjection {
         // XXX: once refined operation logs (e.g. `all_valid_ops`) are moved
         //      to the projection layer, this Node injection must be removed.
         node: BadUseOfNode,
-    ) -> Result<Vec<SystemNotification>, ProjectionError> {
+    ) -> Result<Vec<Notification>, ProjectionError> {
         let author = DeviceId::from(operation.author());
         // A preaccept operation is reduced as the chat operation it carries,
         // in the direct chat it was written for. It names that chat by a
@@ -762,7 +764,7 @@ impl OpProjection {
             events.extend(self.tombstone_notice(topic, operation.id()).await?);
         }
 
-        let event = match &payload {
+        let event: Option<Notification> = match &payload {
             Payload::Chat(ChatPayload::MessageAck { acks }) => {
                 let mut delivered = BTreeMap::new();
                 for (acked_author, acked) in acks {
@@ -779,10 +781,13 @@ impl OpProjection {
                     }
                 }
                 let chat = self.chat_ref(ChatId::from_topic_id(topic)).await?;
-                (!delivered.is_empty()).then_some(SystemNotification::MessageAcks {
-                    chat,
-                    acks: delivered,
-                })
+                (!delivered.is_empty()).then_some(
+                    SystemNotification::MessageAcks {
+                        chat,
+                        acks: delivered,
+                    }
+                    .into(),
+                )
             }
 
             // Only group chat creation publishes this (`Node::create_chat_group`),
@@ -793,13 +798,16 @@ impl OpProjection {
                 // Announced even when the group was already marked: the iOS push
                 // extension marks it in the shared store first, and the app's
                 // frontend still has to hear about it.
-                events.push(SystemNotification::GroupChatAdded { chat_id });
+                events.push(SystemNotification::GroupChatAdded { chat_id }.into());
                 for (device_id, agent_id) in agents {
                     self.save_agent_mapping(*device_id, *agent_id).await?;
                 }
-                Some(SystemNotification::AgentsIntroduced {
-                    agents: agents.clone(),
-                })
+                Some(
+                    SystemNotification::AgentsIntroduced {
+                        agents: agents.clone(),
+                    }
+                    .into(),
+                )
             }
 
             Payload::Chat(ChatPayload::DeleteMessage { targets }) => {
@@ -813,11 +821,14 @@ impl OpProjection {
                         self.add_reference_tombstone(target, TombstoneReason::DeletedForEveryone)
                             .await?;
                     }
-                    Some(SystemNotification::Tombstones {
-                        chat: self.chat_ref(ChatId::from_topic_id(topic.into())).await?,
-                        hashes: copies,
-                        reason: TombstoneReason::DeletedForEveryone,
-                    })
+                    Some(
+                        SystemNotification::Tombstones {
+                            chat: self.chat_ref(ChatId::from_topic_id(topic.into())).await?,
+                            hashes: copies,
+                            reason: TombstoneReason::DeletedForEveryone,
+                        }
+                        .into(),
+                    )
                 } else {
                     None
                 }
@@ -833,11 +844,14 @@ impl OpProjection {
                 if let Some((edit_hash, reason)) = self.tombstoned_copy(topic, target).await? {
                     let self_hash = operation.processed().header().hash();
                     self.add_tombstone(topic.into(), self_hash, reason).await?;
-                    Some(SystemNotification::Tombstones {
-                        chat: self.chat_ref(ChatId::from_topic_id(topic.into())).await?,
-                        hashes: BTreeSet::from_iter([edit_hash]),
-                        reason,
-                    })
+                    Some(
+                        SystemNotification::Tombstones {
+                            chat: self.chat_ref(ChatId::from_topic_id(topic.into())).await?,
+                            hashes: BTreeSet::from_iter([edit_hash]),
+                            reason,
+                        }
+                        .into(),
+                    )
                 } else {
                     None
                 }
@@ -846,6 +860,13 @@ impl OpProjection {
             Payload::Chat(ChatPayload::SetProfile(profile)) => {
                 self.reduce_profile(author, profile, operation).await?
             }
+
+            Payload::Chat(ChatPayload::GroupInfo(_)) => Some(
+                UpdateEvent::GroupInfo {
+                    chat_id: ChatId::from_topic_id(topic),
+                }
+                .into(),
+            ),
 
             Payload::DeviceGroup(p) => {
                 // Only my own devices write to my device group, and the device
@@ -908,11 +929,14 @@ impl OpProjection {
                         let hashes = self
                             .tombstone_message_for_me(chat_id, &delete.message, node)
                             .await?;
-                        Some(SystemNotification::Tombstones {
-                            chat: delete.chat,
-                            hashes,
-                            reason: TombstoneReason::DeletedForMe,
-                        })
+                        Some(
+                            SystemNotification::Tombstones {
+                                chat: delete.chat,
+                                hashes,
+                                reason: TombstoneReason::DeletedForMe,
+                            }
+                            .into(),
+                        )
                     }
                     _ => None,
                 }
@@ -1011,17 +1035,20 @@ impl OpProjection {
         author: DeviceId,
         profile: &Profile,
         operation: &ProcessedOperation<Payload>,
-    ) -> anyhow::Result<Option<SystemNotification>> {
+    ) -> anyhow::Result<Option<Notification>> {
         let changed = self
             .save_profile(author, profile.clone(), operation_timestamp(operation))
             .await?;
         if !changed {
             return Ok(None);
         }
-        Ok(Some(SystemNotification::ProfileChanged {
-            device_id: author,
-            agent_id: self.lookup_contact_by_device_id(author).await?,
-        }))
+        Ok(Some(
+            SystemNotification::ProfileChanged {
+                device_id: author,
+                agent_id: self.lookup_contact_by_device_id(author).await?,
+            }
+            .into(),
+        ))
     }
 
     /// While the contact is blocked, invalidate all operations from them except for the necessary ones.
@@ -1211,9 +1238,9 @@ impl OpProjection {
         &self,
         peer: DeviceId,
         space: ChatId,
-    ) -> anyhow::Result<SystemNotification> {
+    ) -> anyhow::Result<Notification> {
         let chat_id = self.record_accepted_direct_chat(peer, space).await?;
-        Ok(SystemNotification::DirectChatAccepted { peer, chat_id })
+        Ok(SystemNotification::DirectChatAccepted { peer, chat_id }.into())
     }
 
     /// Record `space` as the space of our direct chat with `peer`, unless one
@@ -1446,13 +1473,14 @@ impl OpProjection {
         agent_id: AgentId,
         profile: &Profile,
         operation: &ProcessedOperation<Payload>,
-    ) -> anyhow::Result<SystemNotification> {
+    ) -> anyhow::Result<Notification> {
         self.save_agent_mapping(device_id, agent_id).await?;
         self.save_profile(device_id, profile.clone(), operation_timestamp(operation))
             .await?;
         Ok(SystemNotification::AgentsIntroduced {
             agents: BTreeMap::from([(device_id, agent_id)]),
-        })
+        }
+        .into())
     }
 
     async fn save_agent_mapping(
@@ -1636,13 +1664,16 @@ impl OpProjection {
         &self,
         topic: TopicId,
         op_hash: Hash,
-    ) -> anyhow::Result<Option<SystemNotification>> {
+    ) -> anyhow::Result<Option<Notification>> {
         let reason = self.tombstone_reason(topic, op_hash).await?;
         let chat = self.chat_ref(ChatId::from_topic_id(topic)).await?;
-        Ok(reason.map(|reason| SystemNotification::Tombstones {
-            chat,
-            hashes: BTreeSet::from_iter([op_hash]),
-            reason,
+        Ok(reason.map(|reason| {
+            SystemNotification::Tombstones {
+                chat,
+                hashes: BTreeSet::from_iter([op_hash]),
+                reason,
+            }
+            .into()
         }))
     }
 
@@ -1838,7 +1869,7 @@ impl From<anyhow::Error> for ProjectionError {
 }
 
 #[derive(Clone, Deref, From)]
-#[deprecated = "XXX: this is temporary only until we properly implement projections of operations. Until then we grab data directly from the node."]
+// TODO(ACID): XXX: this is temporary only until we properly implement projections of operations. Until then we grab data directly from the node.
 pub struct BadUseOfNode(crate::Node);
 
 #[cfg(test)]

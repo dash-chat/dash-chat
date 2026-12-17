@@ -179,6 +179,7 @@ pub enum ProcessorEvent {
 /// This is a thin wrapper around the p2panda node API which holds all publish handles.
 /// Every subscription stream is merged into the [`Drain`], which is created at the same
 /// time as `Streams`.
+#[deprecated = "This will be replaced by topic-specific streams"]
 pub struct TopicStreams {
     /// p2panda node. Taken by [`shutdown`](Self::shutdown): dropping it stops p2panda's
     /// network actors, which share the operation store's pool.
@@ -312,7 +313,8 @@ impl TopicStreams {
             .await??)
     }
 
-    #[deprecated = "direct p2panda node access is bad encapsulation for TopicStreams (private access is fine, public access needs to be removed)"]
+    // XXX: direct p2panda node access is bad encapsulation for TopicStreams (private access is fine, public access needs to be removed)
+    // TODO: refactor to make this unnecessary
     pub(crate) async fn with_node<T>(
         &self,
         f: impl AsyncFnOnce(&p2panda::Node) -> T,

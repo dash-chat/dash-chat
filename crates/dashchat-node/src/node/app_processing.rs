@@ -20,8 +20,15 @@ use crate::topic::AutoRegisteredTopic;
 
 use super::*;
 
+/// Events emitted at points of interest in the node's lifecycle,
+/// which the node consumer (e.g. the Tauri app) can listen to.
+//
+// TODO: rename to Event, since these do not all imply that notifications
+// should be sent.
 #[derive(Clone, Debug, Serialize, Deserialize, From)]
 pub enum Notification {
+    Update(UpdateEvent),
+    #[deprecated = "This will be replaced with Update events"]
     Op(OpNotification),
     System(SystemNotification),
 }
@@ -94,6 +101,13 @@ pub enum SystemNotification {
         chat: ChatRef,
         acks: BTreeMap<DeviceId, AckedOp>,
     },
+}
+
+/// Notification that some data has been updated.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", content = "payload")]
+pub enum UpdateEvent {
+    GroupInfo { chat_id: ChatId },
 }
 
 impl Node {
@@ -224,6 +238,7 @@ impl Node {
 
     /// Spawn a task for application layer processing of received operations.
     #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, fields(me=?self.device_id().aliased())))]
+    #[deprecated = "This will be replaced by topic-specific processors"]
     pub(super) fn spawn_application_processor_task(
         &self,
         mut drain: TopicDrain,
@@ -540,10 +555,14 @@ impl Node {
             // Continue processing.
             Ok(events) => {
                 for event in events {
-                    if let SystemNotification::DirectChatAccepted { peer, .. } = &event {
+                    if let Notification::System(SystemNotification::DirectChatAccepted {
+                        peer,
+                        ..
+                    }) = &event
+                    {
                         self.on_direct_chat_accepted(*peer).await?;
                     }
-                    self.notify_system_event(event).await?;
+                    self.notify(event);
                 }
             }
 
@@ -888,8 +907,7 @@ impl Node {
     async fn notify_group_members_changed(&self, topic: TopicId) -> anyhow::Result<()> {
         let chat_id = ChatId::from_topic_id(topic);
         if self.projection.is_group_chat(chat_id).await? {
-            self.notify_system_event(SystemNotification::GroupMembersChanged { chat_id })
-                .await?;
+            self.notify_system_event(SystemNotification::GroupMembersChanged { chat_id })?;
         }
         Ok(())
     }
@@ -948,7 +966,7 @@ impl Node {
         Ok(peer.filter(|peer| *peer == author))
     }
 
-    async fn notify_system_event(&self, event: SystemNotification) -> anyhow::Result<()> {
+    fn notify_system_event(&self, event: SystemNotification) -> anyhow::Result<()> {
         self.notify(event.into());
         Ok(())
     }

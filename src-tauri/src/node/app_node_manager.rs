@@ -2,6 +2,7 @@ use std::path::PathBuf;
 #[cfg(mobile)]
 use std::sync::Arc;
 
+use dashchat_node::node::UpdateEvent;
 use dashchat_node::{Node, Notification, OpNotification, SystemNotification, TopicId};
 use p2panda_core::{cbor::encode_cbor, Body};
 use sqlite_gate::SqliteGate;
@@ -184,6 +185,15 @@ async fn notification_loop(
         log::info!("Received notification: {:?}", notification);
 
         match notification {
+            Notification::Update(n) => match n {
+                UpdateEvent::GroupInfo { chat_id } => {
+                    if let Err(err) = app_handle.emit("dashchat://update/group-info", &chat_id) {
+                        log::error!("Failed to emit group info: {err:?}");
+                    }
+                }
+            },
+
+            #[allow(deprecated)]
             Notification::Op(n) => {
                 let body = match n.payload.as_ref() {
                     Some(payload) => match encode_cbor(payload) {
@@ -213,6 +223,7 @@ async fn notification_loop(
 
                 crate::notifications::show_sync_notification(&app_handle, &n).await;
             }
+
             Notification::System(n) => {
                 if let Err(err) = app_handle.emit("dashchat://system-event", &n) {
                     log::error!("Failed to emit system event: {err:?}");

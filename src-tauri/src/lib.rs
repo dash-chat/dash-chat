@@ -200,6 +200,7 @@ pub fn run() {
             commands::lan_multicast::subscribe_to_lan_multicast_blocked,
             commands::media::save_blob_to_cache,
             commands::voice::transcode_voice_message,
+            commands::tanstack::get_group_info,
             pending_navigations::take_pending_navigations,
         ])
         .plugin(tauri_plugin_virtual_keyboard::init())
