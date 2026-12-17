@@ -302,7 +302,12 @@
 		// getBoundingClientRect inside compensateScroll) on every unrelated
 		// mutation under .k-page — search-input keystrokes, sheet/dialog
 		// open-close, navbar text updates, etc.
-		const innerObserver = new MutationObserver(onInnerChange);
+		// Deferred to a microtask, which still runs before the render: content
+		// that corrects its own layout from a mutation observer, as a bubble
+		// refitting its width does, has not done so yet when this one is called.
+		const innerObserver = new MutationObserver(() =>
+			queueMicrotask(onInnerChange),
+		);
 		innerObserver.observe(inner, { childList: true, subtree: true });
 
 		// Backup: a ResizeObserver on the inner div catches any size change the
