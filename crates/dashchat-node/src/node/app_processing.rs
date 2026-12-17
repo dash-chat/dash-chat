@@ -555,10 +555,14 @@ impl Node {
             // Continue processing.
             Ok(events) => {
                 for event in events {
-                    if let SystemNotification::DirectChatAccepted { peer, .. } = &event {
+                    if let Notification::System(SystemNotification::DirectChatAccepted {
+                        peer,
+                        ..
+                    }) = &event
+                    {
                         self.on_direct_chat_accepted(*peer).await?;
                     }
-                    self.notify_system_event(event).await?;
+                    self.notify(event);
                 }
             }
 
@@ -903,8 +907,7 @@ impl Node {
     async fn notify_group_members_changed(&self, topic: TopicId) -> anyhow::Result<()> {
         let chat_id = ChatId::from_topic_id(topic);
         if self.projection.is_group_chat(chat_id).await? {
-            self.notify_system_event(SystemNotification::GroupMembersChanged { chat_id })
-                .await?;
+            self.notify_system_event(SystemNotification::GroupMembersChanged { chat_id })?;
         }
         Ok(())
     }
@@ -963,7 +966,7 @@ impl Node {
         Ok(peer.filter(|peer| *peer == author))
     }
 
-    async fn notify_system_event(&self, event: SystemNotification) -> anyhow::Result<()> {
+    fn notify_system_event(&self, event: SystemNotification) -> anyhow::Result<()> {
         self.notify(event.into());
         Ok(())
     }
