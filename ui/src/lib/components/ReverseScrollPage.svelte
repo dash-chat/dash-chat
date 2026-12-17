@@ -206,6 +206,7 @@
 			if (Math.abs(node.scrollTop - desiredScrollTop) > 1) {
 				desiredScrollTop = node.scrollTop;
 			}
+			captureAnchor();
 			updateIsAtBottom();
 			updateNavbar();
 		};
@@ -239,23 +240,50 @@
 		// after compensation; using the rect's float height keeps the
 		// correction in lock-step with the layout.
 		let prevInnerHeight = inner.getBoundingClientRect().height;
-		const compensateScroll = () => {
+		// An element in view and how far its top is above the container's
+		// bottom: content resizing above it leaves that distance alone, while
+		// content resizing below it changes it, whether it grows or shrinks.
+		let anchor: { el: Element; aboveBottom: number } | undefined;
+		const aboveBottom = (el: Element) =>
+			node.getBoundingClientRect().bottom - el.getBoundingClientRect().top;
+		const captureAnchor = () => {
+			const rect = node.getBoundingClientRect();
+			const el = document.elementFromPoint(
+				rect.left + rect.width / 2,
+				rect.top + rect.height / 2,
+			);
+			anchor =
+				el && el !== inner && inner.contains(el)
+					? { el, aboveBottom: aboveBottom(el) }
+					: undefined;
+		};
+		/** How far the content in view rose. Without an anchor, how much the
+		 * list grew, taken to be all below the view. */
+		const contentRise = () => {
 			const newInnerHeight = inner.getBoundingClientRect().height;
-			const delta = newInnerHeight - prevInnerHeight;
+			const growth = Math.max(newInnerHeight - prevInnerHeight, 0);
 			prevInnerHeight = newInnerHeight;
-			if (delta <= 0) return;
-			if (performance.now() < suppressCompensateUntil) return;
-			if (Math.abs(desiredScrollTop) < SCROLL_BOTTOM_THRESHOLD) return;
-			// In a column-reverse container, WebKit reports scrollTop as
-			// negative when the user has scrolled up from the visual bottom,
-			// while Chromium reports it as positive. abs(scrollTop) is the
-			// distance from the bottom in either engine. To keep the same
-			// messages on screen as the inner div grows, we grow that
-			// distance by `delta` in whichever sign convention applies — the
-			// threshold check above guarantees scrollTop is non-zero here, so
-			// Math.sign returns ±1.
-			desiredScrollTop += Math.sign(desiredScrollTop) * delta;
-			node.scrollTop = desiredScrollTop;
+			return anchor?.el.isConnected
+				? aboveBottom(anchor.el) - anchor.aboveBottom
+				: growth;
+		};
+		const compensateScroll = () => {
+			const rise = contentRise();
+			if (
+				rise !== 0 &&
+				performance.now() >= suppressCompensateUntil &&
+				Math.abs(desiredScrollTop) >= SCROLL_BOTTOM_THRESHOLD
+			) {
+				// In a column-reverse container, WebKit reports scrollTop as
+				// negative when the user has scrolled up from the visual bottom,
+				// while Chromium reports it as positive. abs(scrollTop) is the
+				// distance from the bottom in either engine, and the threshold
+				// check above guarantees scrollTop is non-zero here, so
+				// Math.sign returns ±1.
+				desiredScrollTop += Math.sign(desiredScrollTop) * rise;
+				node.scrollTop = desiredScrollTop;
+			}
+			captureAnchor();
 		};
 
 		// Inner growth doesn't just need scroll compensation — when content
