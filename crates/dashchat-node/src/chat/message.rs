@@ -25,7 +25,7 @@ pub struct ChatMessageContentV1 {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct OutgoingPhoto {
     pub data: Vec<u8>,
-    pub name: String,
+    pub name: Secret<String>,
     pub mime_type: String,
     pub width: u32,
     pub height: u32,
@@ -35,7 +35,7 @@ pub struct OutgoingPhoto {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct OutgoingFile {
     pub data: Vec<u8>,
-    pub name: String,
+    pub name: Secret<String>,
     pub mime_type: String,
 }
 
@@ -418,5 +418,23 @@ mod tests {
         let content = ChatMessageContent::text_only("private words");
         assert!(!format!("{content:?}").contains("private words"));
         assert_eq!(content.message(), "private words");
+    }
+
+    #[test]
+    fn debug_hides_outgoing_file_names() {
+        let file = OutgoingFile {
+            data: vec![],
+            name: "payslip.pdf".into(),
+            mime_type: "application/pdf".into(),
+        };
+        let photo = OutgoingPhoto {
+            data: vec![],
+            name: "passport.jpg".into(),
+            mime_type: "image/jpeg".into(),
+            width: 1,
+            height: 1,
+        };
+        assert!(!format!("{file:?}").contains("payslip"));
+        assert!(!format!("{photo:?}").contains("passport"));
     }
 }

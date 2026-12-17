@@ -310,7 +310,7 @@ async fn chat_message_notification(
                     return None;
                 }
             };
-            qr_code_name = Some(request.profile_name).filter(|name| !name.is_empty());
+            qr_code_name = Some(request.profile_name.into_inner()).filter(|name| !name.is_empty());
         }
     } else if !is_member_of(node, topic).await {
         return None;

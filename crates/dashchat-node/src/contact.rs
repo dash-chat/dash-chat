@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::str::FromStr;
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::{DeviceId, Topic, topic::kind};
+use crate::{DeviceId, Secret, Topic, topic::kind};
 
 const QR_CODE_ENCODING_ENGINE: base64::engine::GeneralPurpose = URL_SAFE_NO_PAD;
 
@@ -72,7 +72,7 @@ pub struct AddContactQrCode {
     /// 8-byte nonce used with `derive_inbox_topic` to reconstruct the inbox topic.
     pub inbox_nonce: InboxNonce,
     /// Visible profile name of the code owner, truncated for compactness.
-    pub profile_name: String,
+    pub profile_name: Secret<String>,
 }
 
 impl AddContactQrCode {
@@ -86,7 +86,7 @@ impl AddContactQrCode {
         Self {
             device_pubkey,
             inbox_nonce,
-            profile_name: truncate_profile_name(profile_name.as_ref()),
+            profile_name: truncate_profile_name(profile_name.as_ref()).into(),
         }
     }
 }
@@ -172,7 +172,7 @@ impl FromStr for AddContactQrCode {
         Ok(AddContactQrCode {
             device_pubkey,
             inbox_nonce: InboxNonce(inbox_nonce),
-            profile_name: truncate_profile_name(&profile_name),
+            profile_name: truncate_profile_name(&profile_name).into(),
         })
     }
 }
@@ -206,6 +206,7 @@ mod tests {
         let encoded = contact.to_string();
         let decoded = AddContactQrCode::from_str(&encoded).unwrap();
         assert_eq!(contact, decoded);
+        assert!(!format!("{contact:?}").contains("Ada"));
     }
 
     #[test]
@@ -215,17 +216,17 @@ mod tests {
         let nonce: [u8; 8] = [8, 7, 6, 5, 4, 3, 2, 1];
 
         let short = AddContactQrCode::new(device_pubkey, InboxNonce(nonce), "short");
-        assert_eq!(short.profile_name, "short");
+        assert_eq!(*short.profile_name, "short");
 
         let exact = AddContactQrCode::new(device_pubkey, InboxNonce(nonce), "exactlysixteen!!");
-        assert_eq!(exact.profile_name, "exactlysixteen!!");
+        assert_eq!(*exact.profile_name, "exactlysixteen!!");
 
         let long = AddContactQrCode::new(
             device_pubkey,
             InboxNonce(nonce),
             "this is a very long name indeed",
         );
-        assert_eq!(long.profile_name, "this is a very l");
+        assert_eq!(*long.profile_name, "this is a very l");
         assert_eq!(long.profile_name.len(), PROFILE_NAME_MAX_BYTES);
 
         let family_emoji = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
@@ -236,7 +237,7 @@ mod tests {
         );
         // Each ZWJ family emoji is 25 UTF-8 bytes, larger than the budget.
         // The first grapheme is still kept, so we get one intact family emoji.
-        assert_eq!(emoji.profile_name, family_emoji);
+        assert_eq!(*emoji.profile_name, family_emoji);
         assert_eq!(emoji.profile_name.graphemes(true).count(), 1);
 
         let astronaut = "\u{1F469}\u{200D}\u{1F680}";
@@ -247,7 +248,7 @@ mod tests {
         );
         // "Ada " is 4 bytes; the ZWJ astronaut is 11 bytes; the trailing space
         // is 1 byte. All 16 bytes fit exactly, so "Lovelace" is omitted.
-        assert_eq!(mixed.profile_name, format!("Ada {astronaut} "));
+        assert_eq!(*mixed.profile_name, format!("Ada {astronaut} "));
 
         let combining = AddContactQrCode::new(
             device_pubkey,
@@ -256,7 +257,7 @@ mod tests {
         );
         // "Åström" plus " is my" fits exactly in 16 bytes; truncation should
         // not leave a bare combining mark.
-        assert_eq!(combining.profile_name, "A\u{030A}stro\u{0308}m is my");
+        assert_eq!(*combining.profile_name, "A\u{030A}stro\u{0308}m is my");
     }
 
     #[test]
@@ -266,12 +267,12 @@ mod tests {
         let nonce: [u8; 8] = [8, 7, 6, 5, 4, 3, 2, 1];
 
         let mut code = AddContactQrCode::new(device_pubkey, InboxNonce(nonce), "short");
-        code.profile_name = "this is a very long name indeed".to_string();
+        code.profile_name = "this is a very long name indeed".into();
 
         let encoded = code.to_string();
         let decoded = AddContactQrCode::from_str(&encoded).unwrap();
 
-        assert_eq!(decoded.profile_name, "this is a very l");
+        assert_eq!(*decoded.profile_name, "this is a very l");
         assert_eq!(decoded.profile_name.len(), PROFILE_NAME_MAX_BYTES);
     }
 

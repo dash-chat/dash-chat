@@ -269,7 +269,7 @@ pub struct DeleteForMePayload {
 pub struct PendingContactRequest {
     pub device_pubkey: DeviceId,
     #[serde(default)]
-    pub profile_name: String,
+    pub profile_name: Secret<String>,
     pub direct_chat_topic_id: ChatId,
 }
 

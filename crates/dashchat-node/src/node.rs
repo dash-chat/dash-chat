@@ -3306,7 +3306,7 @@ impl Node {
                 } => Ok(OutgoingMedia::File {
                     file: OutgoingFile {
                         data: data.to_vec(),
-                        name: name.into_inner(),
+                        name,
                         mime_type,
                     },
                 }),
@@ -3326,7 +3326,7 @@ impl Node {
                     ..
                 } => Ok(crate::chat::OutgoingPhoto {
                     data: data.to_vec(),
-                    name: name.into_inner(),
+                    name,
                     mime_type,
                     width,
                     height,

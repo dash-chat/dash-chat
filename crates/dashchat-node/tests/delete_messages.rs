@@ -63,7 +63,7 @@ fn photo(seed: u8) -> OutgoingMedia {
     OutgoingMedia::Photos {
         photos: vec![OutgoingPhoto {
             data: vec![seed; 4096],
-            name: format!("pic-{seed}.png"),
+            name: format!("pic-{seed}.png").into(),
             mime_type: "image/png".into(),
             width: 640,
             height: 480,
