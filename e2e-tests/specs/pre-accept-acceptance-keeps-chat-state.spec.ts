@@ -114,7 +114,7 @@ describe('Pre-accept: accepting leaves the requester’s chat as it was', () => 
 		expect(await alice.directChatPage.composer.inputText()).toBe(DRAFT);
 	});
 
-	it.skip('keeps Alice scrolled up where she was when Dave accepts', async () => {
+	it('keeps Alice scrolled up where she was when Dave accepts', async () => {
 		await alice.homePage.openChat('Dave');
 		for (const text of SCROLLED_MESSAGES) {
 			await alice.directChatPage.composer.sendMessage(text);
