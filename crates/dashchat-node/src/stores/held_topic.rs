@@ -3,7 +3,7 @@
 //! holding one proves what its topic is.
 
 use super::TopicType;
-use super::local_store::Side;
+use super::local_store::InboxSide;
 use crate::topic::{Topic, kind};
 use crate::{ChatId, DeviceGroupId, DeviceId, TopicId};
 
@@ -59,7 +59,7 @@ impl HeldTopic {
     pub(super) fn new(
         topic: TopicId,
         topic_type: TopicType,
-        side: Option<Side>,
+        side: Option<InboxSide>,
         peer: Option<DeviceId>,
     ) -> anyhow::Result<Self> {
         let inbox = InboxId::new(*topic.as_bytes());
@@ -73,16 +73,16 @@ impl HeldTopic {
             (TopicType::GroupChat, None, None) => {
                 Self::GroupChat(GroupChatId(ChatId::from_topic_id(topic)))
             }
-            (TopicType::CodeInbox, Some(Side::Mine), None) => {
+            (TopicType::CodeInbox, Some(InboxSide::Mine), None) => {
                 Self::CodeInbox(CodeInboxId(inbox), CodeInboxSide::Mine)
             }
-            (TopicType::CodeInbox, Some(Side::Theirs), Some(owner)) => {
+            (TopicType::CodeInbox, Some(InboxSide::Theirs), Some(owner)) => {
                 Self::CodeInbox(CodeInboxId(inbox), CodeInboxSide::Theirs { owner })
             }
-            (TopicType::ReplyInbox, Some(Side::Mine), Some(code_owner)) => {
+            (TopicType::ReplyInbox, Some(InboxSide::Mine), Some(code_owner)) => {
                 Self::ReplyInbox(ReplyInboxId(inbox), ReplyInboxSide::Mine { code_owner })
             }
-            (TopicType::ReplyInbox, Some(Side::Theirs), Some(requester)) => {
+            (TopicType::ReplyInbox, Some(InboxSide::Theirs), Some(requester)) => {
                 Self::ReplyInbox(ReplyInboxId(inbox), ReplyInboxSide::Theirs { requester })
             }
             row => anyhow::bail!(
