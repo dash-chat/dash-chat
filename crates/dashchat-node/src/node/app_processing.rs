@@ -15,7 +15,7 @@ use crate::OpReference;
 use crate::forward_edit_closure;
 use crate::node::publish::warn_if_slow;
 use crate::node::streams::{ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain};
-use crate::stores::{BadUseOfNode, ProjectionError, TombstoneReason};
+use crate::stores::{BadUseOfNode, ProjectionError, SpaceType, TombstoneReason};
 use crate::topic::AutoRegisteredTopic;
 
 use super::*;
@@ -109,8 +109,11 @@ impl Node {
     pub(crate) async fn register_and_join_space<K: AutoRegisteredTopic>(
         &self,
         topic: Topic<K>,
+        space: SpaceType,
     ) -> anyhow::Result<()> {
-        self.local_store.register_space_as_subscribed(topic).await?;
+        self.local_store
+            .register_space_as_subscribed(topic, space)
+            .await?;
         self.initialize_space(*topic).await?;
         Ok(())
     }
@@ -118,28 +121,33 @@ impl Node {
     /// Create a space we own, persist it for restart, and import its mailbox stream.
     pub(crate) async fn create_and_register_space(
         &self,
+        space_type: SpaceType,
     ) -> anyhow::Result<(ChatId, Space<Payload>)> {
         let (chat_id, space) = self.streams.create_space().await?;
-        self.register_created_space(chat_id, space).await
+        self.register_created_space(chat_id, space, space_type)
+            .await
     }
 
     #[cfg(feature = "testing")]
     pub(crate) async fn create_and_register_space_at(
         &self,
         chat_id: ChatId,
+        space_type: SpaceType,
     ) -> anyhow::Result<(ChatId, Space<Payload>)> {
         let (_, space) = self.streams.create_space_at(*chat_id).await?;
-        self.register_created_space(chat_id, space).await
+        self.register_created_space(chat_id, space, space_type)
+            .await
     }
 
     async fn register_created_space(
         &self,
         chat_id: ChatId,
         space: Space<Payload>,
+        space_type: SpaceType,
     ) -> anyhow::Result<(ChatId, Space<Payload>)> {
         let topic: TopicId = chat_id.into();
         self.local_store
-            .register_space_as_subscribed(chat_id)
+            .register_space_as_subscribed(chat_id, space_type)
             .await?;
         self.import_mailbox_stream(topic).await?;
         self.notify_topic_subscribed(topic).await;

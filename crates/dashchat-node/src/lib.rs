@@ -48,6 +48,7 @@ pub use p2panda_spaces::ActorId;
 pub use payload::*;
 pub use sealed::{SealContext, SealError, Sealed};
 pub use secret::Secret;
+pub use stores::{SpaceType, TopicType};
 pub use topic::{Topic, TopicId};
 
 pub trait Cbor: serde::Serialize + serde::de::DeserializeOwned {
