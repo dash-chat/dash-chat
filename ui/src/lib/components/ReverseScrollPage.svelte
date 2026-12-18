@@ -56,6 +56,13 @@
 	let innerEl: HTMLDivElement | null = $state(null);
 	let suppressCompensateUntil = 0;
 	let releaseSuppress: (() => void) | null = null;
+	let nextGrowthIsAtTop = false;
+
+	/** The content is about to get older content above what it holds, which
+	 * leaves what is in view where it is. */
+	export function expectGrowthAtTop() {
+		nextGrowthIsAtTop = true;
+	}
 
 	export function scrollToBottom(animate = true) {
 		if (!el) return;
@@ -243,7 +250,10 @@
 			const newInnerHeight = inner.getBoundingClientRect().height;
 			const delta = newInnerHeight - prevInnerHeight;
 			prevInnerHeight = newInnerHeight;
+			const grewAtTop = nextGrowthIsAtTop;
+			nextGrowthIsAtTop = false;
 			if (delta <= 0) return;
+			if (grewAtTop) return;
 			if (performance.now() < suppressCompensateUntil) return;
 			if (Math.abs(desiredScrollTop) < SCROLL_BOTTOM_THRESHOLD) return;
 			// In a column-reverse container, WebKit reports scrollTop as

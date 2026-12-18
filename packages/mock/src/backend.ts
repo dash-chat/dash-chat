@@ -666,6 +666,12 @@ export class MockBackend {
 				return [
 					...(this.controlLogs.get(args.chatId as ChatId)?.values() ?? []),
 				].flat();
+			case 'get_message_page':
+				return this.messagePage(
+					args.chatId as ChatId,
+					args.before as number | null,
+					args.limit as number,
+				);
 			case 'get_group_info':
 				return this.groupInfo(args.chatId as ChatId);
 			case 'set_group_info':
@@ -762,6 +768,34 @@ export class MockBackend {
 			authors.set(author, log);
 		}
 		return log;
+	}
+
+	/** The newest `limit` messages of the chat written before `before`, and
+	 * with them the ones written when the oldest of them was. */
+	private messagePage(
+		chatId: ChatId,
+		before: number | null,
+		limit: number,
+	): { messages: Array<{ hash: Hash; timestamp: number }>; hasOlder: boolean } {
+		const messages = this.operationsOf(chatId)
+			.filter(
+				({ body, header }) =>
+					body?.type === 'Chat' &&
+					body.payload.type === 'Message' &&
+					(before === null || header.timestamp < before),
+			)
+			.map(({ hash, header }) => ({ hash, timestamp: header.timestamp }))
+			.sort(
+				(a, b) => a.timestamp - b.timestamp || a.hash.localeCompare(b.hash),
+			);
+		let start = Math.max(messages.length - limit, 0);
+		while (
+			start > 0 &&
+			messages[start - 1].timestamp === messages[start].timestamp
+		) {
+			start--;
+		}
+		return { messages: messages.slice(start), hasOlder: start > 0 };
 	}
 
 	private operationsOf(topic: TopicId): Operation[] {
