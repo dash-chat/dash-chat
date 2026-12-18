@@ -266,3 +266,19 @@ impl OpProjection {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::device;
+    use super::*;
+
+    #[test]
+    fn a_device_speaks_only_for_its_own_agent() {
+        let author = device(1);
+        assert!(OpProjection::enforce_own_agent(author, AgentId::from(author)).is_ok());
+        assert!(matches!(
+            OpProjection::enforce_own_agent(author, AgentId::from(device(2))),
+            Err(ProjectionError::InvalidOp(_))
+        ));
+    }
+}
