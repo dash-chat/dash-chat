@@ -54,7 +54,7 @@ use crate::chat::{
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
 use crate::payload::{ChatPayload, InboxPlaintext, Payload};
-use crate::stores::{LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation};
+use crate::stores::{LocalStore, NodeKeys, OpProjection, OpStore, ReadOperation, SpaceType};
 use crate::topic::{Topic, TopicId, kind};
 use crate::{
     AgentId, AsBody, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupId,
@@ -1000,7 +1000,7 @@ impl Node {
     /// we are accepting, with the two of us in it as equals.
     async fn create_direct_chat_space(&self, peer: DeviceId) -> anyhow::Result<DirectChatId> {
         self.keybundle_of(peer).await?;
-        let (chat_id, _) = self.create_space(vec![]).await?;
+        let (chat_id, _) = self.create_space(SpaceType::DirectChat, vec![]).await?;
         let space = self.streams.space(chat_id.into()).await?;
         self.add_member_to_space(&space, *peer, AccessLevel::Write)
             .await?;
@@ -1088,7 +1088,9 @@ impl Node {
             .map(|(verifying_key, access)| (GroupMember::Individual(verifying_key), access))
             .collect();
 
-        let (chat_id, added) = self.create_space(initial_members).await?;
+        let (chat_id, added) = self
+            .create_space(SpaceType::GroupChat, initial_members)
+            .await?;
         tracing::info!(
             me = ?self.device_id().aliased(),
             chat_id = ?chat_id.aliased(),
@@ -1119,18 +1121,20 @@ impl Node {
     /// than us, the hash of the operation that admits it.
     async fn create_space(
         &self,
+        space_type: SpaceType,
         initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
     ) -> anyhow::Result<(ChatId, BTreeMap<DeviceId, Hash>)> {
         // Boxed: p2panda's space futures are large enough to overflow the stack when
         // inlined into every caller up the chain.
-        Box::pin(self.create_space_unboxed(initial_members)).await
+        Box::pin(self.create_space_unboxed(space_type, initial_members)).await
     }
 
     async fn create_space_unboxed(
         &self,
+        space_type: SpaceType,
         initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
     ) -> anyhow::Result<(ChatId, BTreeMap<DeviceId, Hash>)> {
-        let (chat_id, space) = self.create_and_register_space().await?;
+        let (chat_id, space) = self.create_and_register_space(space_type).await?;
         let added = self
             .add_initial_members(chat_id, &space, initial_members)
             .await?;
@@ -1143,9 +1147,11 @@ impl Node {
     pub async fn create_space_at(
         &self,
         chat_id: ChatId,
+        space_type: SpaceType,
         initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
     ) -> anyhow::Result<()> {
-        let (chat_id, space) = Box::pin(self.create_and_register_space_at(chat_id)).await?;
+        let (chat_id, space) =
+            Box::pin(self.create_and_register_space_at(chat_id, space_type)).await?;
         Box::pin(self.add_initial_members(chat_id, &space, initial_members)).await?;
         Ok(())
     }
@@ -1435,13 +1441,13 @@ impl Node {
     #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, parent = None, fields(me = ?self.device_id().aliased())))]
     pub async fn join_chat_group(&self, chat_id: ChatId) -> anyhow::Result<()> {
         tracing::info!(?chat_id, "joined group");
-        self.join_space(chat_id).await?;
+        self.join_space(chat_id, SpaceType::GroupChat).await?;
         Ok(())
     }
 
-    pub async fn join_space(&self, chat_id: ChatId) -> anyhow::Result<()> {
+    pub async fn join_space(&self, chat_id: ChatId, space_type: SpaceType) -> anyhow::Result<()> {
         tracing::info!(?chat_id, "joined space");
-        self.register_and_join_space(chat_id).await?;
+        self.register_and_join_space(chat_id, space_type).await?;
         self.join_presence(chat_id).await?;
         Ok(())
     }
@@ -2546,7 +2552,8 @@ impl Node {
     ) -> anyhow::Result<()> {
         let _completing = self.accept_completion.lock().await;
         if !self.accepted_contact_agent_ids().await?.contains(&agent_id) {
-            self.join_space(direct_chat_id).await?;
+            self.join_space(direct_chat_id, SpaceType::DirectChat)
+                .await?;
             self.publish_add_contact(agent_id, peer, direct_chat_id)
                 .await?;
             // Our admission may have been processed before the contact was recorded.
@@ -3040,7 +3047,7 @@ impl Node {
         // startup (with this device as its only member, for now) and rejoined
         // on every one, so publishes into it always find it subscribed.
         if let Err(err) = self
-            .register_and_join_space(self.device_group_topic())
+            .register_and_join_space(self.device_group_topic(), SpaceType::DeviceGroup)
             .await
         {
             error!(?err, "failed to initialize the device group space");
