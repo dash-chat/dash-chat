@@ -15,7 +15,9 @@ use crate::AckedOp;
 use crate::Log;
 use crate::OpReference;
 use crate::node::publish::warn_if_slow;
-use crate::node::streams::{Body, Drains, ProcessedTx, ProcessorError, ProcessorEvent, Space};
+use crate::node::streams::{
+    Body, Drains, ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain,
+};
 use crate::stores::{EngineCommand, Outcome, ProjectionError, SpaceType, TombstoneReason};
 use crate::topic::AutoRegisteredTopic;
 
@@ -241,29 +243,51 @@ impl Node {
     #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, fields(me=?self.device_id().aliased())))]
     pub(super) fn spawn_application_processor_task(
         &self,
-        mut drains: Drains,
+        drains: Drains,
         mut cancel_rx: mpsc::Receiver<()>,
     ) -> tokio::task::JoinHandle<()> {
         let node = self.clone();
 
         tokio::spawn(async move {
-            loop {
-                let more = tokio::select! {
-                    event = drains.chats.next() => node.handle_processor_event(event).await,
-                    event = drains.device_groups.next() => node.handle_processor_event(event).await,
-                    event = drains.inboxes.next() => node.handle_processor_event(event).await,
-                    Some(()) = cancel_rx.recv() => {
-                        tracing::info!("stream processing loop cancelled");
-                        false
-                    }
-                };
-                if !more {
-                    break;
+            let (stop_tx, stop) = tokio::sync::watch::channel(false);
+            let loops = futures::future::join3(
+                node.process_drain(drains.chats, stop.clone()),
+                node.process_drain(drains.device_groups, stop.clone()),
+                node.process_drain(drains.inboxes, stop),
+            );
+            tokio::pin!(loops);
+            tokio::select! {
+                _ = &mut loops => {}
+                Some(()) = cancel_rx.recv() => {
+                    tracing::info!("stream processing loop cancelled");
+                    let _ = stop_tx.send(true);
+                    loops.await;
                 }
             }
 
             tracing::info!("stream processing loop finished");
         })
+    }
+
+    /// Handle the events of the topics that carry `M`, one at a time, until
+    /// the streams are gone or `stop` is set. Topics that carry something
+    /// else are handled side by side with these.
+    async fn process_drain<M>(
+        &self,
+        mut drain: TopicDrain<M>,
+        mut stop: tokio::sync::watch::Receiver<bool>,
+    ) where
+        M: Body + Into<Payload>,
+    {
+        loop {
+            let event = tokio::select! {
+                event = drain.next() => event,
+                _ = stop.changed() => break,
+            };
+            if !self.handle_processor_event(event).await {
+                break;
+            }
+        }
     }
 
     /// Handle one event of a topic's stream. `false` once the streams are gone.

@@ -75,7 +75,10 @@ impl OpProjection {
         let Db::Pool(pool) = &self.db else {
             anyhow::bail!("a scope can not be opened inside a scope");
         };
-        let tx = pool.begin().await?;
+        // Taken for writing at once: scopes of different topics run side by
+        // side, and one that started by reading could not write after another
+        // committed.
+        let tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         Ok(Scope {
             projection: OpProjection {
                 db: Db::Tx(std::sync::Arc::new(Mutex::new(Some(tx)))),
