@@ -8,6 +8,7 @@ mod reply_inbox;
 
 use p2panda::streams::ProcessedOperation;
 
+use super::chat_message_edits::EditOp;
 use super::{
     BadUseOfNode, EngineCommand, OpProjection, ProjectionError, Scope, operation_timestamp,
 };
@@ -123,6 +124,21 @@ impl Scope {
                         media: media.clone(),
                     });
                 }
+            }
+            if let (ChatPayload::EditMessage { message, target }, Some(reference)) =
+                (chat_payload, &reference)
+                && !self.is_tombstoned(topic, operation.id()).await?
+            {
+                let chat = self.chat_ref(ChatId::from_topic_id(topic)).await?;
+                let edit = EditOp {
+                    reference,
+                    target,
+                    hash: operation.id(),
+                    editor: author,
+                    timestamp: operation_timestamp(operation),
+                    text: message.clone().into_inner(),
+                };
+                self.add_edit(chat, edit).await?;
             }
             // An ack names a position in the chat's own log, which a
             // preaccept operation only takes once it is republished there.

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::OpProjection;
+use super::{EditView, OpProjection};
 use crate::{AgentId, ChatMessageContent, ChatRef, DeviceId, OpReference};
 
 pub(super) const TABLES: &[&str] = &[
@@ -44,9 +44,11 @@ pub struct MessageView {
     pub content: Option<ChatMessageContent>,
     /// The emoji each agent currently reacts with. Empty once deleted.
     pub reactions: BTreeMap<AgentId, String>,
+    /// The valid edits, oldest first: the last one holds the current text.
+    pub edits: Vec<EditView>,
 }
 
-fn chat_key(chat: ChatRef) -> (u8, Vec<u8>) {
+pub(super) fn chat_key(chat: ChatRef) -> (u8, Vec<u8>) {
     match chat {
         ChatRef::Direct(peer) => (0, peer.as_bytes().to_vec()),
         ChatRef::Group(chat_id) => (1, chat_id.to_vec()),
@@ -67,10 +69,12 @@ impl OpProjection {
         .fetch_all(&mut *self.conn().await?)
         .await?;
         let mut reactions = self.reactions(chat).await?;
-        rows.into_iter()
+        let mut messages = rows
+            .into_iter()
             .map(|(hash_fn, digest, author, timestamp, lamport, content)| {
                 let reactions = reactions.remove(&(hash_fn, digest.clone()));
                 Ok(MessageView {
+                    edits: Vec::new(),
                     reactions: reactions.filter(|_| content.is_some()).unwrap_or_default(),
                     reference: OpReference {
                         hash_fn: serde_json::from_value(hash_fn.into())?,
@@ -84,7 +88,13 @@ impl OpProjection {
                         .transpose()?,
                 })
             })
-            .collect()
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        for message in &mut messages {
+            if message.content.is_some() {
+                message.edits = self.edits_of(chat, &message.reference).await?;
+            }
+        }
+        Ok(messages)
     }
 
     /// Idempotent: a message already held under `reference` is kept.
@@ -143,6 +153,7 @@ impl OpProjection {
         reference: &OpReference,
     ) -> anyhow::Result<()> {
         let (kind, key) = chat_key(chat);
+        self.remove_edits_of(chat, reference).await?;
         for delete in [
             "DELETE FROM chat_messages
              WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
