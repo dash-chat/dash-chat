@@ -5,13 +5,14 @@
 		useReactivePromise,
 		useReactivePromises,
 	} from '$lib/stores/use-signal';
-	import { createQuery } from '@tanstack/svelte-query';
-	import { groupInfoQuery } from 'dash-chat-queries';
-	import { getContext, setContext } from 'svelte';
+	import { createInfiniteQuery, createQuery } from '@tanstack/svelte-query';
+	import { groupInfoQuery, timelineQuery } from 'dash-chat-queries';
+	import { getContext, setContext, untrack } from 'svelte';
 	import type { Action } from 'svelte/action';
 	import { goto } from '$app/navigation';
 	import {
 		fullName,
+		type ChatEvent,
 		type ChatsStore,
 		type ContactsStore,
 		type DeviceId,
@@ -78,6 +79,46 @@
 
 	let reverseScrollPage: ReturnType<typeof ReverseScrollPage> | undefined =
 		$state();
+
+	const timeline = createInfiniteQuery(() => timelineQuery(chatId));
+
+	type Days = Awaited<ReturnType<typeof store.groupedEvents>>;
+
+	function writtenAt(event: ChatEvent): number {
+		return event.kind === 'message'
+			? event.message.timestamp
+			: event.event.timestamp;
+	}
+
+	/** `days` without what was written before `from`. */
+	function loadedDays(days: Days, from: number): Days {
+		return days
+			.map(day => ({
+				...day,
+				eventsGroups: day.eventsGroups
+					.map(group => group.filter(([, event]) => writtenAt(event) >= from))
+					.filter(group => group.length > 0),
+			}))
+			.filter(day => day.eventsGroups.length > 0);
+	}
+
+	$effect.pre(() => {
+		if (timeline.data === undefined) return;
+		untrack(() => reverseScrollPage)?.expectGrowthAtTop();
+	});
+
+	const fetchOlderPageWhenSeen: Action<HTMLElement> = node => {
+		const observer = new IntersectionObserver(
+			([entry]) => {
+				if (entry.isIntersecting && !timeline.isFetchingNextPage) {
+					timeline.fetchNextPage();
+				}
+			},
+			{ rootMargin: '600px 0px' },
+		);
+		observer.observe(node);
+		return { destroy: () => observer.disconnect() };
+	};
 
 	const unreadDividerTracker = createUnreadDividerTracker();
 
@@ -206,115 +247,123 @@
 				data-testid="group-chat-messages"
 			>
 				{#await $readMessageHashes then readHashes}
-					{#await $messageListData then [myDeviceId, messageGroupsInDays, members, readOnly]}
-						{@const unreadDivider = unreadDividerTracker.compute(
-							messageGroupsInDays,
-							readHashes,
-							myDeviceId,
-							isAtBottom,
-						)}
-						{#each messageGroupsInDays as messageGroupsInDay (messageGroupsInDay.day.valueOf())}
-							<div class="self-center z-10">
-								<DayTag class="quiet" day={messageGroupsInDay.day} />
-							</div>
+					{#await $messageListData then [myDeviceId, allDays, members, readOnly]}
+						{#if timeline.data !== undefined}
+							{@const messageGroupsInDays = loadedDays(allDays, timeline.data)}
+							{#if timeline.hasNextPage}
+								{#key timeline.data}
+									<div class="-mb-1" use:fetchOlderPageWhenSeen></div>
+								{/key}
+							{/if}
+							{@const unreadDivider = unreadDividerTracker.compute(
+								messageGroupsInDays,
+								readHashes,
+								myDeviceId,
+								isAtBottom,
+							)}
+							{#each messageGroupsInDays as messageGroupsInDay (messageGroupsInDay.day.valueOf())}
+								<div class="self-center z-10">
+									<DayTag class="quiet" day={messageGroupsInDay.day} />
+								</div>
 
-							<div class="column">
-								{#each groupedEvents(messageGroupsInDay.eventsGroups) as { hash, item, group: messageGroup, indexInGroup: i } (hash)}
-									<div
-										class="column"
-										class:pt-[1.5px]={i > 0 && isMobile}
-										class:pt-px={i > 0 && !isMobile}
-										class:pt-3={i === 0 &&
-											messageGroup !== messageGroupsInDay.eventsGroups[0]}
-										class:pb-[3px]={i === messageGroup.length - 1 &&
-											item.kind !== 'control' &&
-											item.message.author !== myDeviceId}
-										data-message-group={messageGroup[0][0]}
-									>
-										{#if unreadDivider.hash === hash}
-											<div
-												class="unread-divider"
-												data-testid="group-chat-unread-divider"
-											>
-												{m.unreadMessages({ count: unreadDivider.count })}
-											</div>
-										{/if}
-										{#if item.kind === 'control'}
-											<SystemMessage event={item.event} />
-										{:else}
-											{@const message = item.message}
-											{@const position = messagePosition(
-												messageGroup.length,
-												i,
-											)}
-											{#if myDeviceId === message.author}
+								<div class="column">
+									{#each groupedEvents(messageGroupsInDay.eventsGroups) as { hash, item, group: messageGroup, indexInGroup: i } (hash)}
+										<div
+											class="column"
+											class:pt-[1.5px]={i > 0 && isMobile}
+											class:pt-px={i > 0 && !isMobile}
+											class:pt-3={i === 0 &&
+												messageGroup !== messageGroupsInDay.eventsGroups[0]}
+											class:pb-[3px]={i === messageGroup.length - 1 &&
+												item.kind !== 'control' &&
+												item.message.author !== myDeviceId}
+											data-message-group={messageGroup[0][0]}
+										>
+											{#if unreadDivider.hash === hash}
 												<div
-													class="w-full"
-													data-message-hash={hash}
-													use:scrollToBottomOnMount={hash}
+													class="unread-divider"
+													data-testid="group-chat-unread-divider"
 												>
-													<MessageFromMe
-														{message}
-														{position}
-														{myDeviceId}
-														{readOnly}
-														showDeliveryStatus={endsDeliveryStatusRun(
-															messageGroup,
-															i,
-														)}
-														searchQuery=""
-														onEdit={() => composer?.editMessage(message)}
-														onReply={() =>
-															composer?.replyToMessage(
-																message,
-																deviceDisplayName(
-																	message.author,
-																	myDeviceId,
-																	members,
-																),
-															)}
-														onNavigateToMessage={navigateToMessage}
-													/>
-												</div>
-											{:else}
-												{@const author = Object.values(members).find(m =>
-													m.deviceIds.includes(message.author),
-												)}
-												<div
-													class="w-full"
-													data-message-hash={hash}
-													use:readMessageOnObserve={readHashes?.has(hash)
-														? null
-														: hash}
-												>
-													<MessageFromOthers
-														{message}
-														{position}
-														{myDeviceId}
-														{readOnly}
-														searchQuery=""
-														sender={author?.profile}
-														showSenderName={position === 'first' ||
-															position === 'single'}
-														showAvatar
-														onReply={() =>
-															composer?.replyToMessage(
-																message,
-																deviceDisplayName(
-																	message.author,
-																	myDeviceId,
-																	members,
-																),
-															)}
-														onNavigateToMessage={navigateToMessage}
-													/>
+													{m.unreadMessages({ count: unreadDivider.count })}
 												</div>
 											{/if}
-										{/if}
-									</div>
-								{/each}
-							</div>
-						{/each}
+											{#if item.kind === 'control'}
+												<SystemMessage event={item.event} />
+											{:else}
+												{@const message = item.message}
+												{@const position = messagePosition(
+													messageGroup.length,
+													i,
+												)}
+												{#if myDeviceId === message.author}
+													<div
+														class="w-full"
+														data-message-hash={hash}
+														use:scrollToBottomOnMount={hash}
+													>
+														<MessageFromMe
+															{message}
+															{position}
+															{myDeviceId}
+															{readOnly}
+															showDeliveryStatus={endsDeliveryStatusRun(
+																messageGroup,
+																i,
+															)}
+															searchQuery=""
+															onEdit={() => composer?.editMessage(message)}
+															onReply={() =>
+																composer?.replyToMessage(
+																	message,
+																	deviceDisplayName(
+																		message.author,
+																		myDeviceId,
+																		members,
+																	),
+																)}
+															onNavigateToMessage={navigateToMessage}
+														/>
+													</div>
+												{:else}
+													{@const author = Object.values(members).find(m =>
+														m.deviceIds.includes(message.author),
+													)}
+													<div
+														class="w-full"
+														data-message-hash={hash}
+														use:readMessageOnObserve={readHashes?.has(hash)
+															? null
+															: hash}
+													>
+														<MessageFromOthers
+															{message}
+															{position}
+															{myDeviceId}
+															{readOnly}
+															searchQuery=""
+															sender={author?.profile}
+															showSenderName={position === 'first' ||
+																position === 'single'}
+															showAvatar
+															onReply={() =>
+																composer?.replyToMessage(
+																	message,
+																	deviceDisplayName(
+																		message.author,
+																		myDeviceId,
+																		members,
+																	),
+																)}
+															onNavigateToMessage={navigateToMessage}
+														/>
+													</div>
+												{/if}
+											{/if}
+										</div>
+									{/each}
+								</div>
+							{/each}
+						{/if}
 					{:catch error}
 						<ErrorPlaceholder message={m.errorUnexpected()} {error} />
 					{/await}

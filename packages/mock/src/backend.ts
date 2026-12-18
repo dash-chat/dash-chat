@@ -666,6 +666,12 @@ export class MockBackend {
 				return [
 					...(this.controlLogs.get(args.chatId as ChatId)?.values() ?? []),
 				].flat();
+			case 'get_timeline_page':
+				return this.timelinePage(
+					args.chatId as ChatId,
+					args.before as number | null,
+					args.limit as number,
+				);
 			case 'get_group_info':
 				return this.groupInfo(args.chatId as ChatId);
 			case 'set_group_info':
@@ -762,6 +768,52 @@ export class MockBackend {
 			authors.set(author, log);
 		}
 		return log;
+	}
+
+	/** The newest `limit` entries of the group chat's timeline, its messages
+	 * and its control events, written before `before`: and with them the ones
+	 * written when the oldest of them was. */
+	private timelinePage(
+		chatId: ChatId,
+		before: number | null,
+		limit: number,
+	): {
+		entries: Array<{
+			kind: 'message' | 'control';
+			hash: Hash;
+			timestamp: number;
+		}>;
+		hasOlder: boolean;
+	} {
+		const messages = this.operationsOf(chatId)
+			.filter(
+				({ body }) => body?.type === 'Chat' && body.payload.type === 'Message',
+			)
+			.map(({ hash, header }) => ({
+				kind: 'message' as const,
+				hash,
+				timestamp: header.timestamp,
+			}));
+		const controlEvents = [...(this.controlLogs.get(chatId)?.values() ?? [])]
+			.flat()
+			.map(({ hash, header }) => ({
+				kind: 'control' as const,
+				hash,
+				timestamp: header.timestamp,
+			}));
+		const entries = [...messages, ...controlEvents]
+			.filter(entry => before === null || entry.timestamp < before)
+			.sort(
+				(a, b) => a.timestamp - b.timestamp || a.hash.localeCompare(b.hash),
+			);
+		let start = Math.max(entries.length - limit, 0);
+		while (
+			start > 0 &&
+			entries[start - 1].timestamp === entries[start].timestamp
+		) {
+			start--;
+		}
+		return { entries: entries.slice(start), hasOlder: start > 0 };
 	}
 
 	private operationsOf(topic: TopicId): Operation[] {
