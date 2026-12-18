@@ -6,6 +6,7 @@ mod profile;
 pub(crate) mod publish;
 mod report;
 pub(crate) mod streams;
+mod topic_ops;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
@@ -69,7 +70,6 @@ use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
 use tracing::error;
 
 pub use app_processing::{Notification, OpNotification, SystemNotification};
-pub(crate) use preaccept::PreacceptOp;
 
 #[derive(Clone, Debug)]
 pub struct NodeConfig {

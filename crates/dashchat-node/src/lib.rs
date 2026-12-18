@@ -13,6 +13,7 @@ mod secret;
 pub mod stores;
 mod sync;
 pub mod topic;
+mod topic_op;
 pub mod util;
 
 mod id;
@@ -50,6 +51,7 @@ pub use sealed::{SealContext, SealError, Sealed};
 pub use secret::Secret;
 pub use stores::{SpaceType, TopicType};
 pub use topic::{Topic, TopicId};
+pub use topic_op::*;
 
 pub trait Cbor: serde::Serialize + serde::de::DeserializeOwned {
     fn as_bytes(&self) -> Result<Vec<u8>, p2panda_core::cbor::EncodeError> {
