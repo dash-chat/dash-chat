@@ -360,8 +360,8 @@ async fn profiles_in(holder: &TestNode, author: DeviceId, chat: ChatId) -> usize
         .await
         .unwrap()
         .into_iter()
-        .filter_map(|op| Payload::try_from_body(&op.body.unwrap()?).ok())
-        .filter(|payload| matches!(payload, Payload::Chat(ChatPayload::SetProfile(_))))
+        .filter_map(|op| ChatPayload::try_from_body(&op.body.unwrap()?).ok())
+        .filter(|payload| matches!(payload, ChatPayload::SetProfile(_)))
         .count()
 }
 

@@ -135,11 +135,16 @@ async fn published_profiles(node: &TestNode, topic: TopicId) -> Vec<Profile> {
         .await
         .unwrap()
         .into_iter()
-        .filter_map(|op| Payload::try_from_body(&op.body.unwrap()?).ok())
-        .filter_map(|payload| match payload {
-            Payload::Chat(ChatPayload::SetProfile(profile))
-            | Payload::DeviceGroup(DeviceGroupPayload::SetProfile(profile)) => Some(profile),
-            _ => None,
+        .filter_map(|op| op.body.unwrap())
+        .filter_map(|body| {
+            match (
+                ChatPayload::try_from_body(&body),
+                DeviceGroupPayload::try_from_body(&body),
+            ) {
+                (Ok(ChatPayload::SetProfile(profile)), _)
+                | (_, Ok(DeviceGroupPayload::SetProfile(profile))) => Some(profile),
+                _ => None,
+            }
         })
         .collect()
 }

@@ -20,7 +20,7 @@ use crate::error::{
 };
 use crate::filesystem::Filesystem;
 use crate::membership::{action_adds_member, membership_action};
-use crate::node::streams::{Space, TopicStreams};
+use crate::node::streams::{Space, Streams};
 #[cfg(feature = "testing")]
 use crate::testing::TestNode;
 use crate::{ChatRef, HashFnId, OpReference};
@@ -271,7 +271,7 @@ pub struct Node {
     notification_tx: Option<mpsc::Sender<Notification>>,
     topic_subscribed_tx: Option<mpsc::Sender<TopicId>>,
 
-    streams: Arc<TopicStreams<Payload>>,
+    streams: Arc<Streams>,
     processor_cancel_tx: mpsc::Sender<()>,
     processor_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     stored_topics_init_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -443,7 +443,7 @@ impl Node {
             false => Some(p2panda_node.endpoint()?),
         };
 
-        let (streams, drain) = TopicStreams::new(p2panda_node, config.stream_cursor_prefix.clone());
+        let (streams, drains) = Streams::new(p2panda_node, config.stream_cursor_prefix.clone());
         let streams = Arc::new(streams);
 
         let device_group_topic = match storage.local_store.device_group_topic().await? {
@@ -454,7 +454,7 @@ impl Node {
                     !config.read_only,
                     "a read-only node cannot start before the device group exists"
                 );
-                let (topic, _) = streams.create_space().await?;
+                let (topic, _) = streams.device_groups.create_space().await?;
                 storage.local_store.set_device_group_topic(topic).await?
             }
         };
@@ -568,7 +568,7 @@ impl Node {
 
         // === application processor task === //
 
-        let processor_handle = node.spawn_application_processor_task(drain, processor_cancel_rx);
+        let processor_handle = node.spawn_application_processor_task(drains, processor_cancel_rx);
         node.processor_handle.lock().await.replace(processor_handle);
 
         // === blob fetch loop === //
@@ -1004,7 +1004,7 @@ impl Node {
     async fn create_direct_chat_space(&self, peer: DeviceId) -> anyhow::Result<ChatId> {
         self.keybundle_of(peer).await?;
         let (chat_id, _) = self.create_space(SpaceType::DirectChat, vec![]).await?;
-        let space = self.streams.space(chat_id.into()).await?;
+        let space = self.streams.chats.space(chat_id.into()).await?;
         self.add_member_to_space(&space, *peer, AccessLevel::Write)
             .await?;
         // TODO(ACID): Ensure the self-demotion happens ASAP if interrupted.
@@ -1162,7 +1162,7 @@ impl Node {
     async fn add_initial_members(
         &self,
         chat_id: ChatId,
-        space: &Space<Payload>,
+        space: &Space<ChatPayload>,
         initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
     ) -> anyhow::Result<BTreeMap<DeviceId, Hash>> {
         let mut added = BTreeMap::new();
@@ -1184,7 +1184,7 @@ impl Node {
     /// Add a member to a space, returning the hash of the group-auth operation that admits it.
     async fn add_member_to_space(
         &self,
-        space: &Space<Payload>,
+        space: &Space<ChatPayload>,
         member: VerifyingKey,
         access: AccessLevel,
     ) -> anyhow::Result<Hash> {
@@ -1263,7 +1263,7 @@ impl Node {
         member: VerifyingKey,
         access: p2panda_auth::Access,
     ) -> anyhow::Result<Hash> {
-        let space = self.streams.space(chat_id.into()).await?;
+        let space = self.streams.chats.space(chat_id.into()).await?;
         self.add_member_to_space(&space, member, access.level).await
     }
 
@@ -1274,6 +1274,7 @@ impl Node {
     ) -> anyhow::Result<()> {
         let member = GroupMember::Individual(member);
         self.streams
+            .chats
             .space(chat_id.into())
             .await?
             .run(async move |space| space.remove(member.id()).await)
@@ -1350,6 +1351,7 @@ impl Node {
 
         let member = GroupMember::Individual(member);
         self.streams
+            .chats
             .space(chat_id.into())
             .await?
             .run(async move |space| space.promote(member.id(), AccessLevel::Manage).await)
@@ -1534,8 +1536,8 @@ impl Node {
         for author in self.op_store.get_authors(log_id).await? {
             for op in self.op_store.get_log(&author, &log_id, None).await? {
                 let Ok(Some(body)) = op.body else { continue };
-                let Ok(Payload::DeviceGroup(DeviceGroupPayload::PendingContactRequest(request))) =
-                    Payload::try_from_body(&body)
+                let Ok(DeviceGroupPayload::PendingContactRequest(request)) =
+                    DeviceGroupPayload::try_from_body(&body)
                 else {
                     continue;
                 };
@@ -1560,6 +1562,19 @@ impl Node {
     /// The messages of a chat, from the messages projection.
     pub async fn messages(&self, chat: ChatRef) -> anyhow::Result<Vec<crate::MessageView>> {
         self.projection.messages(chat).await
+    }
+
+    /// Read the body of an operation of `topic` as what a topic of its type
+    /// carries.
+    pub async fn read_payload(
+        &self,
+        topic: TopicId,
+        body: &p2panda_core::Body,
+    ) -> anyhow::Result<Payload> {
+        let topic_type = self.local_store.topic_type(topic).await?;
+        let topic_type =
+            topic_type.with_context(|| format!("topic {:?} is not held", topic.aliased()))?;
+        Ok(Payload::read(topic_type, body)?)
     }
 
     /// One page of the messages of `chat`: the `limit` latest ones written
@@ -1617,7 +1632,7 @@ impl Node {
             .get_interleaved_logs(chat_id.into(), authors.into_iter().collect())
             .await?
         {
-            if let Some(Payload::Chat(ChatPayload::Message(message))) = payload {
+            if let Some(ChatPayload::Message(message)) = payload {
                 messages.push(crate::chat::testing::ChatMessage::new(message, &header));
             }
         }
@@ -2039,8 +2054,7 @@ impl Node {
         for author in authors {
             for op in self.op_store.get_log(&author, &log_id, None).await? {
                 let Ok(Some(body)) = op.body else { continue };
-                let Ok(Payload::Chat(ChatPayload::GroupInfo(info))) = Payload::try_from_body(&body)
-                else {
+                let Ok(ChatPayload::GroupInfo(info)) = ChatPayload::try_from_body(&body) else {
                     continue;
                 };
                 let is_later = match &latest {
@@ -2549,7 +2563,7 @@ impl Node {
             let log_id = crate::topic::contact_requests_log_id(*inbox.topic);
             for op in self.op_store.get_log(&device_id, &log_id, None).await? {
                 let Ok(Some(body)) = op.body else { continue };
-                let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(&body) else {
+                let Ok(sealed) = crate::InboxPayload::try_from_body(&body) else {
                     continue;
                 };
                 let Ok(InboxPlaintext::ContactRequest {
@@ -3114,7 +3128,7 @@ impl Node {
         topic: TopicId,
         data: Vec<u8>,
     ) -> anyhow::Result<(GroupSecretId, XAeadNonce, Vec<u8>)> {
-        let space = self.streams.space(topic).await?;
+        let space = self.streams.chats.space(topic).await?;
         let data = Arc::new(data);
         let deadline = std::time::Instant::now() + BLOB_ENCRYPT_WAIT;
         loop {
@@ -3201,7 +3215,7 @@ impl Node {
             .blob_decrypt_index
             .get(&hash)
             .with_context(|| format!("no readable message names blob {hash}"))?;
-        let space = self.streams.space(info.topic).await?;
+        let space = self.streams.chats.space(info.topic).await?;
         loop {
             let ciphertext = ciphertext.clone();
             let result = space
@@ -3635,8 +3649,7 @@ mod own_sealed_payload_tests {
             .unwrap();
         let mut messages = vec![];
         for op in ops {
-            let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(&op.body.unwrap().unwrap())
-            else {
+            let Ok(sealed) = InboxPayload::try_from_body(&op.body.unwrap().unwrap()) else {
                 panic!("not an inbox message");
             };
             messages.push(

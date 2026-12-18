@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use dashchat_node::{Node, Notification, OpNotification, SystemNotification, TopicId};
-use p2panda_core::{cbor::encode_cbor, Body};
 use sqlite_gate::SqliteGate;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::mpsc;
@@ -160,14 +159,13 @@ async fn frontend_topic(node: Option<&Node>, topic: TopicId) -> anyhow::Result<F
 async fn frontend_operation(
     node: Option<&Node>,
     notification: &OpNotification,
-    body: Option<Body>,
 ) -> anyhow::Result<SimplifiedOperation> {
     let operation = simplify(
         node,
         notification.topic.into(),
         notification.header.hash(),
         notification.header.clone(),
-        Ok(body),
+        Ok(notification.payload.clone()),
         notification.reference.clone(),
     )?;
     Ok(operation.in_topic(frontend_topic(node, notification.topic.into()).await?))
@@ -185,21 +183,11 @@ async fn notification_loop(
 
         match notification {
             Notification::Op(n) => {
-                let body = match n.payload.as_ref() {
-                    Some(payload) => match encode_cbor(payload) {
-                        Ok(bytes) => Some(Body::from_bytes(&bytes[..])),
-                        Err(err) => {
-                            log::error!("Failed to serialize payload: {err:?}");
-                            continue;
-                        }
-                    },
-                    None => None,
-                };
                 // While the node is torn down or rebuilt there is none to open an
                 // inbox message with; every other operation is forwarded as is.
                 let app_node = node_slot::current_node().await;
                 let node = app_node.as_ref().map(|app_node| &app_node.node);
-                let simplified_operation = match frontend_operation(node, &n, body).await {
+                let simplified_operation = match frontend_operation(node, &n).await {
                     Ok(o) => o,
                     Err(err) => {
                         log::error!("Failed to simplify operation: {err:?}");

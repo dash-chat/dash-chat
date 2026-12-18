@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::TopicType;
 use crate::chat::ChatId;
 use crate::topic::{Topic, kind};
 use crate::{
@@ -329,6 +330,33 @@ pub enum Payload {
 
 impl Cbor for Payload {}
 impl AsBody for Payload {}
+
+impl Cbor for ChatPayload {}
+impl AsBody for ChatPayload {}
+
+impl Cbor for DeviceGroupPayload {}
+impl AsBody for DeviceGroupPayload {}
+
+impl Cbor for InboxPayload {}
+impl AsBody for InboxPayload {}
+
+impl Payload {
+    /// Read the body of an operation of a topic of type `topic_type`, which
+    /// says what its operations carry.
+    pub fn read(topic_type: TopicType, body: &Body) -> Result<Self, DecodeError> {
+        Ok(match topic_type {
+            TopicType::DirectChat | TopicType::GroupChat => {
+                Payload::Chat(ChatPayload::try_from_body(body)?)
+            }
+            TopicType::DeviceGroup => {
+                Payload::DeviceGroup(DeviceGroupPayload::try_from_body(body)?)
+            }
+            TopicType::CodeInbox | TopicType::ReplyInbox => {
+                Payload::Inbox(InboxPayload::try_from_body(body)?)
+            }
+        })
+    }
+}
 
 impl From<InboxPayload> for Payload {
     fn from(payload: InboxPayload) -> Self {

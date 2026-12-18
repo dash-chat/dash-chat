@@ -13,8 +13,7 @@ use tokio::sync::{Mutex, mpsc::Receiver};
 use mailbox_client::MailboxClient;
 
 use crate::{
-    AgentId, ChatId, DeviceGroupPayload, NodeConfig, Notification, Payload, Profile,
-    ReportContactPayload,
+    AgentId, ChatId, DeviceGroupPayload, NodeConfig, Notification, Profile, ReportContactPayload,
     filesystem::Filesystem,
     mailbox::MailboxOperation,
     node::Node,
@@ -178,9 +177,7 @@ impl TestNode {
             .await?
             .into_iter()
             .filter_map(|(_, payload)| match payload {
-                Some(Payload::DeviceGroup(DeviceGroupPayload::AddContact { agent_id, .. })) => {
-                    Some(agent_id)
-                }
+                Some(DeviceGroupPayload::AddContact { agent_id, .. }) => Some(agent_id),
                 _ => None,
             })
             .collect();
@@ -194,9 +191,7 @@ impl TestNode {
             .await?
             .into_iter()
             .filter_map(|(_, payload)| match payload {
-                Some(Payload::DeviceGroup(DeviceGroupPayload::ReportContact(report))) => {
-                    Some(report)
-                }
+                Some(DeviceGroupPayload::ReportContact(report)) => Some(report),
                 _ => None,
             })
             .collect();
@@ -210,9 +205,7 @@ impl TestNode {
             .await?
             .into_iter()
             .filter_map(|(_, payload)| match payload {
-                Some(Payload::DeviceGroup(DeviceGroupPayload::RejectContactRequest(agent_id))) => {
-                    Some(agent_id)
-                }
+                Some(DeviceGroupPayload::RejectContactRequest(agent_id)) => Some(agent_id),
                 _ => None,
             })
             .collect();

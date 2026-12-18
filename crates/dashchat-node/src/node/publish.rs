@@ -56,16 +56,7 @@ impl Node {
             "awaiting publish",
             // Boxed: this future is inlined into every caller of `publish`, and p2panda's
             // space futures make it large enough to overflow their stacks.
-            Box::pin(async {
-                match path {
-                    Some(path) => {
-                        self.streams
-                            .publish_to_path(topic.into(), path, payload)
-                            .await
-                    }
-                    None => self.streams.publish(topic.into(), payload).await,
-                }
-            }),
+            Box::pin(async { self.streams.publish(topic.into(), path, payload).await }),
         )
         .await?;
 

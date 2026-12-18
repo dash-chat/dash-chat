@@ -3,7 +3,6 @@ use dashchat_node::{DeviceId, Node, OpReference, Payload, SeqNum, TopicId};
 use p2panda::operation::Header;
 use p2panda::{Hash, VerifyingKey};
 use p2panda_auth::group::GroupAction;
-use p2panda_core::cbor::decode_cbor;
 use p2panda_core::Timestamp;
 use p2panda_spaces::SpacesArgs;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -184,20 +183,30 @@ fn readable_payload(
     ))
 }
 
+/// The body of an operation of `topic`, read as what the topic carries.
+pub async fn read_body(
+    node: &Node,
+    topic: TopicId,
+    body: Result<Option<p2panda_core::Body>, Undecryptable>,
+) -> anyhow::Result<Result<Option<Payload>, Undecryptable>> {
+    Ok(match body {
+        Ok(Some(body)) => Ok(Some(node.read_payload(topic, &body).await?)),
+        Ok(None) => Ok(None),
+        Err(err) => Err(err),
+    })
+}
+
 pub fn simplify(
     node: Option<&Node>,
     topic: TopicId,
     hash: Hash,
     header: Header,
-    body: Result<Option<p2panda_core::Body>, Undecryptable>,
+    body: Result<Option<Payload>, Undecryptable>,
     reference: Option<OpReference>,
 ) -> anyhow::Result<SimplifiedOperation> {
     let has_payload = !matches!(body, Ok(None));
     let body = match body {
-        Ok(Some(b)) => {
-            let payload: Payload = decode_cbor(&b.to_bytes()[..])?;
-            readable_payload(node, topic, header.verifying_key.into(), payload)?
-        }
+        Ok(Some(payload)) => readable_payload(node, topic, header.verifying_key.into(), payload)?,
         Ok(None) | Err(_) => None,
     };
 
@@ -255,15 +264,11 @@ pub async fn get_log(
     let mut simplified_log = Vec::with_capacity(log.len());
     for op in log {
         let reference = references.remove(&op.hash);
-        let simplified = simplify(
-            Some(&node),
-            topic_id,
-            op.hash,
-            op.header,
-            op.body,
-            reference,
-        )
-        .map_err(|err| format!("{err:?}"))?;
+        let body = read_body(&node, topic_id, op.body)
+            .await
+            .map_err(|err| format!("{err:?}"))?;
+        let simplified = simplify(Some(&node), topic_id, op.hash, op.header, body, reference)
+            .map_err(|err| format!("{err:?}"))?;
         simplified_log.push(simplified.in_topic(named_topic_id));
     }
 

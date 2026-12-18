@@ -294,17 +294,17 @@ impl OpStore {
     ///
     /// This is only used for testing and should stay that way.
     #[cfg(any(test, feature = "testing"))]
-    pub async fn get_interleaved_logs(
+    pub async fn get_interleaved_logs<M: AsBody>(
         &self,
         log_id: LogId,
         authors: Vec<DeviceId>,
-    ) -> anyhow::Result<Vec<(Header, Option<Payload>)>> {
+    ) -> anyhow::Result<Vec<(Header, Option<M>)>> {
         let mut logs = Vec::new();
         for author in authors {
             for op in self.get_log(&author, &log_id, None).await? {
                 match op.body {
                     Ok(Some(body)) => {
-                        if let Ok(payload) = Payload::try_from_body(&body) {
+                        if let Ok(payload) = M::try_from_body(&body) {
                             logs.push((op.header, Some(payload)));
                         } else {
                             tracing::error!("Failed to decode payload: {body:?}");

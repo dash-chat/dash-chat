@@ -91,8 +91,8 @@ impl crate::Node {
                 op.body
                     .ok()
                     .flatten()
-                    .map(|body| Payload::try_from_body(&body)),
-                Some(Ok(Payload::Chat(ChatPayload::SetProfile(_))))
+                    .map(|body| ChatPayload::try_from_body(&body)),
+                Some(Ok(ChatPayload::SetProfile(_)))
             )
         }))
     }
@@ -138,11 +138,11 @@ impl crate::Node {
             .await?
         {
             let Ok(Some(body)) = op.body else { continue };
-            if let Ok(Payload::DeviceGroup(DeviceGroupPayload::AddContact {
+            if let Ok(DeviceGroupPayload::AddContact {
                 agent_id,
                 direct_chat_topic_id,
                 ..
-            })) = Payload::try_from_body(&body)
+            }) = DeviceGroupPayload::try_from_body(&body)
             {
                 contacts.insert(agent_id, direct_chat_topic_id);
             }

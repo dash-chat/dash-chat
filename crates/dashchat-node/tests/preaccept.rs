@@ -581,9 +581,7 @@ async fn space_delete_targets(
     let mut found = Vec::new();
     for op in log {
         let Ok(Some(body)) = op.body else { continue };
-        if let Ok(Payload::Chat(ChatPayload::DeleteMessage { targets })) =
-            Payload::try_from_body(&body)
-        {
+        if let Ok(ChatPayload::DeleteMessage { targets }) = ChatPayload::try_from_body(&body) {
             found.extend(targets);
         }
     }
@@ -714,8 +712,8 @@ async fn accepting_records_the_contact_once() {
             .filter_map(|op| op.body.ok().flatten())
             .filter(|body| {
                 matches!(
-                    Payload::try_from_body(body),
-                    Ok(Payload::DeviceGroup(DeviceGroupPayload::AddContact { .. }))
+                    DeviceGroupPayload::try_from_body(body),
+                    Ok(DeviceGroupPayload::AddContact { .. })
                 )
             })
             .count();

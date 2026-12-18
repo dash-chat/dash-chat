@@ -18,8 +18,8 @@ pub struct MailboxOperation {
 
 /// The media blobs an operation's plaintext payload refers to.
 pub(crate) fn media_blob_hashes(payload: &[u8]) -> Vec<iroh_blobs::Hash> {
-    match crate::Payload::from_bytes(payload) {
-        Ok(crate::Payload::Chat(crate::ChatPayload::Message(m))) => m
+    match crate::ChatPayload::from_bytes(payload) {
+        Ok(crate::ChatPayload::Message(m)) => m
             .media()
             .map(|items| items.iter().map(|item| item.hash()).collect())
             .unwrap_or_default(),
@@ -103,7 +103,7 @@ mod tests {
             None,
             0,
         );
-        let payload = Payload::Chat(ChatPayload::Message(content));
+        let payload = ChatPayload::Message(content);
         let hashes = super::media_blob_hashes(&payload.as_bytes().unwrap());
         assert_eq!(hashes, vec![media_hash]);
     }

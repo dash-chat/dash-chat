@@ -54,7 +54,7 @@ impl Node {
             sender: self.device_id(),
         };
         let plaintext = InboxPlaintext::Preaccept {
-            payload: Payload::Chat(payload).as_bytes()?,
+            payload: payload.as_bytes()?,
         };
         let sealed = self.sealed_payload(inbox, peer, &plaintext)?;
         self.publish_to_path(inbox, &log.path(), sealed).await
@@ -81,7 +81,7 @@ impl Node {
         else {
             return Ok(None);
         };
-        let Ok(Payload::Chat(payload)) = Payload::from_bytes(&plaintext) else {
+        let Ok(payload) = ChatPayload::from_bytes(&plaintext) else {
             return Ok(None);
         };
         if !payload.allowed_before_accept() {
@@ -157,7 +157,7 @@ impl Node {
                 ops.push((op.header, None));
                 continue;
             };
-            let Ok(Payload::Inbox(sealed)) = Payload::try_from_body(body) else {
+            let Ok(sealed) = crate::InboxPayload::try_from_body(body) else {
                 continue;
             };
             let opened = self
@@ -214,7 +214,12 @@ impl Node {
         if self.projection.preaccept_logs_with(peer).await?.is_empty() {
             return Ok(());
         }
-        self.streams.space(space.into()).await?.joined().await?;
+        self.streams
+            .chats
+            .space(space.into())
+            .await?
+            .joined()
+            .await?;
 
         let _replaying = self.preaccept_replay.lock().await;
         let mut all_replayed = true;
@@ -262,12 +267,12 @@ impl Node {
         header: &Header,
         op: PreacceptOp,
     ) -> anyhow::Result<bool> {
-        let payload = Payload::Chat(op.payload);
+        let payload = op.payload;
         if payload.as_bytes()? != op.plaintext {
             tracing::warn!(op = ?header.hash().aliased(), "preaccept operation no longer encodes as written, not replaying it");
             return Ok(false);
         }
-        let process_fut = Box::pin(self.streams.republish(
+        let process_fut = Box::pin(self.streams.chats.republish(
             space.into(),
             payload,
             header.extensions.timestamp(),

@@ -33,6 +33,9 @@ use tokio::task::JoinSet;
 use tokio_stream::StreamMap;
 use tracing::{error, warn};
 
+use crate::stores::SpaceType;
+use crate::{ChatPayload, DeviceGroupPayload, InboxPayload, Payload};
+
 /// What a topic's operations carry.
 pub trait Body: Serialize + DeserializeOwned + Debug + Clone + Send + Sync + 'static {}
 
@@ -188,6 +191,12 @@ pub struct P2panda {
 }
 
 impl P2panda {
+    pub(crate) fn new(node: p2panda::Node) -> Arc<Self> {
+        Arc::new(Self {
+            node: tokio::sync::RwLock::new(Some(node)),
+        })
+    }
+
     #[deprecated = "direct p2panda node access is bad encapsulation for P2panda (private access is fine, public access needs to be removed)"]
     pub(crate) async fn with_node<T>(
         &self,
@@ -376,7 +385,7 @@ enum DrainCommand<M: Body> {
 
 impl<M: Body> TopicStreams<M> {
     pub(crate) fn new(
-        node: p2panda::Node,
+        p2panda: Arc<P2panda>,
         stream_cursor_prefix: Option<String>,
     ) -> (Self, TopicDrain<M>) {
         let (drain_tx, command_rx) = mpsc::unbounded_channel();
@@ -390,9 +399,7 @@ impl<M: Body> TopicStreams<M> {
         };
 
         let streams = Self {
-            p2panda: Arc::new(P2panda {
-                node: tokio::sync::RwLock::new(Some(node)),
-            }),
+            p2panda,
             stream_cursor_prefix,
             publishers: Default::default(),
             in_process: processed,
@@ -430,8 +437,9 @@ impl<M: Body> TopicStreams<M> {
             .await??)
     }
 
-    pub(crate) fn p2panda(&self) -> &Arc<P2panda> {
-        &self.p2panda
+    /// Whether `topic` has a stream or a space here.
+    async fn holds(&self, topic: Topic) -> bool {
+        self.publishers.lock().await.contains_key(&topic)
     }
 
     fn ensure_node(&self) -> Result<(), StreamsError> {
@@ -713,6 +721,105 @@ impl<M: Body> TopicStreams<M> {
     }
 }
 
+/// The streams of every topic. A topic's operations carry the body of its
+/// type, so the topics are kept by what they carry: nothing else can be
+/// published into a topic, and nothing else is read from it.
+pub struct Streams {
+    p2panda: Arc<P2panda>,
+    pub(crate) chats: TopicStreams<ChatPayload>,
+    pub(crate) device_groups: TopicStreams<DeviceGroupPayload>,
+    pub(crate) inboxes: TopicStreams<InboxPayload>,
+}
+
+/// What [`Streams`] hands to the application processor.
+pub(crate) struct Drains {
+    pub chats: TopicDrain<ChatPayload>,
+    pub device_groups: TopicDrain<DeviceGroupPayload>,
+    pub inboxes: TopicDrain<InboxPayload>,
+}
+
+impl Streams {
+    pub(crate) fn new(node: p2panda::Node, stream_cursor_prefix: Option<String>) -> (Self, Drains) {
+        let p2panda = P2panda::new(node);
+        let (chats, chat_drain) = TopicStreams::new(p2panda.clone(), stream_cursor_prefix.clone());
+        let (device_groups, device_group_drain) =
+            TopicStreams::new(p2panda.clone(), stream_cursor_prefix.clone());
+        let (inboxes, inbox_drain) = TopicStreams::new(p2panda.clone(), stream_cursor_prefix);
+        let streams = Self {
+            p2panda,
+            chats,
+            device_groups,
+            inboxes,
+        };
+        let drains = Drains {
+            chats: chat_drain,
+            device_groups: device_group_drain,
+            inboxes: inbox_drain,
+        };
+        (streams, drains)
+    }
+
+    pub(crate) fn p2panda(&self) -> &Arc<P2panda> {
+        &self.p2panda
+    }
+
+    /// Join the space of a topic of type `space`.
+    pub(crate) async fn join_space(
+        &self,
+        topic: Topic,
+        space: SpaceType,
+    ) -> Result<(), StreamsError> {
+        match space {
+            SpaceType::DeviceGroup => self.device_groups.join_space(topic).await.map(|_| ()),
+            SpaceType::DirectChat | SpaceType::GroupChat => {
+                self.chats.join_space(topic).await.map(|_| ())
+            }
+        }
+    }
+
+    /// Import an external stream of operations into a subscribed topic.
+    pub(crate) async fn import(
+        &self,
+        topic: Topic,
+        stream: Pin<Box<dyn Stream<Item = Operation> + Send>>,
+    ) -> Result<(), StreamsError> {
+        if self.chats.holds(topic).await {
+            self.chats.import(topic, stream).await
+        } else if self.device_groups.holds(topic).await {
+            self.device_groups.import(topic, stream).await
+        } else {
+            self.inboxes.import(topic, stream).await
+        }
+    }
+
+    /// Publish a payload into a subscribed topic of the type that carries
+    /// it, in the sub-log at `path` when one is given.
+    pub(crate) async fn publish(
+        &self,
+        topic: Topic,
+        path: Option<&str>,
+        payload: Payload,
+    ) -> Result<ProcessFuture, StreamsError> {
+        match (payload, path) {
+            (Payload::Chat(payload), None) => self.chats.publish(topic, payload).await,
+            (Payload::DeviceGroup(payload), None) => {
+                self.device_groups.publish(topic, payload).await
+            }
+            (Payload::Inbox(payload), None) => self.inboxes.publish(topic, payload).await,
+            (Payload::Inbox(payload), Some(path)) => {
+                self.inboxes.publish_to_path(topic, path, payload).await
+            }
+            (_, Some(_)) => Err(StreamsError::NotAPlainTopic(topic)),
+        }
+    }
+
+    pub(crate) async fn shutdown(&self) {
+        self.chats.shutdown().await;
+        self.device_groups.shutdown().await;
+        self.inboxes.shutdown().await;
+    }
+}
+
 /// Every subscription stream merged into one, pulled by the application processor.
 ///
 /// The application processor must never await a publish into a subscribed topic while it is
@@ -962,7 +1069,7 @@ mod tests {
     use p2panda::operation::LogId;
     use p2panda::{Node, Topic};
 
-    use crate::node::streams::{ProcessError, ProcessorEvent, StreamsError, TopicDrain};
+    use crate::node::streams::{P2panda, ProcessError, ProcessorEvent, StreamsError, TopicDrain};
     use crate::testing::setup_tracing;
     use crate::{ChatMessageContent, ChatPayload, Payload};
 
@@ -992,8 +1099,8 @@ mod tests {
             .await
             .unwrap();
 
-        let (alice_streams, alice_drain) = TopicStreams::<Payload>::new(alice, None);
-        let (bobbi_streams, bobbi_drain) = TopicStreams::<Payload>::new(bobbi, None);
+        let (alice_streams, alice_drain) = TopicStreams::<Payload>::new(P2panda::new(alice), None);
+        let (bobbi_streams, bobbi_drain) = TopicStreams::<Payload>::new(P2panda::new(bobbi), None);
 
         // Both alice and bobbi subscribe to topics a & b.
         for topic in [topic_a, topic_b] {
@@ -1075,7 +1182,7 @@ mod tests {
     async fn concurrent_publishes_form_one_log() {
         setup_tracing(&["dashchat=info"], true);
         let topic = Topic::random();
-        let (streams, drain) = TopicStreams::<Payload>::new(spawn_node().await, None);
+        let (streams, drain) = TopicStreams::<Payload>::new(P2panda::new(spawn_node().await), None);
         let streams = Arc::new(streams);
         let drain_task = spawn_acking_drain(drain);
         streams.subscribe(topic).await.unwrap();
@@ -1111,7 +1218,7 @@ mod tests {
         let topic = Topic::random();
         let other_log = LogId::from_topic_and_path(topic, "/other");
         let node = Node::builder().offline().spawn().await.unwrap();
-        let (streams, drain) = TopicStreams::<Payload>::new(node, None);
+        let (streams, drain) = TopicStreams::<Payload>::new(P2panda::new(node), None);
         let drain_task = spawn_acking_drain(drain);
         streams.subscribe(topic).await.unwrap();
 
@@ -1141,7 +1248,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn racing_subscribes_open_a_topic_once() {
         let topic = Topic::random();
-        let (streams, _drain) = TopicStreams::<Payload>::new(spawn_node().await, None);
+        let (streams, _drain) =
+            TopicStreams::<Payload>::new(P2panda::new(spawn_node().await), None);
         let streams = Arc::new(streams);
 
         let subscribes = (0..4).map(|_| {
@@ -1159,7 +1267,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn shutdown_fails_in_flight_publish_and_refuses_new_ones() {
         let topic = Topic::random();
-        let (streams, drain) = TopicStreams::<Payload>::new(spawn_node().await, None);
+        let (streams, drain) = TopicStreams::<Payload>::new(P2panda::new(spawn_node().await), None);
         streams.subscribe(topic).await.unwrap();
 
         let in_flight = streams

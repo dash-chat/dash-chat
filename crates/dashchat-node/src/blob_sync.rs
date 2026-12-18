@@ -29,7 +29,7 @@ use dashchat_utils::FetchPool;
 pub use dashchat_utils::FetchConfig as BlobFetchConfig;
 
 use crate::{
-    AsBody, ChatPayload, DeviceId, Payload, TopicId,
+    AsBody, ChatPayload, DeviceId, TopicId,
     mailbox::MailboxOperation,
     stores::{OpStore, ReadOperation},
 };
@@ -640,11 +640,11 @@ impl BlobFetchPool {
             let Ok(Some(body)) = op.body else {
                 continue;
             };
-            let Ok(payload) = Payload::try_from_body(&body) else {
+            let Ok(payload) = ChatPayload::try_from_body(&body) else {
                 continue;
             };
             match payload {
-                Payload::Chat(ChatPayload::Message(m)) => {
+                ChatPayload::Message(m) => {
                     if let Some(media) = m.media() {
                         let Some(topic) = crate::topic::resolve_application_topic(
                             &topic_store,

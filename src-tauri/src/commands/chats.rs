@@ -12,7 +12,7 @@ use tauri::State;
 use tauri_plugin_subscriptions::subscription;
 use tokio_stream::wrappers::WatchStream;
 
-use crate::commands::logs::{simplify, SimplifiedOperation};
+use crate::commands::logs::{read_body, simplify, SimplifiedOperation};
 use crate::node::node_slot::node_stream_values;
 use crate::node::{AppNodeManager, FrontendTopic};
 
@@ -254,19 +254,16 @@ pub async fn get_group_control_log(
         .get_group_control_ops(chat_id)
         .await
         .map_err(|e| format!("Failed to get group control log: {e:?}"))?;
-    ops.into_iter()
-        .map(|op| {
-            simplify(
-                Some(&node),
-                chat_id.into(),
-                op.hash,
-                op.header,
-                op.body,
-                None,
-            )
-        })
-        .collect::<anyhow::Result<Vec<SimplifiedOperation>>>()
-        .map_err(|e| format!("{e:?}"))
+    let mut log = Vec::with_capacity(ops.len());
+    for op in ops {
+        let body = read_body(&node, chat_id.into(), op.body)
+            .await
+            .map_err(|e| format!("{e:?}"))?;
+        let simplified = simplify(Some(&node), chat_id.into(), op.hash, op.header, body, None)
+            .map_err(|e| format!("{e:?}"))?;
+        log.push(simplified);
+    }
+    Ok(log)
 }
 
 #[tauri::command]

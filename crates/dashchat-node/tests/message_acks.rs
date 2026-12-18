@@ -40,7 +40,7 @@ async fn ack_maps_authored_by(
         .unwrap()
     {
         let Ok(Some(body)) = op.body else { continue };
-        if let Ok(Payload::Chat(ChatPayload::MessageAck { acks })) = Payload::try_from_body(&body) {
+        if let Ok(ChatPayload::MessageAck { acks }) = ChatPayload::try_from_body(&body) {
             maps.push(acks);
         }
     }
@@ -180,9 +180,7 @@ async fn acks_are_delta_encoded_and_never_cascade() {
                 .unwrap()
             {
                 let Ok(Some(body)) = op.body else { continue };
-                if let Ok(Payload::Chat(ChatPayload::MessageAck { .. })) =
-                    Payload::try_from_body(&body)
-                {
+                if let Ok(ChatPayload::MessageAck { .. }) = ChatPayload::try_from_body(&body) {
                     hashes.push(op.header.hash());
                 }
             }

@@ -356,7 +356,8 @@ async fn wait_for_pushed_operation_notification(
 
     let payload = match &operation.body {
         Ok(Some(body)) => Some(
-            Payload::try_from_body(body)
+            node.read_payload(topic_id, body)
+                .await
                 .map_err(|err| anyhow!("failed to decode payload: {err:?}"))?,
         ),
         Ok(None) => None,

@@ -36,7 +36,7 @@ async fn payload_present(
 ) -> Option<bool> {
     let logs = node
         .op_store
-        .get_interleaved_logs(application_log_id(topic), vec![author])
+        .get_interleaved_logs::<ChatPayload>(application_log_id(topic), vec![author])
         .await
         .unwrap();
     logs.into_iter()
