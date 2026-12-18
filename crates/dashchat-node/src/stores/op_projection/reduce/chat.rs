@@ -25,24 +25,7 @@ impl Scope {
         author: DeviceId,
         operation: &TopicOperation,
         payload: &ChatPayload,
-        events: &mut Vec<SystemNotification>,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
-        // Only group chat creation publishes this (`Node::create_chat_group`),
-        // so it is what defines a topic as a group chat in the projection.
-        if let ChatPayload::IntroduceAgents { agents } = payload {
-            let chat_id = *chat;
-            self.mark_group_as_group_chat(chat_id).await?;
-            // Announced even when the group was already marked: the iOS push
-            // extension marks it in the shared store first, and the app's
-            // frontend still has to hear about it.
-            events.push(SystemNotification::GroupChatAdded { chat_id });
-            for (device_id, agent_id) in agents {
-                self.save_agent_mapping(*device_id, *agent_id).await?;
-            }
-            return Ok(Some(SystemNotification::AgentsIntroduced {
-                agents: agents.clone(),
-            }));
-        }
         self.reduce_chat((*chat).into(), author, operation, payload)
             .await
     }

@@ -783,6 +783,12 @@ impl Node {
         if self.projection.is_group_chat(chat_id).await? {
             self.notify_system_event(SystemNotification::GroupMembersChanged { chat_id })
                 .await?;
+            let members = self.space_members(topic).await?;
+            let introduced = self
+                .projection
+                .introduce_devices(members.into_iter().map(|(member, _)| member))
+                .await?;
+            self.notify_system_event(introduced).await?;
         }
         Ok(())
     }
@@ -823,7 +829,10 @@ impl Node {
         Ok(())
     }
 
-    async fn notify_system_event(&self, event: SystemNotification) -> anyhow::Result<()> {
+    pub(super) async fn notify_system_event(
+        &self,
+        event: SystemNotification,
+    ) -> anyhow::Result<()> {
         self.notify(event.into());
         Ok(())
     }

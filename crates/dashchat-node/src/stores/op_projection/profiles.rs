@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 
-use super::{OpProjection, operation_timestamp};
+use aliased::Aliasing;
+
+use super::{OpProjection, ProjectionError, operation_timestamp};
 use crate::{AgentId, DeviceId, Profile, SystemNotification};
 
 pub(super) const TABLES: &[&str] = &[
@@ -151,6 +153,37 @@ impl OpProjection {
         Ok(SystemNotification::AgentsIntroduced {
             agents: BTreeMap::from([(device_id, agent_id)]),
         })
+    }
+
+    /// Record the agent of each of `devices`, which is the device itself, so
+    /// that what they write can be attributed to someone.
+    pub(crate) async fn introduce_devices(
+        &self,
+        devices: impl IntoIterator<Item = DeviceId>,
+    ) -> anyhow::Result<SystemNotification> {
+        let mut agents = BTreeMap::new();
+        for device in devices {
+            let agent = AgentId::from(device);
+            self.save_agent_mapping(device, agent).await?;
+            agents.insert(device, agent);
+        }
+        Ok(SystemNotification::AgentsIntroduced { agents })
+    }
+
+    /// An agent goes by its one device's key, so a contact request or
+    /// acceptance that names another agent is not its author's.
+    pub(super) fn enforce_own_agent(
+        author: DeviceId,
+        agent_id: AgentId,
+    ) -> Result<(), ProjectionError> {
+        if agent_id == AgentId::from(author) {
+            Ok(())
+        } else {
+            Err(ProjectionError::invalid(format!(
+                "{:?} names an agent that is not its own",
+                author.aliased()
+            )))
+        }
     }
 
     pub(super) async fn save_agent_mapping(

@@ -21,10 +21,7 @@ impl Node {
         };
         Ok(match (held, payload) {
             (HeldTopic::DirectChat(chat), Payload::Chat(payload)) => {
-                let fits = !matches!(
-                    payload,
-                    ChatPayload::GroupInfo(_) | ChatPayload::IntroduceAgents { .. }
-                );
+                let fits = !matches!(payload, ChatPayload::GroupInfo(_));
                 fits.then(|| TopicOp::DirectChat(chat, payload.clone()))
             }
             (HeldTopic::GroupChat(chat), Payload::Chat(payload)) => {

@@ -1,6 +1,6 @@
 use crate::TopicOperation;
 
-use super::super::{EngineCommand, ProjectionError, Scope, operation_timestamp};
+use super::super::{EngineCommand, OpProjection, ProjectionError, Scope, operation_timestamp};
 use crate::stores::CodeInboxSide;
 use crate::{CodeInboxOp, ContactRequestOp, DeviceId, SystemNotification, TopicId};
 
@@ -44,6 +44,7 @@ impl Scope {
         operation: &TopicOperation,
         request: &ContactRequestOp,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
+        OpProjection::enforce_own_agent(author, request.agent_id)?;
         let recipient = if author == my_device {
             request.peer
         } else {

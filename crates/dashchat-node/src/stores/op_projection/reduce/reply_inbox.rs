@@ -1,7 +1,7 @@
 use crate::TopicOperation;
 use aliased::Aliasing;
 
-use super::super::{EngineCommand, ProjectionError, Scope};
+use super::super::{EngineCommand, OpProjection, ProjectionError, Scope};
 use crate::stores::{ReplyInboxId, ReplyInboxSide};
 use crate::{ContactAcceptOp, DeviceId, SystemNotification};
 
@@ -18,6 +18,7 @@ impl Scope {
         accept: &ContactAcceptOp,
         events: &mut Vec<SystemNotification>,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
+        OpProjection::enforce_own_agent(author, accept.agent_id)?;
         let peer = accept.peer;
         if matches!(side, ReplyInboxSide::Mine { .. }) {
             self.command(EngineCommand::SaveKeybundle {

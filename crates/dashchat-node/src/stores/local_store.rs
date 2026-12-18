@@ -180,7 +180,7 @@ impl LocalStore {
                 .await?;
         if existing.is_none() {
             let private_key = SigningKey::generate();
-            let agent_id = AgentId::from(ActorId::from(SigningKey::generate().verifying_key()));
+            let agent_id = AgentId::from(DeviceId::from(private_key.verifying_key()));
             sqlx::query("INSERT INTO identity (key, value) VALUES (?, ?)")
                 .bind(PRIVATE_KEY_KEY)
                 .bind(private_key.as_bytes().to_vec())

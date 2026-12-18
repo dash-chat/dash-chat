@@ -58,7 +58,7 @@ impl Scope {
                     .await?
             }
             TopicOp::GroupChat(chat, payload) => {
-                self.reduce_group_chat(*chat, author, operation, payload, &mut events)
+                self.reduce_group_chat(*chat, author, operation, payload)
                     .await?
             }
             TopicOp::DeviceGroup(_, payload) => {

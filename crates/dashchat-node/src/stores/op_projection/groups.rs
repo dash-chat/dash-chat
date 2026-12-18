@@ -17,7 +17,7 @@ impl OpProjection {
             .collect())
     }
 
-    pub(super) async fn mark_group_as_group_chat(&self, chat_id: ChatId) -> anyhow::Result<()> {
+    pub(crate) async fn mark_group_as_group_chat(&self, chat_id: ChatId) -> anyhow::Result<()> {
         sqlx::query("INSERT OR IGNORE INTO group_chats (chat_id) VALUES (?)")
             .bind(chat_id.to_vec())
             .execute(&mut *self.conn().await?)
