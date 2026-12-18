@@ -1,7 +1,7 @@
 use p2panda::streams::ProcessedOperation;
 
 use super::super::messages::TombstoneReason;
-use super::super::{BadUseOfNode, EngineCommand, ProjectionError, Scope};
+use super::super::{EngineCommand, ProjectionError, Scope};
 use crate::{AgentId, DeviceGroupPayload, DeviceId, Payload, SystemNotification};
 
 impl Scope {
@@ -12,7 +12,6 @@ impl Scope {
         author: DeviceId,
         payload: &DeviceGroupPayload,
         operation: &ProcessedOperation<Payload>,
-        node: BadUseOfNode,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
         Ok(match payload {
             DeviceGroupPayload::SetProfile(profile) => {
@@ -45,9 +44,9 @@ impl Scope {
             DeviceGroupPayload::DeleteForMe(delete) => {
                 let chat_id = self.chat_id_of_ref(my_device, delete.chat).await?;
                 let hashes = self
-                    .tombstone_message_for_me(chat_id, &delete.message, node)
+                    .tombstone_message_for_me(delete.chat, chat_id, &delete.message)
                     .await?;
-                self.remove_message(delete.chat, &delete.message).await?;
+                self.hide_message(delete.chat, &delete.message).await?;
                 self.command(EngineCommand::EnforceTombstones {
                     topic: chat_id.into(),
                     hashes: hashes.clone(),

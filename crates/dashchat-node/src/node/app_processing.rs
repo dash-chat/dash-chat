@@ -14,9 +14,7 @@ use crate::Log;
 use crate::OpReference;
 use crate::node::publish::warn_if_slow;
 use crate::node::streams::{ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain};
-use crate::stores::{
-    BadUseOfNode, EngineCommand, Outcome, ProjectionError, SpaceType, TombstoneReason,
-};
+use crate::stores::{EngineCommand, Outcome, ProjectionError, SpaceType, TombstoneReason};
 use crate::topic::AutoRegisteredTopic;
 
 use super::*;
@@ -593,7 +591,6 @@ impl Node {
                 operation,
                 &topic_op,
                 plaintext,
-                BadUseOfNode::from(self.clone()),
             )
             .await;
         let outcome = match reduced {

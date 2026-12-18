@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use p2panda::streams::ProcessedOperation;
 
 use super::super::messages::TombstoneReason;
-use super::super::{BadUseOfNode, EngineCommand, ProjectionError, Scope, operation_timestamp};
+use super::super::{EngineCommand, ProjectionError, Scope, operation_timestamp};
 use crate::stores::{DirectChatId, GroupChatId};
 use crate::{ChatId, ChatPayload, DeviceId, Payload, SystemNotification, TopicId};
 
@@ -14,9 +14,8 @@ impl Scope {
         author: DeviceId,
         operation: &ProcessedOperation<Payload>,
         payload: &ChatPayload,
-        node: BadUseOfNode,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
-        self.reduce_chat((*chat).into(), author, operation, payload, node)
+        self.reduce_chat((*chat).into(), author, operation, payload)
             .await
     }
 
@@ -27,7 +26,6 @@ impl Scope {
         operation: &ProcessedOperation<Payload>,
         payload: &ChatPayload,
         events: &mut Vec<SystemNotification>,
-        node: BadUseOfNode,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
         // Only group chat creation publishes this (`Node::create_chat_group`),
         // so it is what defines a topic as a group chat in the projection.
@@ -45,7 +43,7 @@ impl Scope {
                 agents: agents.clone(),
             }));
         }
-        self.reduce_chat((*chat).into(), author, operation, payload, node)
+        self.reduce_chat((*chat).into(), author, operation, payload)
             .await
     }
 
@@ -57,7 +55,6 @@ impl Scope {
         author: DeviceId,
         operation: &ProcessedOperation<Payload>,
         payload: &ChatPayload,
-        node: BadUseOfNode,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
         Ok(match payload {
             ChatPayload::MessageAck { acks } => {
@@ -83,17 +80,16 @@ impl Scope {
             }
 
             ChatPayload::DeleteMessage { targets } => {
-                let (canonical, copies) = self.resolve_delete_targets(topic, targets).await?;
-                let header = operation.processed().header();
+                let (_, copies) = self.resolve_delete_targets(topic, targets).await?;
+                let chat = self.chat_ref(ChatId::from_topic_id(topic)).await?;
                 let anything_left = self
-                    .validate_delete(topic, &header, &canonical, node)
+                    .validate_delete(chat, author, operation_timestamp(operation), targets)
                     .await?;
                 self.command(EngineCommand::EnforceTombstones {
                     topic,
                     hashes: copies.clone(),
                 });
                 if anything_left {
-                    let chat = self.chat_ref(ChatId::from_topic_id(topic)).await?;
                     for target in targets {
                         self.add_reference_tombstone(target, TombstoneReason::DeletedForEveryone)
                             .await?;

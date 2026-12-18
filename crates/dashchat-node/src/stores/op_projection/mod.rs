@@ -1,4 +1,3 @@
-use derive_more::derive::{Deref, From};
 use p2panda::Hash;
 use p2panda::streams::ProcessedOperation;
 use sqlx::pool::PoolConnection;
@@ -133,10 +132,6 @@ impl From<anyhow::Error> for ProjectionError {
         Self::Any(error)
     }
 }
-
-#[derive(Clone, Deref, From)]
-#[deprecated = "XXX: this is temporary only until we properly implement projections of operations. Until then we grab data directly from the node."]
-pub struct BadUseOfNode(crate::Node);
 
 #[cfg(test)]
 mod tests {

@@ -1,16 +1,15 @@
 use aliased::Aliasing;
 use dashchat_utils::SeqNum;
 use p2panda::Hash;
-use p2panda::operation::Header;
 use p2panda::streams::ProcessedOperation;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 
-use super::{BadUseOfNode, OpProjection, ProjectionError, hash_from_db, operation_timestamp};
+use super::{OpProjection, ProjectionError, hash_from_db, operation_timestamp};
 use crate::{
-    ChatId, ChatPayload, DeleteCandidate, DeviceId, HashFnId, OpReference, Payload,
-    SystemNotification, TopicId, forward_edit_closure,
+    ChatId, ChatPayload, ChatRef, DeviceId, HashFnId, OpReference, Payload, SystemNotification,
+    TopicId,
 };
 
 pub(super) const MAX_LAMPORT: u64 = (1 << 53) - 1;
@@ -289,89 +288,24 @@ impl OpProjection {
         Ok(None)
     }
 
-    /// Check a delete for everyone against its targets. Returns whether
-    /// there is anything left for it to delete: `false` when every target
-    /// is tombstoned already.
-    pub(super) async fn validate_delete(
-        &self,
-        topic: TopicId,
-        header: &Header,
-        payload: &BTreeSet<Hash>,
-        node: BadUseOfNode,
-    ) -> Result<bool, ProjectionError> {
-        let hash = header.hash();
-        let author = DeviceId::from(header.verifying_key);
-
-        // Authorship: a delete may only tombstone operations authored by the
-        // same agent as the deleter. Check every *target* op, not the delete
-        // op itself. A target whose body is gone since we recorded its
-        // reference still carries the author's key in its header.
-        //
-        // TODO: Needs to be multi-device aware
-        for target in payload.iter() {
-            let Some(target_op) = node.op_store.get_operation(target).await? else {
-                continue;
-            };
-            let target_device = DeviceId::from(target_op.header.verifying_key);
-            if target_device != author {
-                tracing::warn!(op = ?hash.aliased(), target = ?target.aliased(), "delete references another author's operation; skipping");
-                return Err(ProjectionError::invalid(format!(
-                    "delete references another author's operation: {:?} != {:?}",
-                    target_device.aliased(),
-                    author.aliased()
-                )));
-            }
-        }
-
-        // Nothing is left to delete when every target is tombstoned already,
-        // whether it was deleted for everyone or only for us. That is the case
-        // for a copy of a delete we applied before, like one from a preaccept
-        // log that was published again into the space. The targets' bodies
-        // are gone, so the checks below could not run anyway.
-        let mut all_tombstoned = !payload.is_empty();
-        for target in payload.iter() {
-            all_tombstoned &= self.is_tombstoned(topic, *target).await?;
-        }
-        if all_tombstoned {
-            return Ok(false);
-        }
-
-        let chat_id = ChatId::from_topic_id(topic);
-        let valid_ops = node.valid_chat_ops(chat_id).await?;
-        let delete_ts: u64 = header.extensions.timestamp().into();
-        if let Err(err) = (DeleteCandidate {
-            hashes: payload.clone(),
-            deleter: author,
-            delete_timestamp: delete_ts,
-            self_hash: Some(hash),
-        })
-        .validate(&valid_ops)
-        {
-            tracing::warn!(?err, op = ?hash.aliased(), "ignoring invalid delete message");
-            return Err(ProjectionError::invalid(format!(
-                "invalid delete message: {err}"
-            )));
-        }
-
-        Ok(true)
-    }
-
     /// Tombstone every operation `message` names and their entire current
     /// edit chains in `chat_id` with [`TombstoneReason::DeletedForMe`],
     /// returning the hashes tombstoned so callers can notify the frontend of
     /// all of them (not just the named ones).
     pub(super) async fn tombstone_message_for_me(
         &self,
+        chat: ChatRef,
         chat_id: ChatId,
         message: &OpReference,
-        node: BadUseOfNode,
     ) -> anyhow::Result<BTreeSet<Hash>> {
         let chat_topic: TopicId = chat_id.into();
-        let valid_ops = node.valid_chat_ops(chat_id).await?;
-
         let mut hashes = BTreeSet::new();
-        for root in self.resolve_op_reference(chat_topic, message).await? {
-            hashes.extend(forward_edit_closure(&valid_ops, root));
+        hashes.extend(self.resolve_op_reference(chat_topic, message).await?);
+        for edit in self.edits_of(chat, message).await? {
+            hashes.extend(
+                self.resolve_op_reference(chat_topic, &edit.reference)
+                    .await?,
+            );
         }
         // Tombstone the message itself by its reference as well, so that a
         // copy of it that we have not processed yet is covered too.

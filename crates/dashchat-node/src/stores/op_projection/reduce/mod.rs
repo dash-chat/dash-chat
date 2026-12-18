@@ -10,8 +10,7 @@ use p2panda::streams::ProcessedOperation;
 
 use super::chat_message_edits::EditOp;
 use super::{
-    BadUseOfNode, EngineCommand, OpProjection, Outcome, ProjectionError, Reduced, Scope,
-    operation_timestamp,
+    EngineCommand, OpProjection, Outcome, ProjectionError, Reduced, Scope, operation_timestamp,
 };
 use crate::{
     AgentId, ChatId, ChatPayload, DeviceId, Payload, Profile, SystemNotification, TopicOp,
@@ -27,9 +26,6 @@ impl Scope {
         // The body as its author wrote it, when the operation is not a
         // preaccept one, which carries its own.
         plaintext: Option<Vec<u8>>,
-        // XXX: once refined operation logs (e.g. `all_valid_ops`) are moved
-        //      to the projection layer, this Node injection must be removed.
-        node: BadUseOfNode,
     ) -> Result<Reduced, ProjectionError> {
         let author = DeviceId::from(operation.author());
         // A preaccept operation is reduced as the chat operation it carries,
@@ -64,19 +60,19 @@ impl Scope {
 
         let event = match topic_op {
             TopicOp::DirectChat(chat, payload) => {
-                self.reduce_direct_chat(*chat, author, operation, payload, node)
+                self.reduce_direct_chat(*chat, author, operation, payload)
                     .await?
             }
             TopicOp::GroupChat(chat, payload) => {
-                self.reduce_group_chat(*chat, author, operation, payload, &mut events, node)
+                self.reduce_group_chat(*chat, author, operation, payload, &mut events)
                     .await?
             }
             TopicOp::DeviceGroup(_, payload) => {
-                self.reduce_device_group(me, my_device, author, payload, operation, node)
+                self.reduce_device_group(me, my_device, author, payload, operation)
                     .await?
             }
             TopicOp::CodeInbox(_, side, op) => {
-                self.reduce_code_inbox(my_device, topic, side, author, operation, op, node)
+                self.reduce_code_inbox(my_device, topic, side, author, operation, op)
                     .await?
             }
             TopicOp::ReplyInbox(inbox, side, accept) => {

@@ -1,6 +1,6 @@
 use p2panda::streams::ProcessedOperation;
 
-use super::super::{BadUseOfNode, EngineCommand, ProjectionError, Scope, operation_timestamp};
+use super::super::{EngineCommand, ProjectionError, Scope, operation_timestamp};
 use crate::stores::CodeInboxSide;
 use crate::{CodeInboxOp, ContactRequestOp, DeviceId, Payload, SystemNotification, TopicId};
 
@@ -14,7 +14,6 @@ impl Scope {
         author: DeviceId,
         operation: &ProcessedOperation<Payload>,
         op: &CodeInboxOp,
-        node: BadUseOfNode,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
         match op {
             CodeInboxOp::ContactRequest(request) => {
@@ -33,8 +32,7 @@ impl Scope {
                 Ok(event)
             }
             CodeInboxOp::Preaccept(op) => {
-                self.reduce_chat(chat, author, operation, &op.payload, node)
-                    .await
+                self.reduce_chat(chat, author, operation, &op.payload).await
             }
         }
     }

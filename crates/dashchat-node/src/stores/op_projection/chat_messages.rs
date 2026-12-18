@@ -1,11 +1,13 @@
 //! The messages of each chat, as the frontend shows them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use aliased::Aliasing;
 
 use serde::{Deserialize, Serialize};
 
-use super::{EditView, OpProjection};
-use crate::{AgentId, ChatMessageContent, ChatRef, DeviceId, OpReference};
+use super::{EditView, OpProjection, ProjectionError};
+use crate::{AgentId, ChatMessageContent, ChatRef, DELETE_WINDOW_MICROS, DeviceId, OpReference};
 
 pub(super) const TABLES: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS chat_messages (
@@ -17,6 +19,7 @@ pub(super) const TABLES: &[&str] = &[
         timestamp INTEGER NOT NULL,
         lamport INTEGER NOT NULL,
         content BLOB,
+        state INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY (chat_kind, chat_key, hash_fn, digest)
     )",
     "CREATE TABLE IF NOT EXISTS chat_message_reactions (
@@ -48,6 +51,12 @@ pub struct MessageView {
     pub edits: Vec<EditView>,
 }
 
+const LIVE: u8 = 0;
+const DELETED_FOR_EVERYONE: u8 = 1;
+/// Kept, without its content, so that what names the message later can
+/// still be checked against it. Never shown.
+const DELETED_FOR_ME: u8 = 2;
+
 pub(super) fn chat_key(chat: ChatRef) -> (u8, Vec<u8>) {
     match chat {
         ChatRef::Direct(peer) => (0, peer.as_bytes().to_vec()),
@@ -61,11 +70,12 @@ impl OpProjection {
         let (kind, key) = chat_key(chat);
         let rows: Vec<(u8, Vec<u8>, DeviceId, i64, i64, Option<Vec<u8>>)> = sqlx::query_as(
             "SELECT hash_fn, digest, author, timestamp, lamport, content FROM chat_messages
-             WHERE chat_kind = ? AND chat_key = ?
+             WHERE chat_kind = ? AND chat_key = ? AND state != ?
              ORDER BY lamport, timestamp, author",
         )
         .bind(kind)
         .bind(key)
+        .bind(DELETED_FOR_ME)
         .fetch_all(&mut *self.conn().await?)
         .await?;
         let mut reactions = self.reactions(chat).await?;
@@ -134,7 +144,42 @@ impl OpProjection {
     ) -> anyhow::Result<()> {
         let (kind, key) = chat_key(chat);
         sqlx::query(
-            "UPDATE chat_messages SET content = NULL
+            "UPDATE chat_messages SET content = NULL, state = ?
+             WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ? AND state = ?",
+        )
+        .bind(DELETED_FOR_EVERYONE)
+        .bind(kind)
+        .bind(key)
+        .bind(reference.hash_fn as u8)
+        .bind(&reference.digest)
+        .bind(LIVE)
+        .execute(&mut *self.conn().await?)
+        .await?;
+        Ok(())
+    }
+
+    /// Hide the message `reference` names in `chat`, with its edits and
+    /// reactions: it was deleted for us.
+    pub(super) async fn hide_message(
+        &self,
+        chat: ChatRef,
+        reference: &OpReference,
+    ) -> anyhow::Result<()> {
+        let (kind, key) = chat_key(chat);
+        self.remove_edits_of(chat, reference).await?;
+        sqlx::query(
+            "UPDATE chat_messages SET content = NULL, state = ?
+             WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
+        )
+        .bind(DELETED_FOR_ME)
+        .bind(kind)
+        .bind(key.clone())
+        .bind(reference.hash_fn as u8)
+        .bind(&reference.digest)
+        .execute(&mut *self.conn().await?)
+        .await?;
+        sqlx::query(
+            "DELETE FROM chat_message_reactions
              WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
         )
         .bind(kind)
@@ -146,29 +191,73 @@ impl OpProjection {
         Ok(())
     }
 
-    /// Remove the message `reference` names in `chat`: it was deleted for us.
-    pub(super) async fn remove_message(
+    /// Check a delete for everyone against the message its targets name.
+    /// The targets must be one message of `chat` and every valid edit of
+    /// it, the deleter must have written the message, and the delete must
+    /// fall within [`DELETE_WINDOW_MICROS`] of it. Returns whether there is
+    /// anything left to delete: `false` when the message is deleted already,
+    /// for everyone or for us.
+    pub(super) async fn validate_delete(
         &self,
         chat: ChatRef,
-        reference: &OpReference,
-    ) -> anyhow::Result<()> {
+        deleter: DeviceId,
+        timestamp: u64,
+        targets: &BTreeSet<OpReference>,
+    ) -> Result<bool, ProjectionError> {
         let (kind, key) = chat_key(chat);
-        self.remove_edits_of(chat, reference).await?;
-        for delete in [
-            "DELETE FROM chat_messages
-             WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
-            "DELETE FROM chat_message_reactions
-             WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
-        ] {
-            sqlx::query(delete)
-                .bind(kind)
-                .bind(key.clone())
-                .bind(reference.hash_fn as u8)
-                .bind(&reference.digest)
-                .execute(&mut *self.conn().await?)
-                .await?;
+        let mut found = None;
+        for target in targets {
+            let row: Option<(DeviceId, i64, u8)> = sqlx::query_as(
+                "SELECT author, timestamp, state FROM chat_messages
+                 WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
+            )
+            .bind(kind)
+            .bind(key.clone())
+            .bind(target.hash_fn as u8)
+            .bind(&target.digest)
+            .fetch_optional(&mut *self.conn().await?)
+            .await
+            .map_err(anyhow::Error::from)?;
+            let Some(row) = row else { continue };
+            if found.replace((target, row)).is_some() {
+                return Err(ProjectionError::invalid(
+                    "a delete must cover exactly one message",
+                ));
+            }
         }
-        Ok(())
+        let Some((root, (author, message_timestamp, state))) = found else {
+            return Err(ProjectionError::invalid(
+                "a delete must name a message of the chat",
+            ));
+        };
+        if author != deleter {
+            return Err(ProjectionError::invalid(format!(
+                "delete references another author's message: {:?} != {:?}",
+                author.aliased(),
+                deleter.aliased()
+            )));
+        }
+        if state != LIVE {
+            return Ok(false);
+        }
+        let edits: BTreeSet<_> = self
+            .edits_of(chat, root)
+            .await?
+            .into_iter()
+            .map(|edit| edit.reference)
+            .collect();
+        let named: BTreeSet<_> = targets.iter().filter(|t| *t != root).cloned().collect();
+        if edits != named {
+            return Err(ProjectionError::invalid(
+                "a delete must cover the entire edit chain of a message",
+            ));
+        }
+        if timestamp.saturating_sub(message_timestamp as u64) > DELETE_WINDOW_MICROS {
+            return Err(ProjectionError::invalid(
+                "a delete must fall within the delete window of its message",
+            ));
+        }
+        Ok(true)
     }
 
     /// The current reactions to each message of `chat`, by the message's
