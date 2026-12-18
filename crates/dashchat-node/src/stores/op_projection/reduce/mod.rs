@@ -18,6 +18,9 @@ impl Scope {
         my_device: DeviceId,
         operation: &ProcessedOperation<Payload>,
         topic_op: &TopicOp,
+        // The body as its author wrote it, when the operation is not a
+        // preaccept one, which carries its own.
+        plaintext: Option<Vec<u8>>,
         // XXX: once refined operation logs (e.g. `all_valid_ops`) are moved
         //      to the projection layer, this Node injection must be removed.
         node: BadUseOfNode,
@@ -41,11 +44,7 @@ impl Scope {
 
         let plaintext = match preaccept {
             Some(op) => Some(op.plaintext.clone()),
-            None => node
-                .op_store
-                .plaintext(operation.processed().operation.clone())
-                .await?
-                .map(|body| body.to_bytes()),
+            None => plaintext,
         };
         let mut events = Vec::new();
         if let Some(plaintext) = plaintext {

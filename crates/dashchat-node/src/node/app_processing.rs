@@ -550,6 +550,14 @@ impl Node {
 
         // If an operation is invalidated by the projection layer, we don't process it,
         // but still allow it to be acknowledged as processed.
+        let plaintext = match topic_op.preaccept() {
+            Some(_) => None,
+            None => self
+                .op_store
+                .plaintext(operation.processed().operation.clone())
+                .await?
+                .map(|body| body.to_bytes()),
+        };
         let scope = self.projection.begin().await?;
         let reduced = scope
             .reduce(
@@ -557,6 +565,7 @@ impl Node {
                 self.device_id(),
                 operation,
                 &topic_op,
+                plaintext,
                 BadUseOfNode::from(self.clone()),
             )
             .await;
