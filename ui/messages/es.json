@@ -317,7 +317,7 @@
     "discard": "Descartar",
     "messageStatusDelivered": "Enviado",
     "discardDraftTitle": "¿Descartar borrador?",
-    "termsAndPrivacyPolicy": "Términos y política de privacidad",
+    "termsAndPrivacyPolicy": "Términos y Política de Privacidad",
     "someoneDeletedThisMessage": "{{name}} borró este mensaje.",
     "shareLinkWarning": "Cualquier persona con este enlace puede ver tu perfil y empezar un chat contigo. Compártelo solo con personas en las que confíes.",
     "copyLink": "Copiar enlace",
@@ -422,5 +422,7 @@
     "chatRowP2pBadgeLabel": "Conectado entre pares",
     "connectedPeersCount_one": "{{count}}",
     "connectedPeersCount_many": "",
-    "connectedPeersCount_other": "{{count}}"
+    "connectedPeersCount_other": "{{count}}",
+    "workInProgressTitle": "En construcción",
+    "workInProgressExplanation": "Dash Chat todavía está en construcción. Si algo no funciona, o tienes alguna idea de como mejorarla, ¡envíanos tus comentarios!"
 }
