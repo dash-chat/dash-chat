@@ -95,7 +95,7 @@ impl From<SpaceType> for TopicType {
 /// the UI, and their own request stays unanswered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
 #[repr(i64)]
-pub(super) enum Side {
+pub(super) enum InboxSide {
     Mine = 0,
     Theirs = 1,
 }
@@ -264,7 +264,7 @@ impl LocalStore {
 
     /// The topic as what the row we hold it with says it is, if we hold it.
     pub async fn held_topic(&self, topic: TopicId) -> anyhow::Result<Option<HeldTopic>> {
-        let row: Option<(TopicType, Option<Side>, Option<DeviceId>)> =
+        let row: Option<(TopicType, Option<InboxSide>, Option<DeviceId>)> =
             sqlx::query_as("SELECT topic_type, side, peer FROM topics WHERE topic_id = ?")
                 .bind(topic.as_bytes().to_vec())
                 .fetch_optional(&self.pool)
@@ -351,7 +351,7 @@ impl LocalStore {
 
     /// Inbox topics this node created and advertises via its QR code.
     pub async fn get_advertised_inbox_topics(&self) -> anyhow::Result<BTreeSet<InboxTopic>> {
-        self.get_inbox_topics(TopicType::CodeInbox, Side::Mine)
+        self.get_inbox_topics(TopicType::CodeInbox, InboxSide::Mine)
             .await
     }
 
@@ -400,21 +400,21 @@ impl LocalStore {
     /// inboxes so the frontend's contact-request scan only looks at inboxes
     /// meant to receive requests, not our own private reply channels.
     pub async fn get_reply_inbox_topics(&self) -> anyhow::Result<BTreeSet<InboxTopic>> {
-        self.get_inbox_topics(TopicType::ReplyInbox, Side::Mine)
+        self.get_inbox_topics(TopicType::ReplyInbox, InboxSide::Mine)
             .await
     }
 
     pub async fn get_reply_inbox_topics_with_author(
         &self,
     ) -> anyhow::Result<Vec<(InboxTopic, DeviceId)>> {
-        self.get_inbox_topics_with_peer(TopicType::ReplyInbox, Side::Mine)
+        self.get_inbox_topics_with_peer(TopicType::ReplyInbox, InboxSide::Mine)
             .await
     }
 
     async fn get_inbox_topics_with_peer(
         &self,
         topic_type: TopicType,
-        side: Side,
+        side: InboxSide,
     ) -> anyhow::Result<Vec<(InboxTopic, DeviceId)>> {
         let rows: Vec<(Topic<kind::Untyped>, i64, DeviceId)> = sqlx::query_as(
             "SELECT topic_id, expires_at_nanos, peer FROM topics WHERE topic_type = ? AND side = ?",
@@ -440,7 +440,7 @@ impl LocalStore {
     async fn get_inbox_topics(
         &self,
         topic_type: TopicType,
-        side: Side,
+        side: InboxSide,
     ) -> anyhow::Result<BTreeSet<InboxTopic>> {
         let rows: Vec<(Topic<kind::Untyped>, i64)> = sqlx::query_as(
             "SELECT topic_id, expires_at_nanos FROM topics WHERE topic_type = ? AND side = ?",
@@ -459,14 +459,14 @@ impl LocalStore {
     }
 
     pub async fn add_active_inbox_topic(&self, inbox_topic: InboxTopic) -> anyhow::Result<()> {
-        self.add_inbox_topic(inbox_topic, TopicType::CodeInbox, Side::Mine, None)
+        self.add_inbox_topic(inbox_topic, TopicType::CodeInbox, InboxSide::Mine, None)
             .await
     }
 
     pub async fn get_accepted_inbox_topics_with_requester(
         &self,
     ) -> anyhow::Result<Vec<(InboxTopic, DeviceId)>> {
-        self.get_inbox_topics_with_peer(TopicType::ReplyInbox, Side::Theirs)
+        self.get_inbox_topics_with_peer(TopicType::ReplyInbox, InboxSide::Theirs)
             .await
     }
 
@@ -478,7 +478,7 @@ impl LocalStore {
         self.add_inbox_topic(
             inbox_topic,
             TopicType::ReplyInbox,
-            Side::Theirs,
+            InboxSide::Theirs,
             Some(requester),
         )
         .await
@@ -492,7 +492,7 @@ impl LocalStore {
         self.add_inbox_topic(
             inbox_topic,
             TopicType::ReplyInbox,
-            Side::Mine,
+            InboxSide::Mine,
             Some(code_owner),
         )
         .await
@@ -506,7 +506,7 @@ impl LocalStore {
         self.add_inbox_topic(
             inbox_topic,
             TopicType::CodeInbox,
-            Side::Theirs,
+            InboxSide::Theirs,
             Some(inbox_owner),
         )
         .await
@@ -515,7 +515,7 @@ impl LocalStore {
     pub async fn get_requested_inbox_topics_with_owner(
         &self,
     ) -> anyhow::Result<Vec<(InboxTopic, DeviceId)>> {
-        self.get_inbox_topics_with_peer(TopicType::CodeInbox, Side::Theirs)
+        self.get_inbox_topics_with_peer(TopicType::CodeInbox, InboxSide::Theirs)
             .await
     }
 
@@ -526,26 +526,26 @@ impl LocalStore {
         sqlx::query("DELETE FROM topics WHERE peer = ? AND topic_type = ? AND side = ?")
             .bind(inbox_owner)
             .bind(TopicType::CodeInbox)
-            .bind(Side::Theirs)
+            .bind(InboxSide::Theirs)
             .execute(&self.pool)
             .await?;
         Ok(())
     }
 
     pub async fn prune_expired_requested_inbox_topics(&self) -> anyhow::Result<()> {
-        self.prune_expired_inbox_topics(TopicType::CodeInbox, Side::Theirs)
+        self.prune_expired_inbox_topics(TopicType::CodeInbox, InboxSide::Theirs)
             .await
     }
 
     pub async fn prune_expired_accepted_inbox_topics(&self) -> anyhow::Result<()> {
-        self.prune_expired_inbox_topics(TopicType::ReplyInbox, Side::Theirs)
+        self.prune_expired_inbox_topics(TopicType::ReplyInbox, InboxSide::Theirs)
             .await
     }
 
     async fn prune_expired_inbox_topics(
         &self,
         topic_type: TopicType,
-        side: Side,
+        side: InboxSide,
     ) -> anyhow::Result<()> {
         let nanos = Utc::now().timestamp_nanos_opt().unwrap_or(0).max(0);
         sqlx::query(
@@ -569,7 +569,7 @@ impl LocalStore {
         )
         .bind(inbox_owner)
         .bind(TopicType::CodeInbox)
-        .bind(Side::Theirs)
+        .bind(InboxSide::Theirs)
         .bind(nanos)
         .fetch_optional(&self.pool)
         .await?;
@@ -583,7 +583,7 @@ impl LocalStore {
         )
         .bind(device_id)
         .bind(TopicType::ReplyInbox)
-        .bind(Side::Mine)
+        .bind(InboxSide::Mine)
         .bind(nanos)
         .fetch_optional(&self.pool)
         .await?;
@@ -599,7 +599,7 @@ impl LocalStore {
         )
         .bind(topic.as_bytes().to_vec())
         .bind(TopicType::ReplyInbox)
-        .bind(Side::Mine)
+        .bind(InboxSide::Mine)
         .fetch_optional(&self.pool)
         .await?;
         Ok(row.map(|(id,)| id))
@@ -613,7 +613,7 @@ impl LocalStore {
         &self,
         inbox_topic: InboxTopic,
         topic_type: TopicType,
-        side: Side,
+        side: InboxSide,
         peer: Option<DeviceId>,
     ) -> anyhow::Result<()> {
         let nanos = inbox_topic
