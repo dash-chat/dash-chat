@@ -10,7 +10,8 @@ use crate::TopicOperation;
 
 use super::chat_message_edits::EditOp;
 use super::{
-    EngineCommand, OpProjection, Outcome, ProjectionError, Reduced, Scope, operation_timestamp,
+    EngineCommand, FollowUp, OpProjection, Outcome, ProjectionError, Reduced, Scope,
+    operation_timestamp,
 };
 use crate::{
     AgentId, ChatId, ChatPayload, DeviceGroupPayload, DeviceId, Profile, SystemNotification,
@@ -86,7 +87,7 @@ impl Scope {
         let mut outcome = Outcome::Applied;
         if self.is_tombstoned(topic, operation.id()).await? {
             outcome = Outcome::Tombstoned;
-            self.command(EngineCommand::EnforceTombstones {
+            self.command(EngineCommand::DropBodies {
                 topic,
                 hashes: [operation.id()].into(),
             });
@@ -159,7 +160,7 @@ impl Scope {
                 // An ack is never acknowledged, or two online peers would
                 // acknowledge each other's acks forever.
                 if outcome == Outcome::Applied && author != my_device {
-                    self.command(EngineCommand::MarkAckDirty { chat: chat_id });
+                    self.follow_up(FollowUp::MarkAckDirty { chat: chat_id });
                 }
             }
         }
@@ -177,7 +178,7 @@ impl Scope {
                     .filter(|peer| *peer == author),
             };
             if let Some(peer) = replay_peer {
-                self.command(EngineCommand::ReplayPreaccept { peer });
+                self.follow_up(FollowUp::ReplayPreaccept { peer });
             }
         }
 

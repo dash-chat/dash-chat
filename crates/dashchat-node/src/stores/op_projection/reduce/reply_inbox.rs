@@ -1,7 +1,7 @@
 use crate::TopicOperation;
 use aliased::Aliasing;
 
-use super::super::{EngineCommand, OpProjection, ProjectionError, Scope};
+use super::super::{EngineCommand, FollowUp, OpProjection, ProjectionError, Scope};
 use crate::stores::{ReplyInboxId, ReplyInboxSide};
 use crate::{ContactAcceptOp, DeviceId, SystemNotification};
 
@@ -34,7 +34,7 @@ impl Scope {
                 .await?
         {
             events.push(self.accept_direct_chat(peer, accept.direct_chat_id).await?);
-            self.command(EngineCommand::CompleteAcceptedContact { peer });
+            self.follow_up(FollowUp::CompleteAcceptedContact { peer });
         } else {
             tracing::warn!(
                 op = ?operation.id().aliased(),

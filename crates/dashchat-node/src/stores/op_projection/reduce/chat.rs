@@ -71,7 +71,7 @@ impl Scope {
                     .map_err(|err| {
                         ProjectionError::invalid(format!("invalid delete message: {err}"))
                     })?;
-                self.command(EngineCommand::EnforceTombstones {
+                self.command(EngineCommand::DropBodies {
                     topic,
                     hashes: copies.clone(),
                 });
@@ -126,8 +126,12 @@ impl Scope {
             }
 
             ChatPayload::JoinGroup { chat_id, .. } => {
-                self.command(EngineCommand::JoinGroup { chat_id: *chat_id });
-                None
+                self.mark_group_as_group_chat(*chat_id).await?;
+                self.command(EngineCommand::JoinSpace {
+                    topic: (*chat_id).into(),
+                    space: crate::SpaceType::GroupChat,
+                });
+                Some(SystemNotification::GroupChatAdded { chat_id: *chat_id })
             }
 
             ChatPayload::SetProfile(profile) => {

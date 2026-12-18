@@ -18,7 +18,9 @@ use crate::node::publish::warn_if_slow;
 use crate::node::streams::{
     Body, Drains, ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain,
 };
-use crate::stores::{EngineCommand, Outcome, ProjectionError, SpaceType, TombstoneReason};
+use crate::stores::{
+    EngineCommand, FollowUp, Outcome, ProjectionError, SpaceType, TombstoneReason,
+};
 use crate::topic::AutoRegisteredTopic;
 
 use super::*;
@@ -522,26 +524,18 @@ impl Node {
     async fn run_commands(&self, commands: Vec<EngineCommand>) -> anyhow::Result<()> {
         for command in commands {
             match command {
-                EngineCommand::EnforceTombstones { topic, hashes } => {
+                EngineCommand::DropBodies { topic, hashes } => {
                     for hash in hashes {
                         self.enforce_tombstone(topic, hash).await?;
                     }
                 }
-                EngineCommand::JoinGroup { chat_id } => {
-                    self.join_chat_group(chat_id)
+                EngineCommand::JoinSpace { topic, space } => {
+                    self.join_space(ChatId::from_topic_id(topic), space)
                         .await
-                        .context("failed to join group from invitation")?;
+                        .context("failed to join a space")?;
                 }
                 EngineCommand::SaveKeybundle { keybundle } => {
                     self.save_keybundle(keybundle).await?;
-                }
-                EngineCommand::AnswerCrossedRequests { peer } => {
-                    self.answer_crossed_requests_with(peer).await?;
-                }
-                EngineCommand::MarkAckDirty { chat } => self.mark_ack_topic_dirty(chat),
-                EngineCommand::ReplayPreaccept { peer } => self.spawn_preaccept_replay(peer),
-                EngineCommand::CompleteAcceptedContact { peer } => {
-                    self.on_direct_chat_accepted(peer).await?;
                 }
                 EngineCommand::FetchMedia {
                     topic,
@@ -558,6 +552,22 @@ impl Node {
                             .add_to_fetch_pool(topic, author, op, item.hash())
                             .await?;
                     }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn run_follow_ups(&self, follow_ups: Vec<FollowUp>) -> anyhow::Result<()> {
+        for follow_up in follow_ups {
+            match follow_up {
+                FollowUp::AnswerCrossedRequests { peer } => {
+                    self.answer_crossed_requests_with(peer).await?;
+                }
+                FollowUp::MarkAckDirty { chat } => self.mark_ack_topic_dirty(chat),
+                FollowUp::ReplayPreaccept { peer } => self.spawn_preaccept_replay(peer),
+                FollowUp::CompleteAcceptedContact { peer } => {
+                    self.on_direct_chat_accepted(peer).await?;
                 }
             }
         }
@@ -651,8 +661,9 @@ impl Node {
             .await;
         let outcome = match reduced {
             Ok(reduced) => {
-                let commands = scope.commit().await?;
+                let (commands, follow_ups) = scope.commit().await?;
                 self.run_commands(commands).await?;
+                self.run_follow_ups(follow_ups).await?;
                 for event in reduced.events {
                     self.notify_system_event(event).await?;
                 }

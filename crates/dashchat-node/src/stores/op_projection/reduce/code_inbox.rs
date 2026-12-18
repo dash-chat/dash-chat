@@ -1,6 +1,8 @@
 use crate::TopicOperation;
 
-use super::super::{EngineCommand, OpProjection, ProjectionError, Scope, operation_timestamp};
+use super::super::{
+    EngineCommand, FollowUp, OpProjection, ProjectionError, Scope, operation_timestamp,
+};
 use crate::stores::CodeInboxSide;
 use crate::{CodeInboxOp, ContactRequestOp, DeviceId, SystemNotification, TopicId};
 
@@ -28,7 +30,7 @@ impl Scope {
                         keybundle: request.keybundle.clone(),
                     });
                 }
-                self.command(EngineCommand::AnswerCrossedRequests { peer: request.peer });
+                self.follow_up(FollowUp::AnswerCrossedRequests { peer: request.peer });
                 Ok(event)
             }
             CodeInboxOp::Preaccept(op) => {
