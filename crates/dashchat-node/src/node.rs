@@ -41,7 +41,7 @@ use p2panda_encryption::data_scheme::GroupSecretId;
 use p2panda_net::discovery::DiscoveryConfig;
 use p2panda_spaces::ActorId;
 use p2panda_spaces::SecretsError;
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, watch};
 
 use mailbox_client::MailboxesConfig;
 use mailboxes_manager::Mailboxes;
@@ -313,6 +313,7 @@ pub struct Node {
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
+    message_versions: Arc<std::sync::Mutex<HashMap<ChatRef, watch::Sender<u64>>>>,
     /// Logs with an operation that failed to process. Nothing later in such
     /// a log is processed or acknowledged, so that p2panda replays the log
     /// from the failed operation at the next start.
@@ -561,6 +562,7 @@ impl Node {
             profile_push: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
+            message_versions: Default::default(),
             blocked_logs: Default::default(),
         };
 
@@ -1558,6 +1560,37 @@ impl Node {
     /// The messages of a chat, from the messages projection.
     pub async fn messages(&self, chat: ChatRef) -> anyhow::Result<Vec<crate::MessageView>> {
         self.projection.messages(chat).await
+    }
+
+    /// One page of the messages of `chat`: the `limit` latest ones written
+    /// before `before`, or the latest of all.
+    pub async fn messages_page(
+        &self,
+        chat: ChatRef,
+        before: Option<crate::MessageCursor>,
+        limit: u32,
+    ) -> anyhow::Result<crate::MessagesPage> {
+        self.projection.messages_page(chat, before, limit).await
+    }
+
+    /// A number that goes up each time the messages of `chat` may read
+    /// differently: whoever shows them asks for them again when it does.
+    pub fn subscribe_messages(&self, chat: ChatRef) -> watch::Receiver<u64> {
+        self.message_version(chat).subscribe()
+    }
+
+    pub(crate) fn messages_changed(&self, chat: ChatRef) {
+        self.message_version(chat)
+            .send_modify(|version| *version += 1);
+    }
+
+    fn message_version(&self, chat: ChatRef) -> watch::Sender<u64> {
+        self.message_versions
+            .lock()
+            .expect("message_versions lock poisoned")
+            .entry(chat)
+            .or_insert_with(|| watch::channel(0).0)
+            .clone()
     }
 
     /// How many messages of `chat` from others are not marked as read.

@@ -20,7 +20,7 @@ mod reduce;
 mod scope;
 
 pub use chat_message_edits::EditView;
-pub use chat_messages::MessageView;
+pub use chat_messages::{MessageCursor, MessageView, MessagesPage};
 pub use contacts::PreacceptLog;
 pub use messages::TombstoneReason;
 pub use scope::{EngineCommand, Outcome, Reduced, Scope};

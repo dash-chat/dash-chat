@@ -56,6 +56,8 @@ pub enum Outcome {
 pub struct Reduced {
     pub events: Vec<SystemNotification>,
     pub outcome: Outcome,
+    /// The chat whose messages may read differently now.
+    pub changed_chat: Option<crate::ChatRef>,
 }
 
 /// What a reducer works through while one operation is reduced: the

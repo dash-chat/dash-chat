@@ -486,3 +486,31 @@ async fn delivery_and_read_state_reach_the_projection() {
         .collect();
     assert_eq!(read, [(one.hash(), true), (two.hash(), false)]);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_subscriber_hears_of_each_change() {
+    dashchat_node::testing::setup_tracing(&["dashchat=info"], true);
+    let mailbox = MemMailbox::new();
+    let alice = make_node(&mailbox, "alice").await;
+    let bobbi = make_node(&mailbox, "bobbi").await;
+    alice
+        .behavior()
+        .initiate_and_establish_contact(&bobbi)
+        .await
+        .unwrap();
+    let chat_id = alice.direct_chat_with(&bobbi).await;
+    let at_bobbi = ChatRef::Direct(alice.device_id());
+
+    let mut changes = bobbi.subscribe_messages(at_bobbi);
+    changes.mark_unchanged();
+    alice.send_message_raw(chat_id, "one".into()).await.unwrap();
+
+    let wait = std::time::Duration::from_secs(10);
+    while bobbi.messages(at_bobbi).await.unwrap().is_empty() {
+        tokio::time::timeout(wait, changes.changed())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert_eq!(texts(&bobbi, &alice).await, [Some("one".to_string())]);
+}

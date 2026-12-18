@@ -300,7 +300,9 @@ impl Node {
                 header.extensions.timestamp().into(),
                 member,
             )
-            .await
+            .await?;
+        self.messages_changed(ChatRef::Group(ChatId::from_topic_id(topic)));
+        Ok(())
     }
 
     /// Process one received operation, resolve its `processed_tx` with the result, and acknowledge
@@ -600,6 +602,9 @@ impl Node {
                 self.run_commands(commands).await?;
                 for event in reduced.events {
                     self.notify_system_event(event).await?;
+                }
+                if let Some(chat) = reduced.changed_chat {
+                    self.messages_changed(chat);
                 }
                 reduced.outcome
             }

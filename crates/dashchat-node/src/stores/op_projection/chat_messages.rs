@@ -74,6 +74,23 @@ pub struct MessageView {
     pub read: bool,
 }
 
+/// Where a page of messages starts: the place of its first message in the
+/// order of [`OpProjection::messages`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessageCursor {
+    pub lamport: u64,
+    pub timestamp: u64,
+    pub author: DeviceId,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MessagesPage {
+    pub messages: Vec<MessageView>,
+    /// What to ask the page before this one with. Absent when this page
+    /// reaches the first message.
+    pub next: Option<MessageCursor>,
+}
+
 type MessageRow = (
     u8,
     Vec<u8>,
@@ -102,19 +119,47 @@ pub(super) fn chat_key(chat: ChatRef) -> (u8, Vec<u8>) {
 impl OpProjection {
     /// The messages of `chat`, by lamport, then timestamp, then author.
     pub async fn messages(&self, chat: ChatRef) -> anyhow::Result<Vec<MessageView>> {
+        Ok(self.messages_page(chat, None, u32::MAX).await?.messages)
+    }
+
+    /// The `limit` messages of `chat` that come last before `before`, or
+    /// last of all, in the order of [`Self::messages`]. The page holds fewer
+    /// when some of them are not shown.
+    pub async fn messages_page(
+        &self,
+        chat: ChatRef,
+        before: Option<MessageCursor>,
+        limit: u32,
+    ) -> anyhow::Result<MessagesPage> {
         let (kind, key) = chat_key(chat);
-        let rows: Vec<MessageRow> = sqlx::query_as(
+        let mut rows: Vec<MessageRow> = sqlx::query_as(
             "SELECT hash_fn, digest, author, timestamp, lamport, content, op_hash,
                     topic_id, seq_num
              FROM chat_messages
              WHERE chat_kind = ? AND chat_key = ? AND state != ?
-             ORDER BY lamport, timestamp, author",
+               AND (? IS NULL OR (lamport, timestamp, author) < (?, ?, ?))
+             ORDER BY lamport DESC, timestamp DESC, author DESC, rowid DESC
+             LIMIT ?",
         )
         .bind(kind)
         .bind(key)
         .bind(DELETED_FOR_ME)
+        .bind(before.map(|before| before.lamport as i64))
+        .bind(before.map(|before| before.lamport as i64))
+        .bind(before.map(|before| before.timestamp as i64))
+        .bind(before.map(|before| before.author))
+        .bind(limit)
         .fetch_all(&mut *self.conn().await?)
         .await?;
+        rows.reverse();
+        let next = rows
+            .first()
+            .filter(|_| rows.len() as u64 == u64::from(limit))
+            .map(|row| MessageCursor {
+                lamport: row.4 as u64,
+                timestamp: row.3 as u64,
+                author: row.2,
+            });
         // Only a group is ever left; what was written while we were out of
         // it is not shown.
         let membership = match chat {
@@ -158,11 +203,6 @@ impl OpProjection {
             )
             .collect::<anyhow::Result<Vec<MessageView>>>()?;
         messages.retain(|message| shows(message.timestamp));
-        let shown: BTreeSet<_> = messages
-            .iter()
-            .filter(|message| message.content.is_some())
-            .map(|message| message.reference.clone())
-            .collect();
         for message in &mut messages {
             let Some(content) = &message.content else {
                 continue;
@@ -177,10 +217,34 @@ impl OpProjection {
             message.edits.truncate(visible);
             if let Some(reply) = &content.reply {
                 let replied_to = self.message_root(chat, reply).await?;
-                message.reply_to = Some(replied_to).filter(|root| shown.contains(root));
+                if self.is_shown(chat, &replied_to, &shows).await? {
+                    message.reply_to = Some(replied_to);
+                }
             }
         }
-        Ok(messages)
+        Ok(MessagesPage { messages, next })
+    }
+
+    /// Whether `reference` names a message of `chat` that is shown with its
+    /// content.
+    async fn is_shown(
+        &self,
+        chat: ChatRef,
+        reference: &OpReference,
+        shows: &impl Fn(u64) -> bool,
+    ) -> anyhow::Result<bool> {
+        let (kind, key) = chat_key(chat);
+        let row: Option<(u8, i64)> = sqlx::query_as(
+            "SELECT state, timestamp FROM chat_messages
+             WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
+        )
+        .bind(kind)
+        .bind(key)
+        .bind(reference.hash_fn as u8)
+        .bind(&reference.digest)
+        .fetch_optional(&mut *self.conn().await?)
+        .await?;
+        Ok(matches!(row, Some((LIVE, timestamp)) if shows(timestamp as u64)))
     }
 
     /// Where the message `reference` names sits in its author's log of the
@@ -764,5 +828,30 @@ mod tests {
         db.clear_message(chat, &reference(1)).await.unwrap();
         assert_eq!(check(2).await, Err(ReplyError::TargetDeleted));
         assert_eq!(replies(&db).await, [None, None]);
+    }
+
+    #[tokio::test]
+    async fn pages_go_back_from_the_latest_message() {
+        let db = projection().await;
+        for n in 1..=4 {
+            message(&db, direct(), n, 1, u64::from(n) * 10).await;
+        }
+        reply(&db, direct(), 5, 1).await;
+
+        let last = db.messages_page(direct(), None, 2).await.unwrap();
+        let texts = |page: &MessagesPage| -> Vec<String> {
+            let contents = page.messages.iter().flat_map(|m| m.content.clone());
+            contents.map(|c| c.message.into_inner()).collect()
+        };
+        assert_eq!(texts(&last), ["message 4", "message 5"]);
+        // The message replied to is on an earlier page.
+        assert_eq!(last.messages[1].reply_to, Some(reference(1)));
+
+        let middle = db.messages_page(direct(), last.next, 2).await.unwrap();
+        assert_eq!(texts(&middle), ["message 2", "message 3"]);
+
+        let first = db.messages_page(direct(), middle.next, 2).await.unwrap();
+        assert_eq!(texts(&first), ["message 1"]);
+        assert_eq!(first.next, None);
     }
 }

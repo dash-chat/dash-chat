@@ -13,7 +13,8 @@ use super::{
     EngineCommand, OpProjection, Outcome, ProjectionError, Reduced, Scope, operation_timestamp,
 };
 use crate::{
-    AgentId, ChatId, ChatPayload, DeviceId, Payload, Profile, SystemNotification, TopicOp,
+    AgentId, ChatId, ChatPayload, DeviceGroupPayload, DeviceId, Payload, Profile,
+    SystemNotification, TopicOp,
 };
 
 impl Scope {
@@ -187,8 +188,19 @@ impl Scope {
             }
         }
 
+        let changed_chat = match topic_op {
+            TopicOp::DeviceGroup(_, DeviceGroupPayload::DeleteForMe(delete)) => Some(delete.chat),
+            TopicOp::DeviceGroup(_, DeviceGroupPayload::ReadMessages(read)) => Some(read.chat),
+            _ if chat_payload.is_some() => Some(self.chat_ref(ChatId::from_topic_id(topic)).await?),
+            _ => None,
+        };
+
         events.extend(event);
-        Ok(Reduced { events, outcome })
+        Ok(Reduced {
+            events,
+            outcome,
+            changed_chat,
+        })
     }
 }
 
