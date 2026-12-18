@@ -241,12 +241,6 @@ impl Node {
         let node = self.clone();
 
         tokio::spawn(async move {
-            if let Err(err) = node.run_pending_commands().await {
-                error!(
-                    ?err,
-                    "failed to run the commands left from before the restart"
-                );
-            }
             loop {
                 tokio::select! {
                     event = drain.next() => match event {
@@ -425,10 +419,9 @@ impl Node {
         Ok(true)
     }
 
-    /// Run the commands reducers left for the engine, oldest first, and
-    /// forget each once it has run.
-    pub(crate) async fn run_pending_commands(&self) -> anyhow::Result<()> {
-        for (id, command) in self.projection.pending_commands().await? {
+    /// Run the commands a reducer left for the engine, in the order it gave them.
+    async fn run_commands(&self, commands: Vec<EngineCommand>) -> anyhow::Result<()> {
+        for command in commands {
             match command {
                 EngineCommand::EnforceTombstones { topic, hashes } => {
                     for hash in hashes {
@@ -446,8 +439,23 @@ impl Node {
                 EngineCommand::AnswerCrossedRequests { peer } => {
                     self.answer_crossed_requests_with(peer).await?;
                 }
+                EngineCommand::FetchMedia {
+                    topic,
+                    author,
+                    op,
+                    media,
+                } => {
+                    let Some(blob_sync) = &self.blob_sync else {
+                        continue;
+                    };
+                    self.blob_decrypt_index.insert_blobs(topic, &media);
+                    for item in media.iter() {
+                        blob_sync
+                            .add_to_fetch_pool(topic, author, op, item.hash())
+                            .await?;
+                    }
+                }
             }
-            self.projection.forget_command(id).await?;
         }
         Ok(())
     }
@@ -572,8 +580,8 @@ impl Node {
         match reduced {
             // Continue processing.
             Ok(events) => {
-                scope.commit().await?;
-                self.run_pending_commands().await?;
+                let commands = scope.commit().await?;
+                self.run_commands(commands).await?;
                 for event in events {
                     if let SystemNotification::DirectChatAccepted { peer, .. } = &event {
                         self.on_direct_chat_accepted(*peer).await?;
@@ -626,21 +634,6 @@ impl Node {
                 if let Some(reply) = m.reply() {
                     let chat_id = ChatId::from_topic_id(topic);
                     self.warn_if_reply_invalid(chat_id, hash, reply).await?;
-                }
-
-                // Nothing is fetched for someone whose request we have not
-                // accepted; the copy they publish into the space afterwards
-                // gets here again.
-                let from_stranger = is_preaccept && author != self.device_id();
-                if let (Some(media), Some(blob_sync), false) =
-                    (m.media(), &self.blob_sync, from_stranger)
-                {
-                    self.blob_decrypt_index.insert_blobs(topic.into(), media);
-                    for item in media.iter() {
-                        blob_sync
-                            .add_to_fetch_pool(topic.into(), author, hash, item.hash())
-                            .await?;
-                    }
                 }
             }
 

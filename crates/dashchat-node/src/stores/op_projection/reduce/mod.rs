@@ -8,7 +8,9 @@ mod reply_inbox;
 
 use p2panda::streams::ProcessedOperation;
 
-use super::{BadUseOfNode, OpProjection, ProjectionError, Scope, operation_timestamp};
+use super::{
+    BadUseOfNode, EngineCommand, OpProjection, ProjectionError, Scope, operation_timestamp,
+};
 use crate::{AgentId, ChatPayload, DeviceId, Payload, Profile, SystemNotification, TopicOp};
 
 impl Scope {
@@ -87,6 +89,21 @@ impl Scope {
         if let Some(chat_payload) = chat_payload {
             if let ChatPayload::Message(message) = chat_payload {
                 self.record_chat_lamport(topic, message.lamport).await?;
+                // Nothing is fetched for someone whose request we have not
+                // accepted; the copy they publish into the space afterwards
+                // gets here again.
+                let from_stranger = preaccept.is_some() && author != my_device;
+                if let Some(media) = message.media()
+                    && !from_stranger
+                    && !self.is_tombstoned(topic, operation.id()).await?
+                {
+                    self.command(EngineCommand::FetchMedia {
+                        topic,
+                        author,
+                        op: operation.id(),
+                        media: media.clone(),
+                    });
+                }
             }
             // An ack names a position in the chat's own log, which a
             // preaccept operation only takes once it is republished there.

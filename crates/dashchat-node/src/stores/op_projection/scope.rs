@@ -1,21 +1,16 @@
 use std::collections::BTreeSet;
 
 use p2panda::Hash;
-use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use super::{Db, OpProjection};
-use crate::{ChatId, DeviceId, TopicId};
-
-pub(super) const TABLES: &[&str] = &["CREATE TABLE IF NOT EXISTS pending_commands (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        command TEXT NOT NULL
-    )"];
+use crate::{ChatId, DeviceId, MediaBundle, TopicId};
 
 /// Something a reducer asks the engine to do once the operation it is
-/// reducing is committed. Running one twice must do no harm: a command is
-/// run again after a crash between running it and forgetting it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// reducing is committed. Running one twice must do no harm: an operation
+/// whose commands did not all run is reduced again when it is redelivered,
+/// and its reducer must then ask for them again.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EngineCommand {
     /// Drop the stored bodies of these operations of `topic`, which the
     /// projection now holds tombstones for.
@@ -30,6 +25,13 @@ pub enum EngineCommand {
     /// Accept `peer`'s contact request if it crossed ours and answering falls
     /// to us.
     AnswerCrossedRequests { peer: DeviceId },
+    /// Fetch the media of the message `op`, which `author` wrote in `topic`.
+    FetchMedia {
+        topic: TopicId,
+        author: DeviceId,
+        op: Hash,
+        media: MediaBundle,
+    },
 }
 
 /// What a reducer works through while one operation is reduced: the
@@ -55,26 +57,6 @@ impl OpProjection {
             commands: Default::default(),
         })
     }
-
-    /// The commands of committed operations that are not known to have run,
-    /// oldest first, each with the id to forget it by.
-    pub async fn pending_commands(&self) -> anyhow::Result<Vec<(i64, EngineCommand)>> {
-        let rows: Vec<(i64, String)> =
-            sqlx::query_as("SELECT id, command FROM pending_commands ORDER BY id")
-                .fetch_all(&mut *self.conn().await?)
-                .await?;
-        rows.into_iter()
-            .map(|(id, command)| Ok((id, serde_json::from_str(&command)?)))
-            .collect()
-    }
-
-    pub async fn forget_command(&self, id: i64) -> anyhow::Result<()> {
-        sqlx::query("DELETE FROM pending_commands WHERE id = ?")
-            .bind(id)
-            .execute(&mut *self.conn().await?)
-            .await?;
-        Ok(())
-    }
 }
 
 impl Scope {
@@ -83,20 +65,14 @@ impl Scope {
         self.commands.lock().unwrap().push(command);
     }
 
-    /// Commit what the reducer wrote, together with its commands.
-    pub async fn commit(self) -> anyhow::Result<()> {
-        let commands = self.commands.into_inner().unwrap();
-        for command in &commands {
-            sqlx::query("INSERT INTO pending_commands (command) VALUES (?)")
-                .bind(serde_json::to_string(command)?)
-                .execute(&mut *self.projection.conn().await?)
-                .await?;
-        }
+    /// Commit what the reducer wrote, and return its commands for the engine
+    /// to run.
+    pub async fn commit(self) -> anyhow::Result<Vec<EngineCommand>> {
         let Db::Tx(tx) = &self.projection.db else {
             unreachable!("a scope always holds a transaction");
         };
         let tx = tx.lock().await.take().expect("the scope is still open");
         tx.commit().await?;
-        Ok(())
+        Ok(self.commands.into_inner().unwrap())
     }
 }

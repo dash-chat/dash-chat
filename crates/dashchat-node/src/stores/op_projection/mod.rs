@@ -85,7 +85,7 @@ impl DerefMut for Conn {
 
 impl OpProjection {
     pub async fn new(pool: SqlitePool) -> anyhow::Result<Self> {
-        for sql in TABLES.into_iter().flatten().chain(scope::TABLES) {
+        for sql in TABLES.into_iter().flatten() {
             sqlx::query(*sql).execute(&pool).await?;
         }
 
