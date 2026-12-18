@@ -24,7 +24,7 @@ pub struct ChatMessageContentV1 {
 /// PNG, etc.), not base64. `mime_type` identifies the encoding.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct OutgoingPhoto {
-    pub data: Vec<u8>,
+    pub data: Secret<Vec<u8>>,
     pub name: Secret<String>,
     pub mime_type: String,
     pub width: u32,
@@ -34,14 +34,14 @@ pub struct OutgoingPhoto {
 /// A non-image file attachment.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct OutgoingFile {
-    pub data: Vec<u8>,
+    pub data: Secret<Vec<u8>>,
     pub name: Secret<String>,
     pub mime_type: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct OutgoingVoiceNote {
-    pub data: Vec<u8>,
+    pub data: Secret<Vec<u8>>,
     pub mime_type: String,
     pub duration_ms: u32,
     // Amplitude bars (`0..=255`) for the UI
@@ -421,14 +421,14 @@ mod tests {
     }
 
     #[test]
-    fn debug_hides_outgoing_file_names() {
+    fn debug_hides_outgoing_file_names_and_bytes() {
         let file = OutgoingFile {
-            data: vec![],
+            data: vec![11, 22, 33].into(),
             name: "payslip.pdf".into(),
             mime_type: "application/pdf".into(),
         };
         let photo = OutgoingPhoto {
-            data: vec![],
+            data: vec![11, 22, 33].into(),
             name: "passport.jpg".into(),
             mime_type: "image/jpeg".into(),
             width: 1,
@@ -436,5 +436,7 @@ mod tests {
         };
         assert!(!format!("{file:?}").contains("payslip"));
         assert!(!format!("{photo:?}").contains("passport"));
+        assert!(!format!("{file:?}").contains("11, 22, 33"));
+        assert!(!format!("{photo:?}").contains("11, 22, 33"));
     }
 }

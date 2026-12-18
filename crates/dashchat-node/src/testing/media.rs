@@ -6,7 +6,10 @@ use crate::{ChatId, MediaMetadata, OutgoingMedia, OutgoingPhoto};
 pub fn photo(bytes: usize) -> OutgoingMedia {
     OutgoingMedia::Photos {
         photos: vec![OutgoingPhoto {
-            data: (0..bytes).map(|_| rand::random::<u8>()).collect(),
+            data: (0..bytes)
+                .map(|_| rand::random::<u8>())
+                .collect::<Vec<u8>>()
+                .into(),
             name: "pic.png".into(),
             mime_type: "image/png".into(),
             width: 640,

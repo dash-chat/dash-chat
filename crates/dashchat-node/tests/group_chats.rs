@@ -1163,7 +1163,7 @@ async fn late_joiner_decrypts_pre_join_media() {
     let photo_bytes = rand::random::<[u8; 8192]>().to_vec();
     let media = OutgoingMedia::Photos {
         photos: vec![OutgoingPhoto {
-            data: photo_bytes.clone(),
+            data: photo_bytes.clone().into(),
             name: "pic.png".into(),
             mime_type: "image/png".into(),
             width: 640,
@@ -1219,7 +1219,7 @@ async fn late_joiner_decrypts_pre_join_media() {
     let OutgoingMedia::Photos { photos } = cammy.load_media(meta).await.unwrap() else {
         panic!("expected a photo attachment");
     };
-    assert_eq!(photos[0].data, photo_bytes);
+    assert_eq!(*photos[0].data, photo_bytes);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -9,7 +9,7 @@ const TRACING_FILTER: [&str; 2] = ["dashchat=info", "p2panda_stream=warn"];
 fn photo(bytes: Vec<u8>, name: &str) -> OutgoingMedia {
     OutgoingMedia::Photos {
         photos: vec![OutgoingPhoto {
-            data: bytes,
+            data: bytes.into(),
             name: name.into(),
             mime_type: "image/png".into(),
             width: 640,
@@ -204,7 +204,7 @@ async fn test_block_and_unblock_contact() {
         panic!("expected a photo attachment");
     };
     assert_eq!(photos.len(), 1);
-    assert_eq!(photos[0].data, allowed_photo);
+    assert_eq!(*photos[0].data, allowed_photo);
 }
 
 /// A blocked contact who shares a group chat with us stays a functioning group

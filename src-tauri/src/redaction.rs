@@ -470,7 +470,7 @@ mod tests {
     fn redacts_chat_message_media_voice() {
         let voice = dashchat_node::OutgoingMedia::VoiceNote {
             voice_note: dashchat_node::OutgoingVoiceNote {
-                data: vec![255, 251, 144, 0, 7, 8],
+                data: vec![255, 251, 144, 0, 7, 8].into(),
                 mime_type: "audio/wav".into(),
                 duration_ms: 4200,
                 waveform: vec![0, 128, 255],
