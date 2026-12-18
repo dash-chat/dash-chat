@@ -291,7 +291,14 @@ impl Node {
     ) {
         tracing::info!(op = ?operation.id().aliased(), topic = ?operation.topic().aliased(), "operation processing");
 
-        let result = if self.recorded_for_app(&operation).await {
+        let header = operation.processed().header();
+        let log = Log::new(operation.author().into(), header.extensions.log_id());
+        let blocked = self.blocked_logs.lock().unwrap().contains(&log);
+        let result = if blocked {
+            Err(ProcessorError::App(
+                "an earlier operation of this log failed".to_string(),
+            ))
+        } else if self.recorded_for_app(&operation).await {
             self.process_app(&operation, &source)
                 .await
                 .map_err(|err| ProcessorError::App(err.to_string()))
@@ -314,7 +321,12 @@ impl Node {
         }
 
         if let Err(err) = result {
-            error!(?err, "process operation error");
+            error!(
+                ?err,
+                ?log,
+                "process operation error; the log is held until restart"
+            );
+            self.blocked_logs.lock().unwrap().insert(log);
             return;
         }
 
