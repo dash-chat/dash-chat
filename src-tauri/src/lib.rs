@@ -179,7 +179,7 @@ pub fn run() {
             commands::chats::mark_messages_read,
             commands::chats::create_group,
             commands::chats::get_group_info,
-            commands::message_pages::get_message_page,
+            commands::timeline::get_timeline_page,
             commands::chats::set_group_info,
             commands::chats::add_group_member,
             commands::chats::remove_group_member,

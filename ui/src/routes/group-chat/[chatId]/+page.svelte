@@ -6,13 +6,16 @@
 		useReactivePromises,
 	} from '$lib/stores/use-signal';
 	import { createInfiniteQuery, createQuery } from '@tanstack/svelte-query';
-	import { groupInfoQuery, messagePagesQuery } from 'dash-chat-queries';
+	import {
+		type LoadedTimeline,
+		groupInfoQuery,
+		timelineQuery,
+	} from 'dash-chat-queries';
 	import { getContext, setContext, untrack } from 'svelte';
 	import type { Action } from 'svelte/action';
 	import { goto } from '$app/navigation';
 	import {
 		fullName,
-		type ChatEvent,
 		type ChatsStore,
 		type ContactsStore,
 		type DeviceId,
@@ -80,38 +83,40 @@
 	let reverseScrollPage: ReturnType<typeof ReverseScrollPage> | undefined =
 		$state();
 
-	const messagePages = createInfiniteQuery(() => messagePagesQuery(chatId));
+	const timeline = createInfiniteQuery(() => timelineQuery(chatId));
 
 	type Days = Awaited<ReturnType<typeof store.groupedEvents>>;
 
-	function writtenAt(event: ChatEvent): number {
-		return event.kind === 'message'
-			? event.message.timestamp
-			: event.event.timestamp;
-	}
-
-	/** `days` without what was written before `from`. */
-	function loadedDays(days: Days, from: number): Days {
+	/** `days` from the oldest loaded entry they show on. */
+	function loadedDays(days: Days, loaded: LoadedTimeline): Days {
+		if (loaded.reachesTheStart) return days;
+		const shown = days.flatMap(day => day.eventsGroups).flat();
+		const position = new Map(shown.map(([hash], i) => [hash, i]));
+		const from =
+			loaded.hashes
+				.map(hash => position.get(hash))
+				.find(place => place !== undefined) ?? Infinity;
+		const isLoaded = (hash: Hash) => (position.get(hash) ?? -1) >= from;
 		return days
 			.map(day => ({
 				...day,
 				eventsGroups: day.eventsGroups
-					.map(group => group.filter(([, event]) => writtenAt(event) >= from))
+					.map(group => group.filter(([hash]) => isLoaded(hash)))
 					.filter(group => group.length > 0),
 			}))
 			.filter(day => day.eventsGroups.length > 0);
 	}
 
 	$effect.pre(() => {
-		if (messagePages.data === undefined) return;
+		if (timeline.data === undefined) return;
 		untrack(() => reverseScrollPage)?.expectGrowthAtTop();
 	});
 
 	const fetchOlderPageWhenSeen: Action<HTMLElement> = node => {
 		const observer = new IntersectionObserver(
 			([entry]) => {
-				if (entry.isIntersecting && !messagePages.isFetchingNextPage) {
-					messagePages.fetchNextPage();
+				if (entry.isIntersecting && !timeline.isFetchingNextPage) {
+					timeline.fetchNextPage();
 				}
 			},
 			{ rootMargin: '600px 0px' },
@@ -248,13 +253,10 @@
 			>
 				{#await $readMessageHashes then readHashes}
 					{#await $messageListData then [myDeviceId, allDays, members, readOnly]}
-						{#if messagePages.data !== undefined}
-							{@const messageGroupsInDays = loadedDays(
-								allDays,
-								messagePages.data,
-							)}
-							{#if messagePages.hasNextPage}
-								{#key messagePages.data}
+						{#if timeline.data !== undefined}
+							{@const messageGroupsInDays = loadedDays(allDays, timeline.data)}
+							{#if timeline.hasNextPage}
+								{#key timeline.data.hashes.length}
 									<div class="-mb-1" use:fetchOlderPageWhenSeen></div>
 								{/key}
 							{/if}

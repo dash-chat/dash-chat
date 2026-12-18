@@ -2,34 +2,43 @@ import {
 	type InfiniteData,
 	infiniteQueryOptions,
 } from '@tanstack/svelte-query';
-import type { ChatId } from 'dash-chat-stores';
+import type { ChatId, Hash } from 'dash-chat-stores';
 
-import { type MessagePage, getMessagePage } from './commands';
+import { type TimelinePage, getTimelinePage } from './commands';
 
 export const chatKeys = {
-	messagePages: (chatId: ChatId) => ['chats', chatId, 'messagePages'] as const,
+	timeline: (chatId: ChatId) => ['chats', chatId, 'timeline'] as const,
 };
 
 const PAGE_SIZE = 20;
 
-/** When the oldest of the loaded messages was written, in milliseconds since
- * the UNIX epoch: 0 once the chat has none older. */
-function loadedFrom(data: InfiniteData<MessagePage, number | null>): number {
-	const oldestPage = data.pages.at(-1);
-	if (oldestPage === undefined || !oldestPage.hasOlder) return 0;
-	return oldestPage.messages[0].timestamp;
+/** The part of a chat's timeline that is loaded. */
+export interface LoadedTimeline {
+	/** The loaded entries, oldest first. */
+	hashes: Hash[];
+	/** Whether the chat has nothing older than them. */
+	reachesTheStart: boolean;
 }
 
-/** How far back the group chat's messages are loaded, a page at a time from
- * the newest. */
-export const messagePagesQuery = (chatId: ChatId) =>
+function loadedTimeline(
+	data: InfiniteData<TimelinePage, Hash | null>,
+): LoadedTimeline {
+	const oldestFirst = [...data.pages].reverse();
+	return {
+		hashes: oldestFirst.flatMap(page => page.entries.map(entry => entry.hash)),
+		reachesTheStart: oldestFirst[0]?.hasOlder !== true,
+	};
+}
+
+/** The group chat's timeline, a page at a time from the newest. */
+export const timelineQuery = (chatId: ChatId) =>
 	infiniteQueryOptions({
-		queryKey: chatKeys.messagePages(chatId),
-		initialPageParam: null as number | null,
-		queryFn: ({ pageParam }) => getMessagePage(chatId, pageParam, PAGE_SIZE),
-		getNextPageParam: (page: MessagePage) =>
-			page.hasOlder ? page.messages[0].timestamp : undefined,
-		select: loadedFrom,
+		queryKey: chatKeys.timeline(chatId),
+		initialPageParam: null as Hash | null,
+		queryFn: ({ pageParam }) => getTimelinePage(chatId, pageParam, PAGE_SIZE),
+		getNextPageParam: (page: TimelinePage) =>
+			page.hasOlder ? page.entries[0].hash : undefined,
+		select: loadedTimeline,
 		// A chat opens on its newest page each time.
 		gcTime: 0,
 	});

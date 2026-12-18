@@ -666,10 +666,10 @@ export class MockBackend {
 				return [
 					...(this.controlLogs.get(args.chatId as ChatId)?.values() ?? []),
 				].flat();
-			case 'get_message_page':
-				return this.messagePage(
+			case 'get_timeline_page':
+				return this.timelinePage(
 					args.chatId as ChatId,
-					args.before as number | null,
+					args.before as Hash | null,
 					args.limit as number,
 				);
 			case 'get_group_info':
@@ -770,32 +770,36 @@ export class MockBackend {
 		return log;
 	}
 
-	/** The newest `limit` messages of the chat written before `before`, and
-	 * with them the ones written when the oldest of them was. */
-	private messagePage(
+	/** The `limit` entries of the group chat's timeline, its messages and its
+	 * control events, right before the entry `before`: the newest ones
+	 * without it. */
+	private timelinePage(
 		chatId: ChatId,
-		before: number | null,
+		before: Hash | null,
 		limit: number,
-	): { messages: Array<{ hash: Hash; timestamp: number }>; hasOlder: boolean } {
+	): {
+		entries: Array<{ kind: 'message' | 'control'; hash: Hash }>;
+		hasOlder: boolean;
+	} {
 		const messages = this.operationsOf(chatId)
 			.filter(
-				({ body, header }) =>
-					body?.type === 'Chat' &&
-					body.payload.type === 'Message' &&
-					(before === null || header.timestamp < before),
+				({ body }) => body?.type === 'Chat' && body.payload.type === 'Message',
 			)
-			.map(({ hash, header }) => ({ hash, timestamp: header.timestamp }))
+			.map(({ hash, header }) => ({ kind: 'message' as const, hash, header }));
+		const controlEvents = [...(this.controlLogs.get(chatId)?.values() ?? [])]
+			.flat()
+			.map(({ hash, header }) => ({ kind: 'control' as const, hash, header }));
+		const entries = [...messages, ...controlEvents]
 			.sort(
-				(a, b) => a.timestamp - b.timestamp || a.hash.localeCompare(b.hash),
-			);
-		let start = Math.max(messages.length - limit, 0);
-		while (
-			start > 0 &&
-			messages[start - 1].timestamp === messages[start].timestamp
-		) {
-			start--;
-		}
-		return { messages: messages.slice(start), hasOlder: start > 0 };
+				(a, b) =>
+					a.header.timestamp - b.header.timestamp ||
+					a.header.verifying_key.localeCompare(b.header.verifying_key),
+			)
+			.map(({ kind, hash }) => ({ kind, hash }));
+		const beforeIndex = entries.findIndex(entry => entry.hash === before);
+		const end = beforeIndex === -1 ? entries.length : beforeIndex;
+		const start = Math.max(end - limit, 0);
+		return { entries: entries.slice(start, end), hasOlder: start > 0 };
 	}
 
 	private operationsOf(topic: TopicId): Operation[] {
