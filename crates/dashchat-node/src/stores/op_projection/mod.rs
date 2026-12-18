@@ -18,7 +18,7 @@ mod reduce;
 mod scope;
 
 pub use chat_message_edits::EditView;
-pub use chat_messages::{MessageCursor, MessageView, MessagesPage};
+pub use chat_messages::{MessageCursor, MessagePlace, MessageView, MessagesPage};
 pub use contacts::PreacceptLog;
 pub use messages::TombstoneReason;
 pub use scope::{EngineCommand, FollowUp, Outcome, Reduced, Scope};

@@ -8,6 +8,8 @@ use dashchat_utils::SeqNum;
 use p2panda::Hash;
 
 use super::{EditView, OpProjection, TombstoneReason, hash_from_db};
+use crate::Log;
+use crate::topic::application_log_id;
 use crate::{
     AgentId, ChatMessageContent, ChatRef, DELETE_WINDOW_MICROS, DeleteError, DeviceId, HashFnId,
     OpReference, ReplyError, Topic, TopicId, topic::kind,
@@ -76,6 +78,17 @@ pub struct MessageView {
     pub delivered: bool,
     /// One of our devices marked the message as read.
     pub read: bool,
+    /// Absent for a message only seen outside the chat's own topic.
+    pub place: Option<MessagePlace>,
+}
+
+/// Where a message sits in the chat's own topic, which is what a mailbox's
+/// sync state and an acknowledgement count in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MessagePlace {
+    pub topic: TopicId,
+    pub log: Log,
+    pub seq_num: SeqNum,
 }
 
 /// Where a page of messages starts: the place of its first message in the
@@ -195,6 +208,14 @@ impl OpProjection {
                     Ok(MessageView {
                         delivered: matches!((acked, seq), (Some(acked), Some(seq)) if i64::from(acked.seq) >= seq),
                         read: read.contains(&(hash_fn, digest.clone())),
+                        place: topic.zip(seq).map(|(topic, seq)| {
+                            let topic = TopicId::from(topic);
+                            MessagePlace {
+                                topic,
+                                log: Log::new(author, application_log_id(topic)),
+                                seq_num: seq as SeqNum,
+                            }
+                        }),
                         hash: hash_from_db(op_hash)?,
                         reply_to: None,
                         edits: Vec::new(),

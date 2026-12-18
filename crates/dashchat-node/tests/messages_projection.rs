@@ -467,6 +467,21 @@ async fn delivery_and_read_state_reach_the_projection() {
     .await
     .unwrap();
 
+    let places: Vec<_> = alice
+        .messages(at_alice)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.place.map(|place| (place.log.author, place.seq_num)))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            Some((alice.device_id(), one.seq_num)),
+            Some((alice.device_id(), two.seq_num)),
+        ]
+    );
+
     bobbi
         .mark_messages_read(chat_id, vec![one.hash()])
         .await
