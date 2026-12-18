@@ -1,9 +1,9 @@
+use crate::TopicOperation;
 use aliased::Aliasing;
-use p2panda::streams::ProcessedOperation;
 
 use super::super::{EngineCommand, ProjectionError, Scope};
 use crate::stores::{ReplyInboxId, ReplyInboxSide};
-use crate::{ContactAcceptOp, DeviceId, Payload, SystemNotification};
+use crate::{ContactAcceptOp, DeviceId, SystemNotification};
 
 impl Scope {
     // ACID: TODO: it's not correct to unconditionally save contact info here.
@@ -14,7 +14,7 @@ impl Scope {
         inbox: ReplyInboxId,
         side: &ReplyInboxSide,
         author: DeviceId,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
         accept: &ContactAcceptOp,
         events: &mut Vec<SystemNotification>,
     ) -> Result<Option<SystemNotification>, ProjectionError> {

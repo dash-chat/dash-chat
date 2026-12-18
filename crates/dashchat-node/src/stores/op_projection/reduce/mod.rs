@@ -6,15 +6,15 @@ mod code_inbox;
 mod device_group;
 mod reply_inbox;
 
-use p2panda::streams::ProcessedOperation;
+use crate::TopicOperation;
 
 use super::chat_message_edits::EditOp;
 use super::{
     EngineCommand, OpProjection, Outcome, ProjectionError, Reduced, Scope, operation_timestamp,
 };
 use crate::{
-    AgentId, ChatId, ChatPayload, DeviceGroupPayload, DeviceId, Payload, Profile,
-    SystemNotification, TopicOp,
+    AgentId, ChatId, ChatPayload, DeviceGroupPayload, DeviceId, Profile, SystemNotification,
+    TopicOp,
 };
 
 impl Scope {
@@ -22,7 +22,7 @@ impl Scope {
         &self,
         me: AgentId,
         my_device: DeviceId,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
         topic_op: &TopicOp,
         // The body as its author wrote it, when the operation is not a
         // preaccept one, which carries its own.
@@ -124,7 +124,7 @@ impl Scope {
                     )
                     .await?;
                     if preaccept.is_none() {
-                        let seq_num = operation.processed().header().seq_num;
+                        let seq_num = operation.header().seq_num;
                         self.place_message(chat, reference, topic, seq_num).await?;
                     }
                 }
@@ -160,7 +160,7 @@ impl Scope {
             // An ack names a position in the chat's own log, which a
             // preaccept operation only takes once it is republished there.
             if !matches!(chat_payload, ChatPayload::MessageAck { .. }) && preaccept.is_none() {
-                let header = &operation.processed().header();
+                let header = &operation.header();
                 self.record_chat_log_head(topic, author, header.seq_num, header.hash())
                     .await?;
                 // An ack is never acknowledged, or two online peers would
@@ -211,7 +211,7 @@ impl OpProjection {
         &self,
         author: DeviceId,
         profile: &Profile,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
     ) -> anyhow::Result<Option<SystemNotification>> {
         let changed = self
             .save_profile(author, profile.clone(), operation_timestamp(operation))

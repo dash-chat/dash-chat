@@ -1,8 +1,8 @@
-use p2panda::streams::ProcessedOperation;
+use crate::TopicOperation;
 
 use super::super::{EngineCommand, ProjectionError, Scope, operation_timestamp};
 use crate::stores::CodeInboxSide;
-use crate::{CodeInboxOp, ContactRequestOp, DeviceId, Payload, SystemNotification, TopicId};
+use crate::{CodeInboxOp, ContactRequestOp, DeviceId, SystemNotification, TopicId};
 
 impl Scope {
     /// `chat` is the direct chat a preaccept message was written for.
@@ -12,7 +12,7 @@ impl Scope {
         chat: TopicId,
         side: &CodeInboxSide,
         author: DeviceId,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
         op: &CodeInboxOp,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
         match op {
@@ -41,7 +41,7 @@ impl Scope {
         &self,
         my_device: DeviceId,
         author: DeviceId,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
         request: &ContactRequestOp,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
         let recipient = if author == my_device {

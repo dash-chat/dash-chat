@@ -1,12 +1,10 @@
+use crate::TopicOperation;
 use p2panda::Hash;
-use p2panda::streams::ProcessedOperation;
 use sqlx::pool::PoolConnection;
 use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
 use tokio::sync::{Mutex, OwnedMutexGuard};
-
-use crate::Payload;
 
 mod acks;
 mod chat_membership;
@@ -38,8 +36,8 @@ const TABLES: [&[&str]; 8] = [
     contacts::TABLES,
 ];
 
-fn operation_timestamp(operation: &ProcessedOperation<Payload>) -> u64 {
-    operation.processed().header().extensions.timestamp().into()
+fn operation_timestamp(operation: &TopicOperation) -> u64 {
+    operation.header().extensions.timestamp().into()
 }
 
 /// The [`OpProjection`] is a projection of the [`crate::stores::OpStore`] that is used to make streamlined queries.

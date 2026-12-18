@@ -1,10 +1,10 @@
-use p2panda::streams::ProcessedOperation;
+use crate::TopicOperation;
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 
 use super::{OpProjection, operation_timestamp};
-use crate::{AgentId, DeviceId, Payload, Profile, SystemNotification};
+use crate::{AgentId, DeviceId, Profile, SystemNotification};
 
 pub(super) const TABLES: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS devices (
@@ -143,7 +143,7 @@ impl OpProjection {
         device_id: DeviceId,
         agent_id: AgentId,
         profile: &Profile,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
     ) -> anyhow::Result<SystemNotification> {
         self.save_agent_mapping(device_id, agent_id).await?;
         self.save_profile(device_id, profile.clone(), operation_timestamp(operation))

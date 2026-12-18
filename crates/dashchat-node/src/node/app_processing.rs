@@ -4,6 +4,8 @@ use futures::StreamExt;
 use p2panda::NodeId;
 use p2panda::operation::Header;
 use p2panda::streams::{ProcessedOperation, Source};
+
+use crate::TopicOperation;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::error::TrySendError;
 use tokio_stream::wrappers::ReceiverStream;
@@ -323,7 +325,10 @@ impl Node {
                 "an earlier operation of this log failed".to_string(),
             ))
         } else if self.recorded_for_app(&operation).await {
-            self.process_app(&operation, &source)
+            let payload = operation.message().clone();
+            let operation =
+                TopicOperation::new(operation.topic(), operation.processed().operation.clone());
+            self.process_app(&operation, &payload, &source)
                 .await
                 .map_err(|err| ProcessorError::App(err.to_string()))
         } else {
@@ -565,13 +570,14 @@ impl Node {
 
     async fn process_app(
         &self,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
+        payload: &Payload,
         source: &Source,
     ) -> anyhow::Result<()> {
         self.register_bootstrap(operation, source).await?;
-        let header = operation.processed().header();
+        let header = operation.header();
 
-        let Some(topic_op) = self.topic_op(operation).await? else {
+        let Some(topic_op) = self.topic_op(operation, payload).await? else {
             tracing::info!(op = ?operation.id().aliased(), "operation does not fit its topic");
             return Ok(());
         };
@@ -582,7 +588,7 @@ impl Node {
             Some(_) => None,
             None => self
                 .op_store
-                .plaintext(operation.processed().operation.clone())
+                .plaintext(operation.stored().clone())
                 .await?
                 .map(|body| body.to_bytes()),
         };
@@ -630,7 +636,7 @@ impl Node {
         };
         let preaccept_payload = preaccept.map(|op| Payload::Chat(op.payload.clone()));
         let hash = operation.id();
-        let payload = preaccept_payload.as_ref().unwrap_or(operation.message());
+        let payload = preaccept_payload.as_ref().unwrap_or(payload);
 
         match outcome {
             Outcome::Applied => {}
@@ -651,7 +657,7 @@ impl Node {
         // processing resulted in an error. It might be required that the frontend is also
         // informed of any errors or these events are not even forwarded.
 
-        self.notify_payload(topic, &operation.processed().header(), &payload)
+        self.notify_payload(topic, operation.header(), payload)
             .await?;
 
         Ok(())
@@ -659,7 +665,7 @@ impl Node {
 
     async fn register_bootstrap(
         &self,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
         source: &Source,
     ) -> anyhow::Result<()> {
         // Dash Chat relies on mailbox servers for discovering bootstrap

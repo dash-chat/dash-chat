@@ -1,8 +1,8 @@
-use p2panda::streams::ProcessedOperation;
+use crate::TopicOperation;
 
 use super::super::messages::TombstoneReason;
 use super::super::{EngineCommand, ProjectionError, Scope};
-use crate::{AgentId, DeviceGroupPayload, DeviceId, Payload, SystemNotification};
+use crate::{AgentId, DeviceGroupPayload, DeviceId, SystemNotification};
 
 impl Scope {
     pub(super) async fn reduce_device_group(
@@ -11,7 +11,7 @@ impl Scope {
         my_device: DeviceId,
         author: DeviceId,
         payload: &DeviceGroupPayload,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
         Ok(match payload {
             DeviceGroupPayload::SetProfile(profile) => {

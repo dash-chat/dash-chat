@@ -1,4 +1,4 @@
-use p2panda::streams::ProcessedOperation;
+use crate::TopicOperation;
 
 use crate::stores::{CodeInboxSide, HeldTopic, ReplyInboxSide};
 use crate::topic::contact_requests_log_id;
@@ -11,14 +11,15 @@ impl Node {
     /// be. `None` for anything else, which is dropped.
     pub(super) async fn topic_op(
         &self,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
+        payload: &Payload,
     ) -> anyhow::Result<Option<TopicOp>> {
         let topic = operation.topic();
         let author = DeviceId::from(operation.author());
         let Some(held) = self.local_store.held_topic(topic).await? else {
             return Ok(None);
         };
-        Ok(match (held, operation.message()) {
+        Ok(match (held, payload) {
             (HeldTopic::DirectChat(chat), Payload::Chat(payload)) => {
                 let fits = !matches!(
                     payload,
@@ -61,13 +62,13 @@ impl Node {
     /// this device wrote it or can open it.
     async fn code_inbox_op(
         &self,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
         side: CodeInboxSide,
         sealed: &Sealed<InboxPlaintext>,
     ) -> anyhow::Result<Option<CodeInboxOp>> {
         let topic = operation.topic();
         let author = DeviceId::from(operation.author());
-        let log_id = operation.processed().header().extensions.log_id();
+        let log_id = operation.header().extensions.log_id();
         if log_id != contact_requests_log_id(topic) {
             let preaccept = self
                 .open_preaccept(topic, author, log_id.into(), sealed)
@@ -102,13 +103,13 @@ impl Node {
     /// inbox, written by whoever that inbox expects it from.
     fn contact_accept_op(
         &self,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
         side: ReplyInboxSide,
         sealed: &Sealed<InboxPlaintext>,
     ) -> anyhow::Result<Option<ContactAcceptOp>> {
         let topic = operation.topic();
         let author = DeviceId::from(operation.author());
-        let log_id = operation.processed().header().extensions.log_id();
+        let log_id = operation.header().extensions.log_id();
         if log_id != contact_requests_log_id(topic) {
             return Ok(None);
         }

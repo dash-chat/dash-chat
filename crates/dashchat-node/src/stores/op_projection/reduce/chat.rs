@@ -1,18 +1,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use p2panda::streams::ProcessedOperation;
+use crate::TopicOperation;
 
 use super::super::messages::TombstoneReason;
 use super::super::{EngineCommand, ProjectionError, Scope, operation_timestamp};
 use crate::stores::{DirectChatId, GroupChatId};
-use crate::{ChatId, ChatPayload, DeviceId, Payload, SystemNotification, TopicId};
+use crate::{ChatId, ChatPayload, DeviceId, SystemNotification, TopicId};
 
 impl Scope {
     pub(super) async fn reduce_direct_chat(
         &self,
         chat: DirectChatId,
         author: DeviceId,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
         payload: &ChatPayload,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
         self.reduce_chat((*chat).into(), author, operation, payload)
@@ -23,7 +23,7 @@ impl Scope {
         &self,
         chat: GroupChatId,
         author: DeviceId,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
         payload: &ChatPayload,
         events: &mut Vec<SystemNotification>,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
@@ -53,7 +53,7 @@ impl Scope {
         &self,
         topic: TopicId,
         author: DeviceId,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
         payload: &ChatPayload,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
         Ok(match payload {
@@ -117,7 +117,7 @@ impl Scope {
                 // late edits from lingering too. Edits of live messages are
                 // validated later in `process_app`.
                 if let Some((edit_hash, reason)) = self.tombstoned_copy(topic, target).await? {
-                    let self_hash = operation.processed().header().hash();
+                    let self_hash = operation.header().hash();
                     self.add_tombstone(topic.into(), self_hash, reason).await?;
                     Some(SystemNotification::Tombstones {
                         chat: self.chat_ref(ChatId::from_topic_id(topic.into())).await?,

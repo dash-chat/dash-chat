@@ -1,15 +1,14 @@
+use crate::TopicOperation;
 use aliased::Aliasing;
 use dashchat_utils::SeqNum;
 use p2panda::Hash;
-use p2panda::streams::ProcessedOperation;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::collections::HashMap;
 
 use super::{OpProjection, ProjectionError, hash_from_db, operation_timestamp};
 use crate::{
-    ChatId, ChatPayload, ChatRef, DeviceId, HashFnId, OpReference, Payload, SystemNotification,
-    TopicId,
+    ChatId, ChatPayload, ChatRef, DeviceId, HashFnId, OpReference, SystemNotification, TopicId,
 };
 
 pub(super) const MAX_LAMPORT: u64 = (1 << 53) - 1;
@@ -321,7 +320,7 @@ impl OpProjection {
     pub(super) async fn record_op_reference(
         &self,
         topic: TopicId,
-        operation: &ProcessedOperation<Payload>,
+        operation: &TopicOperation,
         plaintext: &[u8],
         preaccept: bool,
     ) -> anyhow::Result<OpReference> {
@@ -334,7 +333,7 @@ impl OpProjection {
             topic,
             operation.id(),
             reference.clone(),
-            operation.processed().header().seq_num,
+            operation.header().seq_num,
             preaccept,
         )
         .await?;

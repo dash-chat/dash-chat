@@ -10,6 +10,40 @@ use crate::{
     AgentId, ChatId, ChatPayload, DeviceGroupId, DeviceGroupPayload, DeviceId, Profile, Topic,
 };
 
+/// A processed operation without its body, which each type of topic reads
+/// as something else.
+pub struct TopicOperation {
+    topic: p2panda::Topic,
+    operation: p2panda::operation::Operation,
+}
+
+impl TopicOperation {
+    pub fn new(topic: p2panda::Topic, operation: p2panda::operation::Operation) -> Self {
+        Self { topic, operation }
+    }
+
+    pub fn topic(&self) -> p2panda::Topic {
+        self.topic
+    }
+
+    pub fn id(&self) -> p2panda::Hash {
+        self.operation.hash
+    }
+
+    pub fn author(&self) -> p2panda::VerifyingKey {
+        self.operation.header.verifying_key
+    }
+
+    pub fn header(&self) -> &p2panda::operation::Header {
+        &self.operation.header
+    }
+
+    /// The operation as it is stored, body included.
+    pub fn stored(&self) -> &p2panda::operation::Operation {
+        &self.operation
+    }
+}
+
 pub enum TopicOp {
     DirectChat(DirectChatId, ChatPayload),
     GroupChat(GroupChatId, ChatPayload),
