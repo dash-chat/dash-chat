@@ -1,10 +1,10 @@
 use p2panda::streams::ProcessedOperation;
 
 use super::super::messages::TombstoneReason;
-use super::super::{BadUseOfNode, OpProjection, ProjectionError};
+use super::super::{BadUseOfNode, EngineCommand, ProjectionError, Scope};
 use crate::{AgentId, DeviceGroupPayload, DeviceId, Payload, SystemNotification};
 
-impl OpProjection {
+impl Scope {
     pub(super) async fn reduce_device_group(
         &self,
         me: AgentId,
@@ -47,6 +47,10 @@ impl OpProjection {
                 let hashes = self
                     .tombstone_message_for_me(chat_id, &delete.message, node)
                     .await?;
+                self.command(EngineCommand::EnforceTombstones {
+                    topic: chat_id.into(),
+                    hashes: hashes.clone(),
+                });
                 Some(SystemNotification::Tombstones {
                     chat: delete.chat,
                     hashes,

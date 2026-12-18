@@ -12,11 +12,11 @@ use tracing::{debug, error, warn};
 use crate::AckedOp;
 use crate::Log;
 use crate::OpReference;
-use crate::forward_edit_closure;
 use crate::node::publish::warn_if_slow;
 use crate::node::streams::{ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain};
 use crate::stores::{
-    BadUseOfNode, CodeInboxSide, ProjectionError, ReplyInboxSide, SpaceType, TombstoneReason,
+    BadUseOfNode, CodeInboxSide, EngineCommand, ProjectionError, ReplyInboxSide, SpaceType,
+    TombstoneReason,
 };
 use crate::topic::AutoRegisteredTopic;
 use crate::{CodeInboxOp, TopicOp};
@@ -245,6 +245,12 @@ impl Node {
         let node = self.clone();
 
         tokio::spawn(async move {
+            if let Err(err) = node.run_pending_commands().await {
+                error!(
+                    ?err,
+                    "failed to run the commands left from before the restart"
+                );
+            }
             loop {
                 tokio::select! {
                     event = drain.next() => match event {
@@ -423,15 +429,18 @@ impl Node {
         Ok(true)
     }
 
-    /// Enforce the tombstones of `root` and every edit of it.
-    async fn enforce_tombstone_chain(
-        &self,
-        topic: TopicId,
-        valid_ops: &ValidChatOps,
-        root: Hash,
-    ) -> anyhow::Result<()> {
-        for hash in forward_edit_closure(valid_ops, root) {
-            self.enforce_tombstone(topic, hash).await?;
+    /// Run the commands reducers left for the engine, oldest first, and
+    /// forget each once it has run.
+    pub(crate) async fn run_pending_commands(&self) -> anyhow::Result<()> {
+        for (id, command) in self.projection.pending_commands().await? {
+            match command {
+                EngineCommand::EnforceTombstones { topic, hashes } => {
+                    for hash in hashes {
+                        self.enforce_tombstone(topic, hash).await?;
+                    }
+                }
+            }
+            self.projection.forget_command(id).await?;
         }
         Ok(())
     }
@@ -550,8 +559,8 @@ impl Node {
 
         // If an operation is invalidated by the projection layer, we don't process it,
         // but still allow it to be acknowledged as processed.
-        match self
-            .projection
+        let scope = self.projection.begin().await?;
+        let reduced = scope
             .reduce(
                 self.agent_id(),
                 self.device_id(),
@@ -559,10 +568,12 @@ impl Node {
                 &topic_op,
                 BadUseOfNode::from(self.clone()),
             )
-            .await
-        {
+            .await;
+        match reduced {
             // Continue processing.
             Ok(events) => {
+                scope.commit().await?;
+                self.run_pending_commands().await?;
                 for event in events {
                     if let SystemNotification::DirectChatAccepted { peer, .. } = &event {
                         self.on_direct_chat_accepted(*peer).await?;
@@ -705,29 +716,6 @@ impl Node {
                 // messages were deleted and render their placeholders.
                 for target in targets {
                     self.enforce_tombstones(topic, target).await?;
-                }
-            }
-
-            Payload::DeviceGroup(DeviceGroupPayload::DeleteForMe(delete)) => {
-                // Drop the payloads referenced by the delete.
-                //
-                // Unlike `DeleteForEveryone`, a `DeleteForMe` op is never shared with the
-                // other chat participants, so their copies are untouched. We fall
-                // through to `notify_payload` below so the frontend re-reads the
-                // tombstone set and drops the message from its chat view.
-                let chat_id = self
-                    .projection
-                    .chat_id_of_ref(self.device_id(), delete.chat)
-                    .await?;
-                let chat_topic: TopicId = chat_id.into();
-                let valid_ops = self.valid_chat_ops(chat_id).await?;
-                let roots = self
-                    .projection
-                    .resolve_op_reference(chat_topic, &delete.message)
-                    .await?;
-                for root in roots {
-                    self.enforce_tombstone_chain(chat_topic, &valid_ops, root)
-                        .await?;
                 }
             }
 

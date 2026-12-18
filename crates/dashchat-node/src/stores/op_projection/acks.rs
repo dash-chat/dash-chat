@@ -44,7 +44,7 @@ impl OpProjection {
             ",
         )
         .bind(topic.as_bytes().to_vec())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.conn().await?)
         .await?;
 
         let mut acks: BTreeMap<DeviceId, AckedOp> = BTreeMap::new();
@@ -96,7 +96,7 @@ impl OpProjection {
         .bind(me)
         .bind(topic.as_bytes().to_vec())
         .bind(me)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.conn().await?)
         .await?;
 
         rows.into_iter()
@@ -120,7 +120,7 @@ impl OpProjection {
     pub async fn ack_topic_ids(&self) -> anyhow::Result<Vec<TopicId>> {
         let rows: Vec<(Topic<crate::topic::kind::Untyped>,)> =
             sqlx::query_as("SELECT DISTINCT topic_id FROM chat_log_heads")
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *self.conn().await?)
                 .await?;
         Ok(rows.into_iter().map(|(id,)| TopicId::from(id)).collect())
     }
@@ -147,7 +147,7 @@ impl OpProjection {
         .bind(author)
         .bind(seq_num as i64)
         .bind(op_hash.as_bytes().to_vec())
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await?;
         Ok(())
     }
@@ -192,7 +192,7 @@ impl OpProjection {
         .bind(author)
         .bind(acked.seq as i64)
         .bind(acked.reference.to_bytes())
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await?;
         Ok(())
     }
@@ -211,7 +211,7 @@ impl OpProjection {
         .bind(topic.as_bytes().to_vec())
         .bind(acker)
         .bind(author)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.conn().await?)
         .await?;
         Ok(seq.map(|seq| SeqNum::try_from(seq)).transpose()?)
     }

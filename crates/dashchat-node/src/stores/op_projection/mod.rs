@@ -1,7 +1,11 @@
 use derive_more::derive::{Deref, From};
 use p2panda::Hash;
 use p2panda::streams::ProcessedOperation;
-use sqlx::SqlitePool;
+use sqlx::pool::PoolConnection;
+use sqlx::{Sqlite, SqliteConnection, SqlitePool, Transaction};
+use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
+use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::Payload;
 
@@ -11,9 +15,11 @@ mod groups;
 mod messages;
 mod profiles;
 mod reduce;
+mod scope;
 
 pub use contacts::PreacceptLog;
 pub use messages::TombstoneReason;
+pub use scope::{EngineCommand, Scope};
 
 // TODO: rework this not as migrations, but as a single schema that, when changed,
 //       triggers a re-projection of the db.
@@ -41,17 +47,59 @@ fn operation_timestamp(operation: &ProcessedOperation<Payload>) -> u64 {
 ///   - every write must be deterministic: e.g. a write cannot depend on [`crate::stores::LocalStore`] state.
 #[derive(Clone)]
 pub struct OpProjection {
-    pool: SqlitePool,
+    db: Db,
+}
+
+/// Where the projection reads and writes: the pool, one statement at a time,
+/// or the transaction of the operation being reduced (see [`Scope`]).
+#[derive(Clone)]
+enum Db {
+    Pool(SqlitePool),
+    Tx(Arc<Mutex<Option<Transaction<'static, Sqlite>>>>),
+}
+
+enum Conn {
+    Pool(PoolConnection<Sqlite>),
+    Tx(OwnedMutexGuard<Option<Transaction<'static, Sqlite>>>),
+}
+
+impl Deref for Conn {
+    type Target = SqliteConnection;
+
+    fn deref(&self) -> &SqliteConnection {
+        match self {
+            Conn::Pool(conn) => conn,
+            Conn::Tx(tx) => tx.as_ref().expect("the scope is still open"),
+        }
+    }
+}
+
+impl DerefMut for Conn {
+    fn deref_mut(&mut self) -> &mut SqliteConnection {
+        match self {
+            Conn::Pool(conn) => conn,
+            Conn::Tx(tx) => tx.as_mut().expect("the scope is still open"),
+        }
+    }
 }
 
 impl OpProjection {
     pub async fn new(pool: SqlitePool) -> anyhow::Result<Self> {
-        for sql in TABLES.into_iter().flatten() {
+        for sql in TABLES.into_iter().flatten().chain(scope::TABLES) {
             sqlx::query(*sql).execute(&pool).await?;
         }
 
-        let projection = Self { pool };
+        let projection = Self { db: Db::Pool(pool) };
         Ok(projection)
+    }
+
+    /// A connection for one statement. Never held across another call into
+    /// the projection: inside a [`Scope`] there is only the one.
+    async fn conn(&self) -> anyhow::Result<Conn> {
+        Ok(match &self.db {
+            Db::Pool(pool) => Conn::Pool(pool.acquire().await?),
+            Db::Tx(tx) => Conn::Tx(tx.clone().lock_owned().await),
+        })
     }
 }
 
@@ -130,7 +178,7 @@ mod tests {
         .bind(reference.hash_fn as u8)
         .bind(reference.digest.clone())
         .bind(seq as i64)
-        .execute(&db.pool)
+        .execute(&mut *db.conn().await.unwrap())
         .await
         .unwrap();
         reference
