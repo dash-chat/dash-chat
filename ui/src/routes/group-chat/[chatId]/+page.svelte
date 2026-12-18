@@ -6,12 +6,7 @@
 		useReactivePromises,
 	} from '$lib/stores/use-signal';
 	import { createInfiniteQuery, createQuery } from '@tanstack/svelte-query';
-	import {
-		type TimelineEvent,
-		groupInfoQuery,
-		timelineDays,
-		timelineQuery,
-	} from 'dash-chat-queries';
+	import { groupInfoQuery, timelineQuery } from 'dash-chat-queries';
 	import { getContext, setContext, untrack } from 'svelte';
 	import type { Action } from 'svelte/action';
 	import { goto } from '$app/navigation';
@@ -22,7 +17,6 @@
 		type ContactsStore,
 		type DeviceId,
 		type Hash,
-		type GroupControlEvent,
 		type GroupMemberWithProfile,
 		type Message,
 	} from 'dash-chat-stores';
@@ -73,8 +67,7 @@
 	const members = useReactivePromise(store.allMembers);
 	const messageListData = useReactivePromises(() => [
 		contactsStore.myDeviceId(),
-		store.messages.messages(),
-		store.controlEvents(),
+		store.groupedEvents(),
 		store.allMembers(),
 		store.messages.readOnly(),
 	]);
@@ -89,24 +82,24 @@
 
 	const timeline = createInfiniteQuery(() => timelineQuery(chatId));
 
-	function timelineEvents(
-		messages: Record<Hash, Message>,
-		controlEvents: Record<Hash, GroupControlEvent>,
-	): Array<TimelineEvent<ChatEvent>> {
-		return [
-			...Object.entries(messages).map(([hash, message]) => ({
-				hash,
-				event: { kind: 'message' as const, message },
-				timestamp: message.timestamp,
-				sender: message.author,
-			})),
-			...Object.entries(controlEvents).map(([hash, event]) => ({
-				hash,
-				event: { kind: 'control' as const, event },
-				timestamp: event.timestamp,
-				sender: undefined,
-			})),
-		];
+	type Days = Awaited<ReturnType<typeof store.groupedEvents>>;
+
+	function writtenAt(event: ChatEvent): number {
+		return event.kind === 'message'
+			? event.message.timestamp
+			: event.event.timestamp;
+	}
+
+	/** `days` without what was written before `from`. */
+	function loadedDays(days: Days, from: number): Days {
+		return days
+			.map(day => ({
+				...day,
+				eventsGroups: day.eventsGroups
+					.map(group => group.filter(([, event]) => writtenAt(event) >= from))
+					.filter(group => group.length > 0),
+			}))
+			.filter(day => day.eventsGroups.length > 0);
 	}
 
 	$effect.pre(() => {
@@ -254,12 +247,9 @@
 				data-testid="group-chat-messages"
 			>
 				{#await $readMessageHashes then readHashes}
-					{#await $messageListData then [myDeviceId, storeMessages, controlEvents, members, readOnly]}
+					{#await $messageListData then [myDeviceId, allDays, members, readOnly]}
 						{#if timeline.data !== undefined}
-							{@const messageGroupsInDays = timelineDays(
-								timelineEvents(storeMessages, controlEvents),
-								timeline.data,
-							)}
+							{@const messageGroupsInDays = loadedDays(allDays, timeline.data)}
 							{#if timeline.hasNextPage}
 								{#key timeline.data}
 									<div class="-mb-1" use:fetchOlderPageWhenSeen></div>
