@@ -26,8 +26,10 @@ pub(super) fn notification_avatar(
         Some(Profile {
             avatar: Some(photo),
             ..
-        }) if photo.starts_with("data:image/") => return (Some(photo), None),
-        Some(profile) => sender_letter_tile(profile.avatar.as_deref(), &profile.name),
+        }) if photo.starts_with("data:image/") => return (Some(photo.into_inner()), None),
+        Some(profile) => {
+            sender_letter_tile(profile.avatar.as_deref().map(String::as_str), &profile.name)
+        }
         None => None,
     };
     match tile {
@@ -81,9 +83,9 @@ mod tests {
 
     fn profile(name: &str, avatar: Option<&str>) -> Profile {
         Profile {
-            name: name.to_string(),
+            name: name.into(),
             surname: None,
-            avatar: avatar.map(str::to_string),
+            avatar: avatar.map(Into::into),
             about: None,
         }
     }

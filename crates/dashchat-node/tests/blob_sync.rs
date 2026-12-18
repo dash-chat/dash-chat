@@ -32,7 +32,7 @@ async fn media_blob_syncs_between_nodes() {
     let photo_bytes = rand::random::<[u8; 8192]>().to_vec();
     let media = OutgoingMedia::Photos {
         photos: vec![OutgoingPhoto {
-            data: photo_bytes.clone(),
+            data: photo_bytes.clone().into(),
             name: "pic.png".into(),
             mime_type: "image/png".into(),
             width: 640,
@@ -85,7 +85,7 @@ async fn media_blob_syncs_between_nodes() {
         panic!("expected a photo attachment");
     };
     assert_eq!(photos.len(), 1);
-    assert_eq!(photos[0].data, photo_bytes);
+    assert_eq!(*photos[0].data, photo_bytes);
 }
 
 /// A media op already in the store at startup must re-queue its blob for
@@ -125,7 +125,7 @@ async fn blob_fetch_pool_hydrates_stored_media_on_restart() {
     let photo_bytes = rand::random::<[u8; 8192]>().to_vec();
     let media = OutgoingMedia::Photos {
         photos: vec![OutgoingPhoto {
-            data: photo_bytes,
+            data: photo_bytes.into(),
             name: "pic.png".into(),
             mime_type: "image/png".into(),
             width: 640,
@@ -187,7 +187,7 @@ async fn blob_fetch_pool_hydrates_stored_media_on_restart() {
 fn photo(bytes: Vec<u8>) -> OutgoingMedia {
     OutgoingMedia::Photos {
         photos: vec![OutgoingPhoto {
-            data: bytes,
+            data: bytes.into(),
             name: "pic.png".into(),
             mime_type: "image/png".into(),
             width: 640,
@@ -249,7 +249,7 @@ async fn media_blob_is_stored_encrypted() {
     let OutgoingMedia::Photos { photos } = alice.load_media(meta).await.unwrap() else {
         panic!("expected a photo attachment");
     };
-    assert_eq!(photos[0].data, photo_bytes);
+    assert_eq!(*photos[0].data, photo_bytes);
 }
 
 /// The same media sent into two different chats is encrypted with each chat
@@ -307,6 +307,6 @@ async fn same_media_in_two_chats_gets_distinct_hashes() {
         let OutgoingMedia::Photos { photos } = alice.load_media(meta).await.unwrap() else {
             panic!("expected a photo attachment");
         };
-        assert_eq!(photos[0].data, photo_bytes);
+        assert_eq!(*photos[0].data, photo_bytes);
     }
 }
