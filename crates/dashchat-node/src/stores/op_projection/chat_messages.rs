@@ -89,7 +89,14 @@ impl OpProjection {
             .bind(DELETED_FOR_ME)
             .fetch_all(&mut *self.conn().await?)
             .await?;
-        let mut reactions = self.reactions(chat).await?;
+        // Only a group is ever left; what was written while we were out of
+        // it is not shown.
+        let membership = match chat {
+            ChatRef::Group(chat_id) => Some(self.my_membership(chat_id).await?),
+            ChatRef::Direct(_) => None,
+        };
+        let shows = |timestamp: u64| membership.as_ref().is_none_or(|m| m.shows(timestamp));
+        let mut reactions = self.reactions(chat, &shows).await?;
         let mut messages = rows
             .into_iter()
             .map(
@@ -113,7 +120,8 @@ impl OpProjection {
                     })
                 },
             )
-            .collect::<anyhow::Result<Vec<_>>>()?;
+            .collect::<anyhow::Result<Vec<MessageView>>>()?;
+        messages.retain(|message| shows(message.timestamp));
         let shown: BTreeSet<_> = messages
             .iter()
             .filter(|message| message.content.is_some())
@@ -124,6 +132,13 @@ impl OpProjection {
                 continue;
             };
             message.edits = self.edits_of(chat, &message.reference).await?;
+            // An edit hidden this way hides the ones made on top of it.
+            let visible = message
+                .edits
+                .iter()
+                .take_while(|edit| shows(edit.timestamp))
+                .count();
+            message.edits.truncate(visible);
             if let Some(reply) = &content.reply {
                 let replied_to = self.message_root(chat, reply).await?;
                 message.reply_to = Some(replied_to).filter(|root| shown.contains(root));
@@ -344,10 +359,11 @@ impl OpProjection {
     async fn reactions(
         &self,
         chat: ChatRef,
+        shows: &impl Fn(u64) -> bool,
     ) -> anyhow::Result<BTreeMap<(u8, Vec<u8>), BTreeMap<AgentId, String>>> {
         let (kind, key) = chat_key(chat);
-        let rows: Vec<(u8, Vec<u8>, DeviceId, Option<String>)> = sqlx::query_as(
-            "SELECT hash_fn, digest, author, emoji FROM chat_message_reactions
+        let rows: Vec<(u8, Vec<u8>, DeviceId, Option<String>, i64)> = sqlx::query_as(
+            "SELECT hash_fn, digest, author, emoji, timestamp FROM chat_message_reactions
              WHERE chat_kind = ? AND chat_key = ?
              ORDER BY timestamp",
         )
@@ -356,7 +372,10 @@ impl OpProjection {
         .fetch_all(&mut *self.conn().await?)
         .await?;
         let mut reactions: BTreeMap<_, BTreeMap<AgentId, String>> = BTreeMap::new();
-        for (hash_fn, digest, author, emoji) in rows {
+        for (hash_fn, digest, author, emoji, timestamp) in rows {
+            if !shows(timestamp as u64) {
+                continue;
+            }
             let Some(agent) = self.lookup_contact_by_device_id(author).await? else {
                 continue;
             };
@@ -398,5 +417,243 @@ impl OpProjection {
         .execute(&mut *self.conn().await?)
         .await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pretty_assertions::assert_eq;
+
+    use super::super::chat_message_edits::EditOp;
+    use super::super::tests::{device, projection};
+    use super::*;
+    use crate::{ChatId, EDIT_WINDOW_MICROS, EditError, HashFnId};
+
+    fn reference(n: u8) -> OpReference {
+        OpReference {
+            hash_fn: HashFnId::ContentV1,
+            digest: vec![n; 32],
+        }
+    }
+
+    fn direct() -> ChatRef {
+        ChatRef::Direct(device(9))
+    }
+
+    async fn message(db: &OpProjection, chat: ChatRef, n: u8, author: u8, timestamp: u64) {
+        let content = ChatMessageContent::text_only(format!("message {n}"));
+        db.add_message(
+            chat,
+            &reference(n),
+            Hash::digest([n]),
+            device(author),
+            timestamp,
+            &content,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn reply(db: &OpProjection, chat: ChatRef, n: u8, to: u8) {
+        let mut content = ChatMessageContent::text_only(format!("message {n}"));
+        content.reply = Some(reference(to));
+        db.add_message(
+            chat,
+            &reference(n),
+            Hash::digest([n]),
+            device(1),
+            500,
+            &content,
+            None,
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn edit(
+        db: &OpProjection,
+        chat: ChatRef,
+        n: u8,
+        target: u8,
+        editor: u8,
+        timestamp: u64,
+    ) -> bool {
+        let edit = EditOp {
+            reference: &reference(n),
+            target: &reference(target),
+            hash: Hash::digest([n]),
+            editor: device(editor),
+            timestamp,
+            text: format!("edit {n}"),
+        };
+        db.add_edit(chat, edit).await.unwrap()
+    }
+
+    async fn texts(db: &OpProjection, chat: ChatRef) -> Vec<String> {
+        db.messages(chat)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| match (m.edits.last(), m.content) {
+                (Some(edit), _) => edit.text.clone(),
+                (None, Some(content)) => content.message.into_inner(),
+                (None, None) => "deleted".to_string(),
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_group_hides_what_was_written_while_we_were_out() {
+        let db = projection().await;
+        let chat_id = ChatId::random();
+        let group = ChatRef::Group(chat_id);
+        for (n, timestamp) in [(1, 10), (2, 20), (3, 30)] {
+            message(&db, group, n, 1, timestamp).await;
+            message(&db, direct(), n, 1, timestamp).await;
+        }
+        assert_eq!(texts(&db, group).await.len(), 3);
+
+        for (n, timestamp, member) in [(1, 5, true), (2, 15, false), (3, 25, true)] {
+            db.record_my_membership(chat_id, Hash::digest([n]), timestamp, member)
+                .await
+                .unwrap();
+        }
+        assert_eq!(texts(&db, group).await, ["message 1", "message 3"]);
+        assert_eq!(texts(&db, direct()).await.len(), 3);
+
+        // An edit and a reaction made while we were out are hidden too.
+        assert!(edit(&db, group, 4, 1, 1, 16).await);
+        db.set_reaction(group, &reference(1), device(2), 17, Some("👍".into()))
+            .await
+            .unwrap();
+        let first = db.messages(group).await.unwrap().remove(0);
+        assert!(first.edits.is_empty());
+        assert!(first.reactions.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_edit_must_follow_the_rules() {
+        let db = projection().await;
+        let chat = direct();
+        message(&db, chat, 1, 1, 100).await;
+        let check = |target: u8, editor: u8, timestamp: u64| {
+            let db = &db;
+            async move {
+                db.check_edit(chat, &reference(target), device(editor), timestamp)
+                    .await
+                    .unwrap()
+                    .err()
+            }
+        };
+
+        assert_eq!(check(7, 1, 200).await, Some(EditError::TargetNotEditable));
+        assert_eq!(check(1, 2, 200).await, Some(EditError::NotAuthor));
+        assert_eq!(
+            check(1, 1, 101 + EDIT_WINDOW_MICROS).await,
+            Some(EditError::WindowExpired)
+        );
+        assert!(!edit(&db, chat, 2, 1, 2, 200).await);
+        assert!(edit(&db, chat, 2, 1, 1, 200).await);
+        // The same edit again is held already.
+        assert!(edit(&db, chat, 2, 1, 1, 200).await);
+
+        assert_eq!(check(1, 1, 300).await, Some(EditError::AlreadyEdited));
+        assert!(!edit(&db, chat, 3, 1, 1, 300).await);
+        assert!(edit(&db, chat, 3, 2, 1, 300).await);
+        // The window is measured from the message, not from the last edit.
+        assert_eq!(
+            check(3, 1, 101 + EDIT_WINDOW_MICROS).await,
+            Some(EditError::WindowExpired)
+        );
+        assert_eq!(texts(&db, chat).await, ["edit 3"]);
+
+        db.clear_message(chat, &reference(1)).await.unwrap();
+        assert_eq!(check(3, 1, 400).await, Some(EditError::TargetNotFound));
+    }
+
+    #[tokio::test]
+    async fn a_delete_must_cover_one_whole_message() {
+        let db = projection().await;
+        let chat = direct();
+        message(&db, chat, 1, 1, 100).await;
+        message(&db, chat, 5, 1, 100).await;
+        assert!(edit(&db, chat, 2, 1, 1, 200).await);
+        let check = |deleter: u8, timestamp: u64, targets: &[u8]| {
+            let db = &db;
+            let targets: BTreeSet<_> = targets.iter().map(|n| reference(*n)).collect();
+            async move {
+                db.check_delete(chat, device(deleter), timestamp, &targets)
+                    .await
+                    .unwrap()
+            }
+        };
+
+        assert_eq!(check(1, 300, &[7]).await, Err(DeleteError::TargetNotFound));
+        assert_eq!(check(1, 300, &[1]).await, Err(DeleteError::IncompleteChain));
+        assert_eq!(
+            check(1, 300, &[1, 5]).await,
+            Err(DeleteError::IncompleteChain)
+        );
+        assert_eq!(
+            check(1, 300, &[1, 2, 7]).await,
+            Err(DeleteError::IncompleteChain)
+        );
+        assert_eq!(check(2, 300, &[1, 2]).await, Err(DeleteError::NotAuthor));
+        assert_eq!(
+            check(1, 101 + DELETE_WINDOW_MICROS, &[1, 2]).await,
+            Err(DeleteError::WindowExpired)
+        );
+        assert_eq!(check(1, 300, &[1, 2]).await, Ok(true));
+
+        assert_eq!(
+            db.delete_targets(chat, &reference(1)).await.unwrap(),
+            Err(DeleteError::NotLatestEdit)
+        );
+        assert_eq!(
+            db.delete_targets(chat, &reference(2)).await.unwrap(),
+            Ok([reference(1), reference(2)].into())
+        );
+
+        db.clear_message(chat, &reference(1)).await.unwrap();
+        db.remove_edit(chat, &reference(2)).await.unwrap();
+        assert_eq!(check(1, 300, &[1, 2]).await, Ok(false));
+        assert_eq!(texts(&db, chat).await, ["deleted", "message 5"]);
+
+        db.hide_message(chat, &reference(5)).await.unwrap();
+        assert_eq!(check(1, 300, &[5]).await, Ok(false));
+        assert_eq!(check(2, 300, &[5]).await, Err(DeleteError::NotAuthor));
+        assert_eq!(texts(&db, chat).await, ["deleted"]);
+    }
+
+    #[tokio::test]
+    async fn a_reply_names_a_message_that_is_still_shown() {
+        let db = projection().await;
+        let chat = direct();
+        message(&db, chat, 1, 1, 100).await;
+        assert!(edit(&db, chat, 2, 1, 1, 200).await);
+        let check = |target: u8| {
+            let db = &db;
+            async move { db.check_reply(chat, &reference(target)).await.unwrap() }
+        };
+
+        assert_eq!(check(7).await, Err(ReplyError::TargetNotRepliable));
+        assert_eq!(check(1).await, Err(ReplyError::NotLatestEdit));
+        assert_eq!(check(2).await, Ok(()));
+
+        // A reply to an edit quotes the message the edit belongs to.
+        reply(&db, chat, 3, 2).await;
+        let replies = |db: &OpProjection| {
+            let db = db.clone();
+            async move {
+                let messages = db.messages(chat).await.unwrap();
+                messages.into_iter().map(|m| m.reply_to).collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(replies(&db).await, [None, Some(reference(1))]);
+
+        db.clear_message(chat, &reference(1)).await.unwrap();
+        assert_eq!(check(2).await, Err(ReplyError::TargetDeleted));
+        assert_eq!(replies(&db).await, [None, None]);
     }
 }

@@ -25,3 +25,17 @@ pub fn action_adds_member(action: &MembershipAction, device: DeviceId) -> bool {
         _ => false,
     }
 }
+
+/// Whether the action leaves `device` in the group, or `None` when it does
+/// not change that.
+pub fn membership_after(action: &MembershipAction, device: DeviceId) -> Option<bool> {
+    if action_adds_member(action, device) {
+        return Some(true);
+    }
+    match action {
+        GroupAction::Remove {
+            member: GroupMember::Individual(pk),
+        } if DeviceId::from(*pk) == device => Some(false),
+        _ => None,
+    }
+}

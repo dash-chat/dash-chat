@@ -254,6 +254,9 @@ impl Node {
                             .await;
                         }
                         Some(ProcessorEvent::GroupMembershipOp { topic, header }) => {
+                            if let Err(err) = node.record_my_membership(topic.into(), &header).await {
+                                error!(?err, "failed to record a membership change of ours");
+                            }
                             node.notify(SystemNotification::Membership { topic: topic.into(), header }.into());
                         }
                         Some(ProcessorEvent::SpaceMembersChanged { topic }) => {
@@ -279,6 +282,25 @@ impl Node {
 
             tracing::info!("stream processing loop finished");
         })
+    }
+
+    /// Keep when a group operation let this device into a chat or out of it:
+    /// the messages projection hides what was written while we were out.
+    async fn record_my_membership(&self, topic: TopicId, header: &Header) -> anyhow::Result<()> {
+        let Some(action) = crate::membership::membership_action(header) else {
+            return Ok(());
+        };
+        let Some(member) = crate::membership::membership_after(&action, self.device_id()) else {
+            return Ok(());
+        };
+        self.projection
+            .record_my_membership(
+                ChatId::from_topic_id(topic),
+                header.hash(),
+                header.extensions.timestamp().into(),
+                member,
+            )
+            .await
     }
 
     /// Process one received operation, resolve its `processed_tx` with the result, and acknowledge

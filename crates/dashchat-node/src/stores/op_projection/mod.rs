@@ -9,6 +9,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use crate::Payload;
 
 mod acks;
+mod chat_membership;
 mod chat_message_edits;
 mod chat_messages;
 mod contacts;
@@ -26,7 +27,8 @@ pub use scope::{EngineCommand, Outcome, Reduced, Scope};
 
 // TODO: rework this not as migrations, but as a single schema that, when changed,
 //       triggers a re-projection of the db.
-const TABLES: [&[&str]; 7] = [
+const TABLES: [&[&str]; 8] = [
+    chat_membership::TABLES,
     chat_message_edits::TABLES,
     chat_messages::TABLES,
     profiles::TABLES,
@@ -134,7 +136,7 @@ impl From<anyhow::Error> for ProjectionError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use pretty_assertions::assert_eq;
 
     use dashchat_utils::SeqNum;
@@ -152,7 +154,7 @@ mod tests {
         ))
     }
 
-    fn device(n: u8) -> DeviceId {
+    pub(in crate::stores::op_projection) fn device(n: u8) -> DeviceId {
         DeviceId::from(p2panda::SigningKey::from_bytes(&[n; 32]).verifying_key())
     }
 
@@ -185,7 +187,7 @@ mod tests {
         reference
     }
 
-    async fn projection() -> OpProjection {
+    pub(in crate::stores::op_projection) async fn projection() -> OpProjection {
         let dir = tempfile::tempdir().unwrap();
         let pool = create_sqlite_pool(
             dir.path().join("op_projection.db"),
