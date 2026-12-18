@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::blob_crypto::{BLOB_AUX_INFO, BlobDecryptIndex};
-use crate::blob_sync::{BlobFetchConfig, BlobFetchPool, BlobSync, SENTINEL_OP_HASH};
+use crate::blob_sync::{BlobFetchConfig, BlobFetchPool, BlobSync};
 use crate::compat::Capabilities;
 use crate::error::{
     AddContactError, AddContactResult, Error, RemoveGroupMemberError, ShutdownError,
@@ -48,7 +48,7 @@ use tokio::task::JoinHandle;
 
 use crate::OnlinePeers;
 use crate::chat::{
-    ChatMessageContent, ChatOp, ChatOpKind, EditCandidate, ReplyCandidate, ValidChatOps,
+    ChatMessageContent, ChatOp, ChatOpKind, EditCandidate, ValidChatOps,
     collect_deletable_edit_chain, resolve_message_root,
 };
 use crate::contact::{AddContactQrCode, InboxTopic};
@@ -60,7 +60,6 @@ use crate::{
     AgentId, AsBody, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupId,
     DeviceGroupPayload, DeviceId, DirectChatId, EditMessageError, MediaBundle, MediaMetadata,
     OutgoingFile, OutgoingMedia, PendingContactRequest, SealContext, SealError, Sealed,
-    SendMessageError,
 };
 use crate::{Cbor, NodeBlobSource};
 use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
@@ -883,7 +882,7 @@ impl Node {
     /// The node's blob sync, or an error when blob sync is disabled (the push
     /// extension never opens a blob store). Only the media send/serve paths —
     /// never reached by the extension — call this.
-    fn require_blob_sync(&self) -> Result<&BlobSync> {
+    pub(crate) fn require_blob_sync(&self) -> Result<&BlobSync> {
         self.blob_sync
             .as_ref()
             .ok_or_else(|| anyhow::anyhow!("media blob operations require blob sync enabled"))
@@ -1576,57 +1575,6 @@ impl Node {
         Ok(messages)
     }
 
-    /// Send a message to a chat, optionally with media and/or a previous message to reply to.
-    #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, fields(me = ?self.device_id().aliased())))]
-    pub async fn send_message(
-        &self,
-        topic: impl Into<ChatId>,
-        message: impl Into<String>,
-        media: Option<OutgoingMedia>,
-        reply: Option<Hash>,
-    ) -> Result<Header, SendMessageError> {
-        let chat_id = self.current_chat_id(topic.into()).await?;
-
-        if let Some(target) = reply {
-            let valid_ops = self.valid_chat_ops(chat_id).await?;
-            ReplyCandidate {
-                target,
-                self_hash: None,
-            }
-            .validate(&valid_ops)?;
-        }
-
-        let reply = match reply {
-            Some(target) => Some(self.op_reference(chat_id, target).await?),
-            None => None,
-        };
-
-        let meta = if let Some(media) = media {
-            Some(
-                self.store_media(chat_id.into(), SENTINEL_OP_HASH, media)
-                    .await?,
-            )
-        } else {
-            None
-        };
-        let lamport = self.next_lamport(chat_id).await?;
-        let message = ChatMessageContent::new(message, meta.clone(), reply, lamport);
-        let header = self.send_message_raw(chat_id, message).await?;
-        if let Some(bundle) = meta {
-            let topic_id: TopicId = chat_id.into();
-            for item in bundle.iter() {
-                if let Err(err) = self
-                    .require_blob_sync()?
-                    .retag_blob(topic_id, self.device_id(), header.hash(), item.hash())
-                    .await
-                {
-                    tracing::warn!(?err, "failed to retag blob after operation creation");
-                }
-            }
-        }
-        Ok(header)
-    }
-
     #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, fields(me = ?self.device_id().aliased())))]
     pub async fn send_message_raw(
         &self,
@@ -1648,7 +1596,7 @@ impl Node {
     /// monotonic per-topic maximum over every processed message — own and
     /// received alike — so the counter survives restarts and absorbs peers'
     /// counters without a log scan.
-    async fn next_lamport(&self, topic: ChatId) -> anyhow::Result<u64> {
+    pub(crate) async fn next_lamport(&self, topic: ChatId) -> anyhow::Result<u64> {
         Ok(self
             .projection
             .max_chat_lamport(topic.into())
@@ -3431,7 +3379,10 @@ mod blob_load_tests {
             }],
         };
         alice
-            .send_message(chat, "look at this", Some(photo), None)
+            .domain_api()
+            .chats(chat)
+            .messages()
+            .create("look at this", Some(photo), None)
             .await
             .unwrap();
         let hash = alice

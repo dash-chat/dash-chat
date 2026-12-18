@@ -71,7 +71,12 @@ async fn two_phones_become_contacts_and_chat(wifi: Wifi) -> anyhow::Result<()> {
         for (sender, receiver) in [(&alice, &bobbi), (&bobbi, &alice)] {
             let text = format!("round {round} from {sender:?}");
             let sent = Instant::now();
-            sender.send_message(chat, text.as_str(), None, None).await?;
+            sender
+                .domain_api()
+                .chats(chat)
+                .messages()
+                .create(text.as_str(), None, None)
+                .await?;
             receiver
                 .wait_for_message(chat, &text, DELIVERED_WITHIN)
                 .await?;
@@ -87,7 +92,10 @@ async fn a_photo_reaches_the_other_phone(wifi: Wifi) -> anyhow::Result<()> {
 
     let sent = Instant::now();
     alice
-        .send_message(chat, "look at this", Some(media::photo(PHOTO_BYTES)), None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("look at this", Some(media::photo(PHOTO_BYTES)), None)
         .await?;
     let photo = media::photo_hash(&media::sent_media(&alice, chat).await);
     media::wait_for_photo_message(&bobbi, chat).await;

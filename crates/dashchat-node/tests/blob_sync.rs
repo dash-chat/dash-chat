@@ -41,7 +41,10 @@ async fn media_blob_syncs_between_nodes() {
     };
 
     alice
-        .send_message(chat, "look at this", Some(media), None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("look at this", Some(media), None)
         .await
         .unwrap();
 
@@ -133,7 +136,10 @@ async fn blob_fetch_pool_hydrates_stored_media_on_restart() {
         }],
     };
     alice
-        .send_message(chat, "look at this", Some(media), None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("look at this", Some(media), None)
         .await
         .unwrap();
 
@@ -232,7 +238,10 @@ async fn media_blob_is_stored_encrypted() {
 
     let photo_bytes = rand::random::<[u8; 8192]>().to_vec();
     alice
-        .send_message(chat, "look at this", Some(photo(photo_bytes.clone())), None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("look at this", Some(photo(photo_bytes.clone())), None)
         .await
         .unwrap();
 
@@ -290,11 +299,17 @@ async fn same_media_in_two_chats_gets_distinct_hashes() {
 
     let photo_bytes = rand::random::<[u8; 8192]>().to_vec();
     alice
-        .send_message(chat_b, "for bobbi", Some(photo(photo_bytes.clone())), None)
+        .domain_api()
+        .chats(chat_b)
+        .messages()
+        .create("for bobbi", Some(photo(photo_bytes.clone())), None)
         .await
         .unwrap();
     alice
-        .send_message(chat_c, "for cammy", Some(photo(photo_bytes.clone())), None)
+        .domain_api()
+        .chats(chat_c)
+        .messages()
+        .create("for cammy", Some(photo(photo_bytes.clone())), None)
         .await
         .unwrap();
 

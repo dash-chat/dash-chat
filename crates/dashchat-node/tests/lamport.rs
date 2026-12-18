@@ -32,13 +32,22 @@ async fn replies_carry_higher_lamports_than_the_messages_they_answer() {
 
     let chat = alice.direct_chat_with(&bobbi).await;
 
-    alice.send_message(chat, "hello", None, None).await.unwrap();
+    alice
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("hello", None, None)
+        .await
+        .unwrap();
     poll.consistency([&alice, &bobbi], &[chat.into()])
         .await
         .unwrap();
 
     bobbi
-        .send_message(chat, "hi back", None, None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("hi back", None, None)
         .await
         .unwrap();
     poll.consistency([&alice, &bobbi], &[chat.into()])
@@ -46,7 +55,10 @@ async fn replies_carry_higher_lamports_than_the_messages_they_answer() {
         .unwrap();
 
     alice
-        .send_message(chat, "how are you", None, None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("how are you", None, None)
         .await
         .unwrap();
     poll.consistency([&alice, &bobbi], &[chat.into()])
@@ -110,9 +122,18 @@ async fn peers_out_of_range_lamport_does_not_advance_the_counter(lamport: u64) {
         .await
         .unwrap();
 
-    alice.send_message(chat, "first", None, None).await.unwrap();
     alice
-        .send_message(chat, "second", None, None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("first", None, None)
+        .await
+        .unwrap();
+    alice
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("second", None, None)
         .await
         .unwrap();
     poll.consistency([&alice, &bobbi], &[chat.into()])

@@ -35,6 +35,11 @@ pub struct TestNode {
 }
 
 impl TestNode {
+    /// The domain-oriented API entry point.
+    pub fn domain_api(&self) -> crate::domain_api::DomainApi<'_> {
+        self.node.domain_api()
+    }
+
     pub async fn new(config: impl Into<TestNodeConfig>, name: &str) -> Self {
         let config = config.into();
         let dir = tempfile::tempdir().unwrap();

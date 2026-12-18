@@ -555,7 +555,13 @@ mod tests {
             assert!(log.is_none(), "absent log from {from}: {log:?}");
         }
 
-        let message = alice.send_message(chat, "hello", None, None).await.unwrap();
+        let message = alice
+            .domain_api()
+            .chats(chat)
+            .messages()
+            .create("hello", None, None)
+            .await
+            .unwrap();
         let alice_log = Log::new(alice.device_id(), log_id);
         let served = async |from: SeqNum| {
             MailboxStore::get_log(&alice.op_store, &alice_log, &chat, from)
@@ -632,7 +638,10 @@ mod tests {
             }],
         };
         let message = alice
-            .send_message(chat, "look at this", Some(photo), None)
+            .domain_api()
+            .chats(chat)
+            .messages()
+            .create("look at this", Some(photo), None)
             .await
             .unwrap();
         let media_hash = alice
@@ -674,7 +683,13 @@ mod tests {
         let carol = TestNode::new(NodeConfig::testing().no_p2p(), "carol").await;
         let log_id = crate::topic::application_log_id(*chat);
 
-        let message = alice.send_message(chat, "hello", None, None).await.unwrap();
+        let message = alice
+            .domain_api()
+            .chats(chat)
+            .messages()
+            .create("hello", None, None)
+            .await
+            .unwrap();
         let hash = message.hash();
         let op = alice
             .op_store
@@ -708,7 +723,13 @@ mod tests {
         let (alice, _bobbi, chat) = contacts().await;
         let log_id = crate::topic::application_log_id(*chat);
 
-        let message = alice.send_message(chat, "hello", None, None).await.unwrap();
+        let message = alice
+            .domain_api()
+            .chats(chat)
+            .messages()
+            .create("hello", None, None)
+            .await
+            .unwrap();
         let original = alice
             .op_store
             .get_stored_operation(&message.hash())
@@ -740,7 +761,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn delete_body_drops_payload_keeps_header() {
         let (alice, _bobbi, chat) = contacts().await;
-        let message = alice.send_message(chat, "hello", None, None).await.unwrap();
+        let message = alice
+            .domain_api()
+            .chats(chat)
+            .messages()
+            .create("hello", None, None)
+            .await
+            .unwrap();
         let hash = message.hash();
         let stored = async || {
             alice
