@@ -48,7 +48,7 @@ use mailboxes_manager::Mailboxes;
 use tokio::task::JoinHandle;
 
 use crate::OnlinePeers;
-use crate::chat::{ChatMessageContent, ChatOp, ChatOpKind};
+use crate::chat::ChatMessageContent;
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
 use crate::payload::{ChatPayload, InboxPlaintext, Payload};
@@ -1763,6 +1763,7 @@ impl Node {
     /// The operation `reference` names in a chat, if we have processed one:
     /// the first of [`OpProjection::resolve_op_reference`] when it was
     /// published into the chat repeatedly.
+    #[cfg(any(test, feature = "testing"))]
     async fn resolve_op_reference(
         &self,
         chat_id: ChatId,
@@ -1799,16 +1800,6 @@ impl Node {
             None,
         )
         .await
-    }
-
-    /// The operation each reference recorded in a chat names, as
-    /// [`Self::resolve_op_reference`] resolves it.
-    async fn referenced_ops(&self, chat_id: ChatId) -> anyhow::Result<HashMap<OpReference, Hash>> {
-        let mut referenced = HashMap::new();
-        for (hash, reference) in self.projection.op_references(chat_id.into()).await? {
-            referenced.entry(reference).or_insert(hash);
-        }
-        Ok(referenced)
     }
 
     /// Publish an edit without validating it. For testing the receiving-side
@@ -3580,41 +3571,6 @@ mod forged_contact_request_tests {
                 .any(|inbox| inbox.topic == alice_inbox.topic)
         );
     }
-}
-
-fn chat_op(
-    referenced: &HashMap<OpReference, Hash>,
-    header: &Header,
-    payload: ChatPayload,
-) -> Option<ChatOp> {
-    Some(ChatOp {
-        author: DeviceId::from(header.verifying_key),
-        timestamp: header.extensions.timestamp().into(),
-        seq_num: header.seq_num,
-        kind: chat_op_kind(referenced, payload)?,
-    })
-}
-
-/// The facts validation needs about a chat payload, with the operations it
-/// refers to resolved through `referenced`. `None` for an edit or delete whose
-/// target we don't know: it can't be valid.
-fn chat_op_kind(
-    referenced: &HashMap<OpReference, Hash>,
-    payload: ChatPayload,
-) -> Option<ChatOpKind> {
-    Some(match payload {
-        ChatPayload::Message(m) => ChatOpKind::Message {
-            reply: m.reply().and_then(|target| referenced.get(target).copied()),
-        },
-        ChatPayload::EditMessage { target, .. } => ChatOpKind::Edit(*referenced.get(&target)?),
-        ChatPayload::DeleteMessage { targets } => ChatOpKind::Delete(
-            targets
-                .iter()
-                .map(|target| referenced.get(target).copied())
-                .collect::<Option<_>>()?,
-        ),
-        _ => ChatOpKind::Other,
-    })
 }
 
 fn space_group_id(topic: TopicId) -> p2panda::spaces::GroupId {
