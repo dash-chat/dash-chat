@@ -11,9 +11,9 @@ use tokio_stream::wrappers::WatchStream;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::AbortOnDropHandle;
 
-use crate::node::streams::{StreamsError, TopicStreams};
+use crate::node::streams::{P2panda, StreamsError};
 use crate::stores::OpProjection;
-use crate::{DeviceId, Payload, TopicId};
+use crate::{DeviceId, TopicId};
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const OFFLINE_AFTER: Duration = Duration::from_secs(12);
@@ -38,20 +38,16 @@ pub(crate) type PresenceStream = (
 pub struct OnlinePeers {
     me: DeviceId,
     projection: OpProjection,
-    streams: Arc<TopicStreams<Payload>>,
+    p2panda: Arc<P2panda>,
     presence_by_topic: Arc<Mutex<HashMap<TopicId, TopicPresence>>>,
 }
 
 impl OnlinePeers {
-    pub(crate) fn new(
-        me: DeviceId,
-        projection: OpProjection,
-        streams: Arc<TopicStreams<Payload>>,
-    ) -> Self {
+    pub(crate) fn new(me: DeviceId, projection: OpProjection, p2panda: Arc<P2panda>) -> Self {
         Self {
             me,
             projection,
-            streams,
+            p2panda,
             presence_by_topic: Default::default(),
         }
     }
@@ -92,7 +88,7 @@ impl OnlinePeers {
             .lock()
             .unwrap()
             .entry(topic)
-            .or_insert_with(|| TopicPresence::new(topic, self.streams.clone()))
+            .or_insert_with(|| TopicPresence::new(topic, self.p2panda.clone()))
             .clone()
     }
 }
@@ -100,7 +96,7 @@ impl OnlinePeers {
 #[derive(Clone)]
 struct TopicPresence {
     topic: TopicId,
-    streams: Arc<TopicStreams<Payload>>,
+    p2panda: Arc<P2panda>,
     peers: Arc<TopicPeers>,
     /// `Some` while we are present on the topic. Held across a leave until its `Bye` is out, so
     /// a join waits for it.
@@ -108,10 +104,10 @@ struct TopicPresence {
 }
 
 impl TopicPresence {
-    fn new(topic: TopicId, streams: Arc<TopicStreams<Payload>>) -> Self {
+    fn new(topic: TopicId, p2panda: Arc<P2panda>) -> Self {
         Self {
             topic,
-            streams,
+            p2panda,
             peers: Arc::new(TopicPeers::new()),
             task: Default::default(),
         }
@@ -122,7 +118,7 @@ impl TopicPresence {
     async fn join(&self, me: DeviceId, projection: OpProjection) -> Result<(), StreamsError> {
         let mut task = self.task.lock().await;
         if task.is_none() {
-            let stream = self.streams.ephemeral_stream(self.topic.into()).await?;
+            let stream = self.p2panda.ephemeral_stream(self.topic.into()).await?;
             *task = Some(PresenceTask::spawn(
                 me,
                 stream,

@@ -460,7 +460,7 @@ impl Node {
         // @TODO: I didn't look too closely into if these stores are needed yet. It's possible we
         // can reduce the need for these wrappers by either moving generally useful methods into
         // p2panda or finding alternative routes to achieve the same queries.
-        let op_store = OpStore::from_sqlite(store.clone(), streams.clone());
+        let op_store = OpStore::from_sqlite(store.clone(), streams.p2panda().clone());
 
         // === mailboxes === //
 
@@ -521,8 +521,11 @@ impl Node {
         // === node === //
 
         let (processor_cancel_tx, processor_cancel_rx) = mpsc::channel(1);
-        let online_peers =
-            OnlinePeers::new(node_keys.device_id(), projection.clone(), streams.clone());
+        let online_peers = OnlinePeers::new(
+            node_keys.device_id(),
+            projection.clone(),
+            streams.p2panda().clone(),
+        );
         let node = Self {
             online_peers,
             op_store,
@@ -876,7 +879,7 @@ impl Node {
             return Ok(());
         }
 
-        self.streams.register_peer_addr(addr).await?;
+        self.streams.p2panda().register_peer_addr(addr).await?;
         Ok(())
     }
 
@@ -1377,6 +1380,7 @@ impl Node {
         #[allow(deprecated)]
         let members = self
             .streams
+            .p2panda()
             .with_node(async |node| {
                 let manager = node.spaces_manager();
                 if !manager.has_group(group_id).await? {
@@ -1453,6 +1457,7 @@ impl Node {
     pub async fn keybundle(&self) -> anyhow::Result<p2panda::spaces::Member> {
         Ok(self
             .streams
+            .p2panda()
             .with_node(async |node| node.me().await)
             .await??)
     }
@@ -1461,6 +1466,7 @@ impl Node {
     pub async fn keybundle_of(&self, device_id: DeviceId) -> anyhow::Result<()> {
         let pending = self
             .streams
+            .p2panda()
             .with_node(async |node| node.member(*device_id))
             .await?;
         pending.registered().await?;
@@ -1469,6 +1475,7 @@ impl Node {
 
     pub async fn save_keybundle(&self, keybundle: p2panda::spaces::Member) -> anyhow::Result<()> {
         self.streams
+            .p2panda()
             .with_node(async |node| node.register_member(keybundle).await)
             .await??;
         Ok(())

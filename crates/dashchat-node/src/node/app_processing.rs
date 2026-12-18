@@ -850,6 +850,7 @@ impl Node {
 
         debug!(node_id = %node_id, "add bootstrap node");
         self.streams
+            .p2panda()
             .register_bootstrap(node_id, RELAY_URL.clone())
             .await?;
         Ok(())

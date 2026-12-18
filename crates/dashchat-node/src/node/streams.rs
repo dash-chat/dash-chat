@@ -179,15 +179,125 @@ pub enum ProcessorEvent<M> {
     },
 }
 
+/// The p2panda node behind every topic stream, and what it offers whatever a topic's
+/// operations carry.
+pub struct P2panda {
+    /// Taken by [`TopicStreams::shutdown`]: dropping it stops p2panda's network actors, which
+    /// share the operation store's pool.
+    node: tokio::sync::RwLock<Option<p2panda::Node>>,
+}
+
+impl P2panda {
+    #[deprecated = "direct p2panda node access is bad encapsulation for P2panda (private access is fine, public access needs to be removed)"]
+    pub(crate) async fn with_node<T>(
+        &self,
+        f: impl AsyncFnOnce(&p2panda::Node) -> T,
+    ) -> Result<T, StreamsError> {
+        let node = RwLockReadGuard::try_map(self.node.read().await, Option::as_ref)
+            .map_err(|_| StreamsError::ShutDown)?;
+        Ok(Box::pin(f(&node)).await)
+    }
+
+    /// Decrypt messages published into a space, with the secrets p2panda holds for it.
+    /// Works for a space we have left as well.
+    //
+    // TODO: once we have a projection of valid, processed operations that caches their plaintext,
+    // we can afford to decrypt one message at a time instead of in a batch, which simplifies
+    // the logic and types.
+    pub(crate) async fn decrypt_messages(
+        &self,
+        space: Topic,
+        messages: Vec<EncryptedMessage>,
+    ) -> anyhow::Result<Vec<Result<Vec<u8>, Unreadable>>> {
+        #[allow(deprecated)]
+        self.with_node(async |node| {
+            let manager = node.spaces_manager();
+            // A space's messages can reach us before the control messages that create it.
+            if !manager.has_space(space).await? {
+                return Ok(vec![Err(Unreadable::SecretMissing); messages.len()]);
+            }
+            let space = manager.space(space).created().await?;
+            let plaintexts = space
+                .with_secrets(|secrets| {
+                    messages
+                        .iter()
+                        .map(|message| message.decrypt(secrets))
+                        .collect()
+                })
+                .await?;
+            Ok(plaintexts)
+        })
+        .await?
+    }
+
+    /// Open an ephemeral (gossip-only) stream on a topic.
+    pub(crate) async fn ephemeral_stream<E>(
+        &self,
+        topic: Topic,
+    ) -> Result<(EphemeralStreamPublisher<E>, EphemeralStreamSubscription<E>), StreamsError>
+    where
+        E: Serialize + for<'a> Deserialize<'a>,
+    {
+        Ok(self
+            .with_node(async |node| node.ephemeral_stream(topic).await)
+            .await??)
+    }
+
+    pub(crate) async fn register_bootstrap(
+        &self,
+        node_id: NodeId,
+        relay_url: RelayUrl,
+    ) -> Result<(), StreamsError> {
+        // insert_node_addr replaces the whole entry, which would drop the LAN addresses of a peer
+        // we already know and leave it undialable while offline.
+        let addr = iroh::EndpointAddr::new(p2panda_net::utils::from_verifying_key(node_id))
+            .with_relay_url(relay_url);
+        let known = self
+            .with_node(async |node| node.node_addr_known(&addr).await)
+            .await??;
+        if known {
+            return Ok(());
+        }
+        self.with_node(async |node| node.insert_node_addr(addr).await)
+            .await??;
+        Ok(())
+    }
+
+    /// Insert (or refresh) a peer's dialing address in the p2panda address book.
+    ///
+    /// Always overwrites any existing entry: `insert_node_addr` replaces the
+    /// whole `NodeInfo`, resetting its metrics, so an entry marked "stale" by an
+    /// earlier failed dial — which `AddressBookDiscovery` then refuses to
+    /// resolve, leaving the peer undialable and, since the address book is
+    /// persisted, staying that way across restarts — is refreshed and becomes
+    /// dialable again. Callers only ever pass mailbox `/health` self-addresses
+    /// and addresses a user's opt-in local mailbox forwards, so there is no
+    /// untrusted address here to guard an existing entry against.
+    //
+    // KNOWN LIMITATION: a malicious client that registered this endpoint
+    // before p2panda discovered it via mDNS/gossip can continue to inject
+    // undialable addresses here (griefing). We cannot detect the upgrade
+    // from mailbox-discovered to node-discovered without a
+    // p2panda discovery hook;
+    // the iroh QUIC handshake prevents data from flowing to the wrong peer,
+    // so the worst case is wasted dial attempts.
+    pub(crate) async fn register_peer_addr(
+        &self,
+        addr: iroh::EndpointAddr,
+    ) -> Result<(), StreamsError> {
+        self.with_node(async |node| node.insert_node_addr(addr).await)
+            .await??;
+        Ok(())
+    }
+}
+
 /// Per-topic p2panda streams.
 ///
 /// This is a thin wrapper around the p2panda node API which holds all publish handles.
 /// Every subscription stream is merged into the [`Drain`], which is created at the same
 /// time as `Streams`.
 pub struct TopicStreams<M: Body> {
-    /// p2panda node. Taken by [`shutdown`](Self::shutdown): dropping it stops p2panda's
-    /// network actors, which share the operation store's pool.
-    node: tokio::sync::RwLock<Option<p2panda::Node>>,
+    p2panda: Arc<P2panda>,
 
     /// Prefix for each topic stream's ack cursor name. `None` uses p2panda's
     /// default per-topic cursor (`"{topic}"`);
@@ -280,7 +390,9 @@ impl<M: Body> TopicStreams<M> {
         };
 
         let streams = Self {
-            node: tokio::sync::RwLock::new(Some(node)),
+            p2panda: Arc::new(P2panda {
+                node: tokio::sync::RwLock::new(Some(node)),
+            }),
             stream_cursor_prefix,
             publishers: Default::default(),
             in_process: processed,
@@ -310,6 +422,7 @@ impl<M: Body> TopicStreams<M> {
     ) -> Result<(StreamPublisher<M>, StreamSubscription<M>), StreamsError> {
         let cursor_name = self.cursor_name(topic);
         Ok(self
+            .p2panda
             .with_node(async |node| {
                 node.stream_from(topic, StreamFrom::Frontier, cursor_name)
                     .await
@@ -317,14 +430,8 @@ impl<M: Body> TopicStreams<M> {
             .await??)
     }
 
-    #[deprecated = "direct p2panda node access is bad encapsulation for TopicStreams (private access is fine, public access needs to be removed)"]
-    pub(crate) async fn with_node<T>(
-        &self,
-        f: impl AsyncFnOnce(&p2panda::Node) -> T,
-    ) -> Result<T, StreamsError> {
-        let node = RwLockReadGuard::try_map(self.node.read().await, Option::as_ref)
-            .map_err(|_| StreamsError::ShutDown)?;
-        Ok(Box::pin(f(&node)).await)
+    pub(crate) fn p2panda(&self) -> &Arc<P2panda> {
+        &self.p2panda
     }
 
     fn ensure_node(&self) -> Result<(), StreamsError> {
@@ -353,6 +460,7 @@ impl<M: Body> TopicStreams<M> {
             StreamIntent::JoinSpace => {
                 let cursor_name = self.cursor_name(topic);
                 let (space, subscriber) = self
+                    .p2panda
                     .with_node(async |node| {
                         node.space_from(topic, StreamFrom::Frontier, cursor_name)
                             .await
@@ -390,6 +498,7 @@ impl<M: Body> TopicStreams<M> {
             return Err(StreamsError::ShutDown);
         }
         let (space, subscriber) = self
+            .p2panda
             .with_node(async |node| node.create_space().await)
             .await??;
         let (topic, space) = self.track_created_space(&mut pubs, space, subscriber)?;
@@ -405,6 +514,7 @@ impl<M: Body> TopicStreams<M> {
     ) -> Result<(Topic, Space<M>), StreamsError> {
         let mut pubs = self.publishers.lock().await;
         let (space, subscriber) = self
+            .p2panda
             .with_node(async |node| node.create_space_with_id(topic).await)
             .await??;
         self.track_created_space(&mut pubs, space, subscriber)
@@ -447,38 +557,6 @@ impl<M: Body> TopicStreams<M> {
     pub(crate) async fn unsubscribe(&self, topic: Topic) {
         self.publishers.lock().await.remove(&topic);
         let _ = self.send_to_drain(DrainCommand::Unsubscribe(topic));
-    }
-
-    /// Decrypt messages published into a space, with the secrets p2panda holds for it.
-    /// Works for a space we have left as well.
-    //
-    // TODO: once we have a projection of valid, processed operations that caches their plaintext,
-    // we can afford to decrypt one message at a time instead of in a batch, which simplifies
-    // the logic and types.
-    pub(crate) async fn decrypt_messages(
-        &self,
-        space: Topic,
-        messages: Vec<EncryptedMessage>,
-    ) -> anyhow::Result<Vec<Result<Vec<u8>, Unreadable>>> {
-        #[allow(deprecated)]
-        self.with_node(async |node| {
-            let manager = node.spaces_manager();
-            // A space's messages can reach us before the control messages that create it.
-            if !manager.has_space(space).await? {
-                return Ok(vec![Err(Unreadable::SecretMissing); messages.len()]);
-            }
-            let space = manager.space(space).created().await?;
-            let plaintexts = space
-                .with_secrets(|secrets| {
-                    messages
-                        .iter()
-                        .map(|message| message.decrypt(secrets))
-                        .collect()
-                })
-                .await?;
-            Ok(plaintexts)
-        })
-        .await?
     }
 
     pub(crate) async fn space(&self, topic: Topic) -> Result<Space<M>, StreamsError> {
@@ -623,66 +701,6 @@ impl<M: Body> TopicStreams<M> {
         }
     }
 
-    /// Open an ephemeral (gossip-only) stream on a topic.
-    pub(crate) async fn ephemeral_stream<E>(
-        &self,
-        topic: Topic,
-    ) -> Result<(EphemeralStreamPublisher<E>, EphemeralStreamSubscription<E>), StreamsError>
-    where
-        E: Serialize + for<'a> Deserialize<'a>,
-    {
-        Ok(self
-            .with_node(async |node| node.ephemeral_stream(topic).await)
-            .await??)
-    }
-
-    pub(crate) async fn register_bootstrap(
-        &self,
-        node_id: NodeId,
-        relay_url: RelayUrl,
-    ) -> Result<(), StreamsError> {
-        // insert_node_addr replaces the whole entry, which would drop the LAN addresses of a peer
-        // we already know and leave it undialable while offline.
-        let addr = iroh::EndpointAddr::new(p2panda_net::utils::from_verifying_key(node_id))
-            .with_relay_url(relay_url);
-        let known = self
-            .with_node(async |node| node.node_addr_known(&addr).await)
-            .await??;
-        if known {
-            return Ok(());
-        }
-        self.with_node(async |node| node.insert_node_addr(addr).await)
-            .await??;
-        Ok(())
-    }
-
-    /// Insert (or refresh) a peer's dialing address in the p2panda address book.
-    ///
-    /// Always overwrites any existing entry: `insert_node_addr` replaces the
-    /// whole `NodeInfo`, resetting its metrics, so an entry marked "stale" by an
-    /// earlier failed dial — which `AddressBookDiscovery` then refuses to
-    /// resolve, leaving the peer undialable and, since the address book is
-    /// persisted, staying that way across restarts — is refreshed and becomes
-    /// dialable again. Callers only ever pass mailbox `/health` self-addresses
-    /// and addresses a user's opt-in local mailbox forwards, so there is no
-    /// untrusted address here to guard an existing entry against.
-    //
-    // KNOWN LIMITATION: a malicious client that registered this endpoint
-    // before p2panda discovered it via mDNS/gossip can continue to inject
-    // undialable addresses here (griefing). We cannot detect the upgrade
-    // from mailbox-discovered to node-discovered without a
-    // p2panda discovery hook;
-    // the iroh QUIC handshake prevents data from flowing to the wrong peer,
-    // so the worst case is wasted dial attempts.
-    pub(crate) async fn register_peer_addr(
-        &self,
-        addr: iroh::EndpointAddr,
-    ) -> Result<(), StreamsError> {
-        self.with_node(async |node| node.insert_node_addr(addr).await)
-            .await??;
-        Ok(())
-    }
-
     /// Drop every publisher and the p2panda node, refuse to open any more streams, and fail
     /// every publish still awaiting processing. Still-parked imports are aborted when the
     /// [`Drain`] is dropped.
@@ -691,7 +709,7 @@ impl<M: Body> TopicStreams<M> {
         self.shut_down.store(true, Ordering::Release);
         publishers.clear();
         self.in_process.lock().unwrap().clear();
-        self.node.write().await.take();
+        self.p2panda.node.write().await.take();
     }
 }
 

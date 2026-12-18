@@ -15,7 +15,7 @@ use p2panda_store::SqliteStore;
 use p2panda_store::logs::LogStore;
 use p2panda_store::topics::TopicStore;
 
-use crate::node::streams::{EncryptedMessage, TopicStreams, Unreadable};
+use crate::node::streams::{EncryptedMessage, P2panda, Unreadable};
 use crate::{mailbox::MailboxOperation, topic::TopicId, *};
 
 /// The payload of an encrypted operation does not decrypt with the secret it names: the
@@ -52,17 +52,17 @@ pub struct OpStore {
     pub(crate) store: SqliteStore,
 
     /// Decrypts encrypted operations for reading.
-    streams: Arc<TopicStreams<Payload>>,
+    p2panda: Arc<P2panda>,
 
     #[cfg(feature = "testing")]
     pub processed_ops: Arc<RwLock<HashMap<TopicId, HashSet<Hash>>>>,
 }
 
 impl OpStore {
-    pub fn from_sqlite(store: SqliteStore, streams: Arc<TopicStreams<Payload>>) -> Self {
+    pub fn from_sqlite(store: SqliteStore, p2panda: Arc<P2panda>) -> Self {
         Self {
             store,
-            streams,
+            p2panda,
             #[cfg(feature = "testing")]
             processed_ops: Arc::new(RwLock::new(HashMap::new())),
         }
@@ -160,7 +160,7 @@ impl OpStore {
             .collect();
         for (space, messages) in by_space {
             let (indices, messages): (Vec<_>, Vec<_>) = messages.into_iter().unzip();
-            let plaintexts = self.streams.decrypt_messages(space, messages).await?;
+            let plaintexts = self.p2panda.decrypt_messages(space, messages).await?;
             for (index, plaintext) in indices.into_iter().zip(plaintexts) {
                 read[index].body = plaintext.map(|plaintext| Some(plaintext.into()));
             }
