@@ -1,15 +1,19 @@
 use std::collections::{BTreeMap, HashMap};
 
 use dashchat_node::{
-    stores::TombstoneReason, AckedOp, AgentId, ChatId, DeviceId, GroupInfo, Node, OutgoingMedia,
-    RemoveGroupMemberError,
+    stores::TombstoneReason, AckedOp, AgentId, ChatId, DeviceId, GroupInfo, MessageCursor,
+    MessagesPage, Node, OutgoingMedia, RemoveGroupMemberError,
 };
+use futures::Stream;
 use p2panda_auth::{Access, AccessLevel};
 use p2panda_core::Hash;
 use serde::{Deserialize, Serialize};
 use tauri::State;
+use tauri_plugin_subscriptions::subscription;
+use tokio_stream::wrappers::WatchStream;
 
 use crate::commands::logs::{simplify, SimplifiedOperation};
+use crate::node::node_slot::node_stream_values;
 use crate::node::{AppNodeManager, FrontendTopic};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -165,6 +169,39 @@ pub async fn get_message_acks(
         .delivered_acks(chat_id.into())
         .await
         .map_err(|err| format!("{err:?}"))
+}
+
+/// One page of the messages of a chat, as the node holds them: the `limit`
+/// latest ones before `before`, or the latest of all.
+#[tauri::command]
+pub async fn get_messages(
+    chat_id: FrontendTopic,
+    before: Option<MessageCursor>,
+    limit: u32,
+    app_node_manager: State<'_, AppNodeManager>,
+) -> Result<MessagesPage, String> {
+    let node = app_node_manager.get().await?;
+    node.messages_page(chat_id.0, before, limit)
+        .await
+        .map_err(|err| format!("Failed to get the messages: {err:?}"))
+}
+
+#[tauri::command]
+pub async fn get_unread_count(
+    chat_id: FrontendTopic,
+    app_node_manager: State<'_, AppNodeManager>,
+) -> Result<usize, String> {
+    let node = app_node_manager.get().await?;
+    node.unread_count(chat_id.0)
+        .await
+        .map_err(|err| format!("Failed to count the unread messages: {err:?}"))
+}
+
+/// A number that goes up each time `get_messages` may answer differently
+/// for the chat.
+#[subscription]
+pub fn subscribe_messages(chat_id: FrontendTopic) -> impl Stream<Item = u64> {
+    node_stream_values(move |node| WatchStream::new(node.subscribe_messages(chat_id.0)))
 }
 
 #[tauri::command]
