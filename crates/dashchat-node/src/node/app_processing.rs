@@ -14,7 +14,9 @@ use crate::Log;
 use crate::OpReference;
 use crate::node::publish::warn_if_slow;
 use crate::node::streams::{ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain};
-use crate::stores::{BadUseOfNode, EngineCommand, ProjectionError, SpaceType, TombstoneReason};
+use crate::stores::{
+    BadUseOfNode, EngineCommand, Outcome, ProjectionError, SpaceType, TombstoneReason,
+};
 use crate::topic::AutoRegisteredTopic;
 
 use super::*;
@@ -451,6 +453,11 @@ impl Node {
                 EngineCommand::AnswerCrossedRequests { peer } => {
                     self.answer_crossed_requests_with(peer).await?;
                 }
+                EngineCommand::MarkAckDirty { chat } => self.mark_ack_topic_dirty(chat),
+                EngineCommand::ReplayPreaccept { peer } => self.spawn_preaccept_replay(peer),
+                EngineCommand::CompleteAcceptedContact { peer } => {
+                    self.on_direct_chat_accepted(peer).await?;
+                }
                 EngineCommand::FetchMedia {
                     topic,
                     author,
@@ -589,17 +596,14 @@ impl Node {
                 BadUseOfNode::from(self.clone()),
             )
             .await;
-        match reduced {
-            // Continue processing.
-            Ok(events) => {
+        let outcome = match reduced {
+            Ok(reduced) => {
                 let commands = scope.commit().await?;
                 self.run_commands(commands).await?;
-                for event in events {
-                    if let SystemNotification::DirectChatAccepted { peer, .. } = &event {
-                        self.on_direct_chat_accepted(*peer).await?;
-                    }
+                for event in reduced.events {
                     self.notify_system_event(event).await?;
                 }
+                reduced.outcome
             }
 
             // Don't process but allow the log to proceed.
@@ -612,7 +616,7 @@ impl Node {
             Err(ProjectionError::Any(err)) => {
                 return Err(err);
             }
-        }
+        };
 
         // A preaccept operation is processed as the chat operation it carries,
         // in the direct chat it was written for.
@@ -621,84 +625,29 @@ impl Node {
             Some(op) => self.projection.current_chat_id(op.chat_id).await?.into(),
             None => operation.topic(),
         };
-        let preaccept_peer = preaccept.map(|op| op.peer);
         let preaccept_payload = preaccept.map(|op| Payload::Chat(op.payload.clone()));
-        let is_preaccept = preaccept_payload.is_some();
-
-        // If a receiver is processing this, the tombstone may have been processed prior,
-        // so we want to drop the payload now and not process it.
-        if self.enforce_tombstone(topic, operation.id()).await? {
-            // The payload is tombstoned, so we must not process it. Return early.
-            self.notify_header(topic, header).await?;
-            return Ok(());
-        }
-
         let hash = operation.id();
-        let author = DeviceId::from(operation.author());
         let payload = preaccept_payload.as_ref().unwrap_or(operation.message());
 
-        match &payload {
-            Payload::Chat(ChatPayload::Message(m)) => {
-                // Mirror the author-side reply validation, but only for
-                // observability: an invalid reply annotation is ignored at
-                // render time (the frontend applies the same rules), while the
-                // message carrying it is still processed and shown.
-                if let Some(reply) = m.reply() {
-                    let chat_id = ChatId::from_topic_id(topic);
-                    self.warn_if_reply_invalid(chat_id, hash, reply).await?;
-                }
+        match outcome {
+            Outcome::Applied => {}
+            // The frontend learns the operation exists, never its content.
+            Outcome::Tombstoned => {
+                self.notify_header(topic, header).await?;
+                return Ok(());
             }
-
-            Payload::Chat(ChatPayload::EditMessage { target, .. }) => {
-                // Mirror the author-side validation: an edit that breaks the
-                // linear-chain / authorship / window rules is ignored (not
-                // forwarded to the frontend) with a warning.
-                let chat_id = ChatId::from_topic_id(topic);
-                let Some(target) = self.resolve_op_reference(chat_id, target).await? else {
-                    warn!(op = ?hash.aliased(), "ignoring edit of an unknown message");
-                    return Ok(());
-                };
-                let valid_ops = self.valid_chat_ops(chat_id).await?;
-                let edit_ts: u64 = operation.processed().header().extensions.timestamp().into();
-                let candidate = EditCandidate {
-                    target,
-                    editor: author,
-                    timestamp: edit_ts,
-                    self_hash: Some(hash),
-                };
-                if let Err(err) = candidate.validate(&valid_ops) {
-                    warn!(?err, op = ?hash.aliased(), "ignoring invalid edit message");
-                    return Ok(());
-                }
-            }
-
-            Payload::Chat(ChatPayload::MessageAck { .. }) => {
-                // Already folded into the projection by `reduce`; deliberately
-                // never marks the topic dirty below, or two online peers would
-                // ack each other's acks forever.
-            }
-
-            _ => {
-                // Nothing to do.
-            }
+            Outcome::IgnoredEdit => return Ok(()),
         }
 
-        if let Payload::Chat(chat_payload) = &payload {
-            if !matches!(chat_payload, ChatPayload::MessageAck { .. })
-                && author != self.device_id()
-                && !is_preaccept
-            {
-                self.mark_ack_topic_dirty(ChatId::from_topic_id(topic));
-            }
-        }
-
-        // An operation written in a preaccept log may need replaying.
-        let replay_peer = match preaccept_peer {
-            Some(peer) => Some(peer),
-            None => self.replayed_message_author(topic, author).await?,
-        };
-        if let Some(peer) = replay_peer {
-            self.spawn_preaccept_replay(peer);
+        // Mirror the author-side reply validation, but only for
+        // observability: an invalid reply annotation is ignored at
+        // render time (the frontend applies the same rules), while the
+        // message carrying it is still processed and shown.
+        if let Payload::Chat(ChatPayload::Message(m)) = &payload
+            && let Some(reply) = m.reply()
+        {
+            let chat_id = ChatId::from_topic_id(topic);
+            self.warn_if_reply_invalid(chat_id, hash, reply).await?;
         }
 
         tracing::debug!(hash = ?hash.aliased(), "processed operation");
@@ -851,24 +800,6 @@ impl Node {
             }
         });
         Ok(())
-    }
-
-    /// The peer who wrote an operation in our direct chat with them, if
-    /// `topic` is one. It may be the last of their replayed preaccept
-    /// messages that we were waiting for.
-    async fn replayed_message_author(
-        &self,
-        topic: TopicId,
-        author: DeviceId,
-    ) -> anyhow::Result<Option<DeviceId>> {
-        if author == self.device_id() {
-            return Ok(None);
-        }
-        let peer = self
-            .projection
-            .direct_chat_peer(ChatId::from_topic_id(topic))
-            .await?;
-        Ok(peer.filter(|peer| *peer == author))
     }
 
     async fn notify_system_event(&self, event: SystemNotification) -> anyhow::Result<()> {

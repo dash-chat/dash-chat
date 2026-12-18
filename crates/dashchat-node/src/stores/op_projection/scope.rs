@@ -4,7 +4,7 @@ use p2panda::Hash;
 use tokio::sync::Mutex;
 
 use super::{Db, OpProjection};
-use crate::{ChatId, DeviceId, MediaBundle, TopicId};
+use crate::{ChatId, DeviceId, MediaBundle, SystemNotification, TopicId};
 
 /// Something a reducer asks the engine to do once the operation it is
 /// reducing is committed. Running one twice must do no harm: an operation
@@ -32,6 +32,30 @@ pub enum EngineCommand {
         op: Hash,
         media: MediaBundle,
     },
+    /// Have the message acknowledgement of `chat` published: it holds
+    /// something of someone else's that we have not acknowledged.
+    MarkAckDirty { chat: ChatId },
+    /// Publish into our direct chat with `peer` what we wrote for it before
+    /// it was accepted, if anything is left to publish.
+    ReplayPreaccept { peer: DeviceId },
+    /// Do what follows the contact request between us and `peer` being
+    /// accepted.
+    CompleteAcceptedContact { peer: DeviceId },
+}
+
+/// What became of an operation that was reduced without an error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Applied,
+    /// The operation is tombstoned: its body is to be dropped, not shown.
+    Tombstoned,
+    /// The operation is an edit that breaks the rules for edits.
+    IgnoredEdit,
+}
+
+pub struct Reduced {
+    pub events: Vec<SystemNotification>,
+    pub outcome: Outcome,
 }
 
 /// What a reducer works through while one operation is reduced: the

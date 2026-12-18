@@ -10,7 +10,8 @@ use p2panda::streams::ProcessedOperation;
 
 use super::chat_message_edits::EditOp;
 use super::{
-    BadUseOfNode, EngineCommand, OpProjection, ProjectionError, Scope, operation_timestamp,
+    BadUseOfNode, EngineCommand, OpProjection, Outcome, ProjectionError, Reduced, Scope,
+    operation_timestamp,
 };
 use crate::{
     AgentId, ChatId, ChatPayload, DeviceId, Payload, Profile, SystemNotification, TopicOp,
@@ -29,7 +30,7 @@ impl Scope {
         // XXX: once refined operation logs (e.g. `all_valid_ops`) are moved
         //      to the projection layer, this Node injection must be removed.
         node: BadUseOfNode,
-    ) -> Result<Vec<SystemNotification>, ProjectionError> {
+    ) -> Result<Reduced, ProjectionError> {
         let author = DeviceId::from(operation.author());
         // A preaccept operation is reduced as the chat operation it carries,
         // in the direct chat it was written for. It names that chat by a
@@ -92,18 +93,28 @@ impl Scope {
             }
         };
 
+        let mut outcome = Outcome::Applied;
+        if self.is_tombstoned(topic, operation.id()).await? {
+            outcome = Outcome::Tombstoned;
+            self.command(EngineCommand::EnforceTombstones {
+                topic,
+                hashes: [operation.id()].into(),
+            });
+        }
+        let tombstoned = outcome == Outcome::Tombstoned;
+
         if let Some(chat_payload) = chat_payload {
+            let chat_id = ChatId::from_topic_id(topic);
             if let ChatPayload::Message(message) = chat_payload {
                 self.record_chat_lamport(topic, message.lamport).await?;
                 // Nothing is fetched for someone whose request we have not
                 // accepted; the copy they publish into the space afterwards
                 // gets here again.
                 let from_stranger = preaccept.is_some() && author != my_device;
-                let tombstoned = self.is_tombstoned(topic, operation.id()).await?;
                 if let Some(reference) = &reference
                     && !tombstoned
                 {
-                    let chat = self.chat_ref(ChatId::from_topic_id(topic)).await?;
+                    let chat = self.chat_ref(chat_id).await?;
                     self.add_message(
                         chat,
                         reference,
@@ -127,9 +138,9 @@ impl Scope {
             }
             if let (ChatPayload::EditMessage { message, target }, Some(reference)) =
                 (chat_payload, &reference)
-                && !self.is_tombstoned(topic, operation.id()).await?
+                && !tombstoned
             {
-                let chat = self.chat_ref(ChatId::from_topic_id(topic)).await?;
+                let chat = self.chat_ref(chat_id).await?;
                 let edit = EditOp {
                     reference,
                     target,
@@ -138,7 +149,9 @@ impl Scope {
                     timestamp: operation_timestamp(operation),
                     text: message.clone().into_inner(),
                 };
-                self.add_edit(chat, edit).await?;
+                if !self.add_edit(chat, edit).await? {
+                    outcome = Outcome::IgnoredEdit;
+                }
             }
             // An ack names a position in the chat's own log, which a
             // preaccept operation only takes once it is republished there.
@@ -146,11 +159,33 @@ impl Scope {
                 let header = &operation.processed().header();
                 self.record_chat_log_head(topic, author, header.seq_num, header.hash())
                     .await?;
+                // An ack is never acknowledged, or two online peers would
+                // acknowledge each other's acks forever.
+                if outcome == Outcome::Applied && author != my_device {
+                    self.command(EngineCommand::MarkAckDirty { chat: chat_id });
+                }
+            }
+        }
+
+        if outcome == Outcome::Applied {
+            // An operation written in a preaccept log may need replaying, and
+            // one the peer wrote in our direct chat may be the last of theirs
+            // that we were waiting for.
+            let replay_peer = match preaccept {
+                Some(op) => Some(op.peer),
+                None if author == my_device => None,
+                None => self
+                    .direct_chat_peer(ChatId::from_topic_id(topic))
+                    .await?
+                    .filter(|peer| *peer == author),
+            };
+            if let Some(peer) = replay_peer {
+                self.command(EngineCommand::ReplayPreaccept { peer });
             }
         }
 
         events.extend(event);
-        Ok(events)
+        Ok(Reduced { events, outcome })
     }
 }
 

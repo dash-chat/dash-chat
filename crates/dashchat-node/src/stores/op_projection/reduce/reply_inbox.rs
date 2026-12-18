@@ -33,6 +33,7 @@ impl Scope {
                 .await?
         {
             events.push(self.accept_direct_chat(peer, accept.direct_chat_id).await?);
+            self.command(EngineCommand::CompleteAcceptedContact { peer });
         } else {
             tracing::warn!(
                 op = ?operation.id().aliased(),

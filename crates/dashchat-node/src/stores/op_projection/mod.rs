@@ -23,7 +23,7 @@ pub use chat_message_edits::EditView;
 pub use chat_messages::MessageView;
 pub use contacts::PreacceptLog;
 pub use messages::TombstoneReason;
-pub use scope::{EngineCommand, Scope};
+pub use scope::{EngineCommand, Outcome, Reduced, Scope};
 
 // TODO: rework this not as migrations, but as a single schema that, when changed,
 //       triggers a re-projection of the db.
