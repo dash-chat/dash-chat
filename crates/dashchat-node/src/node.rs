@@ -48,7 +48,7 @@ use mailboxes_manager::Mailboxes;
 use tokio::task::JoinHandle;
 
 use crate::OnlinePeers;
-use crate::chat::{ChatMessageContent, ChatOp, ChatOpKind, ReplyCandidate, ValidChatOps};
+use crate::chat::{ChatMessageContent, ChatOp, ChatOpKind};
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
 use crate::payload::{ChatPayload, InboxPlaintext, Payload};
@@ -1603,17 +1603,15 @@ impl Node {
     ) -> Result<Header, SendMessageError> {
         let chat_id = self.current_chat_id(topic.into()).await?;
 
-        if let Some(target) = reply {
-            let valid_ops = self.valid_chat_ops(chat_id).await?;
-            ReplyCandidate {
-                target,
-                self_hash: None,
-            }
-            .validate(&valid_ops)?;
-        }
-
         let reply = match reply {
-            Some(target) => Some(self.op_reference(chat_id, target).await?),
+            Some(target) => {
+                let Some(target) = self.recorded_op_reference(chat_id.into(), target).await? else {
+                    return Err(crate::chat::ReplyError::TargetNotFound.into());
+                };
+                let chat = self.projection.chat_ref(chat_id).await?;
+                self.projection.check_reply(chat, &target).await??;
+                Some(target)
+            }
             None => None,
         };
 
@@ -1928,130 +1926,60 @@ impl Node {
         Ok(header)
     }
 
-    /// Collect all chat operations in a topic, reduced to the fields edit
-    /// validation needs, keyed by operation hash.
-    //
-    // TODO: performance: this triggers a full log traversal on processing every
-    // edit operation. We can improve this by building up the parallel ChatOp list
-    // reduced state as part of the ACID refactors.
-    pub(crate) async fn valid_chat_ops(&self, topic: ChatId) -> anyhow::Result<ValidChatOps> {
-        let log_id = LogId::from(topic);
-        let authors = self.op_store.get_authors(log_id).await?;
-        let referenced = self.referenced_ops(topic).await?;
-
-        let mut ops = std::collections::HashMap::new();
-        for author in authors {
-            for op in self.op_store.get_log(&author, &log_id, None).await? {
-                let Ok(Some(body)) = &op.body else {
-                    continue;
-                };
-                let Ok(Payload::Chat(chat)) = Payload::try_from_body(body) else {
-                    continue;
-                };
-                if let Some(chat_op) = chat_op(&referenced, &op.header, chat) {
-                    ops.insert(op.header.hash(), chat_op);
-                }
-            }
-        }
-        for (header, chat) in self.preaccept_chat_ops(topic).await? {
-            let Some(chat) = chat else {
-                continue;
-            };
-            if let Some(chat_op) = chat_op(&referenced, &header, chat) {
-                ops.insert(header.hash(), chat_op);
-            }
-        }
-
-        let mut ops = ValidChatOps::new(ops);
-        ops.prune();
-        Ok(ops)
+    /// The first operation `reference` names in `topic`.
+    #[cfg(any(test, feature = "testing"))]
+    async fn first_op_named(&self, topic: ChatId, reference: &OpReference) -> anyhow::Result<Hash> {
+        self.resolve_op_reference(topic, reference)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("no operation is recorded for {reference:?}"))
     }
 
-    /// Return every edit operation in the topic that passes validation — i.e.
-    /// the edits a receiving node would honor rather than ignore. Mirrors the
-    /// rule applied in `process_app`, exposed for tests.
+    /// Every valid edit in the chat, from the messages model, exposed for tests.
     #[cfg(any(test, feature = "testing"))]
     pub async fn valid_edits(
         &self,
         topic: impl Into<ChatId>,
     ) -> anyhow::Result<Vec<crate::chat::ValidEdit>> {
-        let topic = topic.into();
-        let valid_ops = self.valid_chat_ops(topic).await?;
-        let log_id = LogId::from(topic);
-        let authors = self.op_store.get_authors(log_id).await?;
-
+        let topic = self.current_chat_id(topic.into()).await?;
+        let chat = self.projection.chat_ref(topic).await?;
         let mut edits = Vec::new();
-        for author in authors {
-            for op in self.op_store.get_log(&author, &log_id, None).await? {
-                let Ok(Some(body)) = &op.body else {
-                    continue;
-                };
-                let Ok(Payload::Chat(ChatPayload::EditMessage { message, .. })) =
-                    Payload::try_from_body(body)
-                else {
-                    continue;
-                };
-                let op_hash = op.header.hash();
-                if let Some(ChatOp {
-                    kind: ChatOpKind::Edit(target),
-                    ..
-                }) = valid_ops.get(&op_hash)
-                {
-                    edits.push(crate::chat::ValidEdit {
-                        op_hash,
-                        target: *target,
-                        text: message.into_inner(),
-                    });
-                }
+        for message in self.projection.messages(chat).await? {
+            let mut target = message.reference;
+            for edit in message.edits {
+                edits.push(crate::chat::ValidEdit {
+                    op_hash: edit.hash,
+                    target: self.first_op_named(topic, &target).await?,
+                    text: edit.text,
+                });
+                target = edit.reference;
             }
         }
-
         Ok(edits)
     }
 
-    /// Return every message in the topic carrying a reply annotation that
-    /// passes receiving-side validation — i.e. the replies an honest node
-    /// would render as quotes rather than ignore. Mirrors the rule applied in
-    /// `process_app`, exposed for tests.
+    /// Every message in the chat whose reply annotation is honoured, from
+    /// the messages model, exposed for tests.
     #[cfg(any(test, feature = "testing"))]
     pub async fn valid_replies(
         &self,
         topic: impl Into<ChatId>,
     ) -> anyhow::Result<Vec<crate::chat::ValidReply>> {
-        let topic = topic.into();
-        let valid_ops = self.valid_chat_ops(topic).await?;
-        let log_id = LogId::from(topic);
-        let authors = self.op_store.get_authors(log_id).await?;
-
+        let topic = self.current_chat_id(topic.into()).await?;
+        let chat = self.projection.chat_ref(topic).await?;
         let mut replies = Vec::new();
-        for author in authors {
-            for op in self.op_store.get_log(&author, &log_id, None).await? {
-                let Ok(Some(body)) = &op.body else {
-                    continue;
-                };
-                let Ok(Payload::Chat(ChatPayload::Message(message))) = Payload::try_from_body(body)
-                else {
-                    continue;
-                };
-                let op_hash = op.header.hash();
-                let Some(ChatOp {
-                    kind:
-                        ChatOpKind::Message {
-                            reply: Some(target),
-                        },
-                    ..
-                }) = valid_ops.get(&op_hash)
-                else {
-                    continue;
-                };
-                replies.push(crate::chat::ValidReply {
-                    op_hash,
-                    target: *target,
-                    text: message.message().to_string(),
-                });
-            }
+        for message in self.projection.messages(chat).await? {
+            let (Some(content), Some(_)) = (message.content, message.reply_to) else {
+                continue;
+            };
+            let Some(reply) = &content.reply else {
+                continue;
+            };
+            replies.push(crate::chat::ValidReply {
+                op_hash: message.hash,
+                target: self.first_op_named(topic, reply).await?,
+                text: content.message.into_inner(),
+            });
         }
-
         Ok(replies)
     }
 

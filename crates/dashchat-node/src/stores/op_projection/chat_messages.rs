@@ -4,9 +4,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{EditView, OpProjection};
+use p2panda::Hash;
+
+use super::{EditView, OpProjection, hash_from_db};
 use crate::{
     AgentId, ChatMessageContent, ChatRef, DELETE_WINDOW_MICROS, DeleteError, DeviceId, OpReference,
+    ReplyError,
 };
 
 pub(super) const TABLES: &[&str] = &[
@@ -20,6 +23,7 @@ pub(super) const TABLES: &[&str] = &[
         lamport INTEGER NOT NULL,
         content BLOB,
         state INTEGER NOT NULL DEFAULT 0,
+        op_hash BLOB NOT NULL,
         PRIMARY KEY (chat_kind, chat_key, hash_fn, digest)
     )",
     "CREATE TABLE IF NOT EXISTS chat_message_reactions (
@@ -40,6 +44,8 @@ pub(super) const TABLES: &[&str] = &[
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MessageView {
     pub reference: OpReference,
+    /// The operation the message was first seen in.
+    pub hash: Hash,
     pub author: DeviceId,
     pub timestamp: u64,
     pub lamport: u64,
@@ -49,6 +55,9 @@ pub struct MessageView {
     pub reactions: BTreeMap<AgentId, String>,
     /// The valid edits, oldest first: the last one holds the current text.
     pub edits: Vec<EditView>,
+    /// The message this one replies to, when that message is still shown
+    /// with its content.
+    pub reply_to: Option<OpReference>,
 }
 
 const LIVE: u8 = 0;
@@ -68,40 +77,56 @@ impl OpProjection {
     /// The messages of `chat`, by lamport, then timestamp, then author.
     pub async fn messages(&self, chat: ChatRef) -> anyhow::Result<Vec<MessageView>> {
         let (kind, key) = chat_key(chat);
-        let rows: Vec<(u8, Vec<u8>, DeviceId, i64, i64, Option<Vec<u8>>)> = sqlx::query_as(
-            "SELECT hash_fn, digest, author, timestamp, lamport, content FROM chat_messages
+        let rows: Vec<(u8, Vec<u8>, DeviceId, i64, i64, Option<Vec<u8>>, Vec<u8>)> =
+            sqlx::query_as(
+                "SELECT hash_fn, digest, author, timestamp, lamport, content, op_hash
+             FROM chat_messages
              WHERE chat_kind = ? AND chat_key = ? AND state != ?
              ORDER BY lamport, timestamp, author",
-        )
-        .bind(kind)
-        .bind(key)
-        .bind(DELETED_FOR_ME)
-        .fetch_all(&mut *self.conn().await?)
-        .await?;
+            )
+            .bind(kind)
+            .bind(key)
+            .bind(DELETED_FOR_ME)
+            .fetch_all(&mut *self.conn().await?)
+            .await?;
         let mut reactions = self.reactions(chat).await?;
         let mut messages = rows
             .into_iter()
-            .map(|(hash_fn, digest, author, timestamp, lamport, content)| {
-                let reactions = reactions.remove(&(hash_fn, digest.clone()));
-                Ok(MessageView {
-                    edits: Vec::new(),
-                    reactions: reactions.filter(|_| content.is_some()).unwrap_or_default(),
-                    reference: OpReference {
-                        hash_fn: serde_json::from_value(hash_fn.into())?,
-                        digest,
-                    },
-                    author,
-                    timestamp: timestamp as u64,
-                    lamport: lamport as u64,
-                    content: content
-                        .map(|content| p2panda_core::cbor::decode_cbor(&content[..]))
-                        .transpose()?,
-                })
-            })
+            .map(
+                |(hash_fn, digest, author, timestamp, lamport, content, op_hash)| {
+                    let reactions = reactions.remove(&(hash_fn, digest.clone()));
+                    Ok(MessageView {
+                        hash: hash_from_db(op_hash)?,
+                        reply_to: None,
+                        edits: Vec::new(),
+                        reactions: reactions.filter(|_| content.is_some()).unwrap_or_default(),
+                        reference: OpReference {
+                            hash_fn: serde_json::from_value(hash_fn.into())?,
+                            digest,
+                        },
+                        author,
+                        timestamp: timestamp as u64,
+                        lamport: lamport as u64,
+                        content: content
+                            .map(|content| p2panda_core::cbor::decode_cbor(&content[..]))
+                            .transpose()?,
+                    })
+                },
+            )
             .collect::<anyhow::Result<Vec<_>>>()?;
+        let shown: BTreeSet<_> = messages
+            .iter()
+            .filter(|message| message.content.is_some())
+            .map(|message| message.reference.clone())
+            .collect();
         for message in &mut messages {
-            if message.content.is_some() {
-                message.edits = self.edits_of(chat, &message.reference).await?;
+            let Some(content) = &message.content else {
+                continue;
+            };
+            message.edits = self.edits_of(chat, &message.reference).await?;
+            if let Some(reply) = &content.reply {
+                let replied_to = self.message_root(chat, reply).await?;
+                message.reply_to = Some(replied_to).filter(|root| shown.contains(root));
             }
         }
         Ok(messages)
@@ -112,6 +137,7 @@ impl OpProjection {
         &self,
         chat: ChatRef,
         reference: &OpReference,
+        hash: Hash,
         author: DeviceId,
         timestamp: u64,
         content: &ChatMessageContent,
@@ -119,8 +145,8 @@ impl OpProjection {
         let (kind, key) = chat_key(chat);
         sqlx::query(
             "INSERT OR IGNORE INTO chat_messages
-             (chat_kind, chat_key, hash_fn, digest, author, timestamp, lamport, content)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+             (chat_kind, chat_key, hash_fn, digest, author, timestamp, lamport, content, op_hash)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(kind)
         .bind(key)
@@ -130,6 +156,7 @@ impl OpProjection {
         .bind(timestamp as i64)
         .bind(content.lamport as i64)
         .bind(p2panda_core::cbor::encode_cbor(content)?)
+        .bind(hash.as_bytes().to_vec())
         .execute(&mut *self.conn().await?)
         .await?;
         Ok(())
@@ -245,6 +272,34 @@ impl OpProjection {
             return Ok(Err(DeleteError::WindowExpired));
         }
         Ok(Ok(true))
+    }
+
+    /// Check that a new message may reply to the message version `target`
+    /// names in `chat`: it is a message that is still shown with its
+    /// content, or a valid edit of one, and it is the latest version.
+    pub async fn check_reply(
+        &self,
+        chat: ChatRef,
+        target: &OpReference,
+    ) -> anyhow::Result<Result<(), ReplyError>> {
+        let (kind, key) = chat_key(chat);
+        let root = self.message_root(chat, target).await?;
+        let state: Option<(u8,)> = sqlx::query_as(
+            "SELECT state FROM chat_messages
+             WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
+        )
+        .bind(kind)
+        .bind(key)
+        .bind(root.hash_fn as u8)
+        .bind(&root.digest)
+        .fetch_optional(&mut *self.conn().await?)
+        .await?;
+        Ok(match state {
+            None => Err(ReplyError::TargetNotRepliable),
+            Some((state,)) if state != LIVE => Err(ReplyError::TargetDeleted),
+            Some(_) if self.is_edited(chat, target).await? => Err(ReplyError::NotLatestEdit),
+            Some(_) => Ok(()),
+        })
     }
 
     /// What a delete for everyone of the message version `target` names has

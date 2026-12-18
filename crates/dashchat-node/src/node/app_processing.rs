@@ -477,27 +477,6 @@ impl Node {
         Ok(())
     }
 
-    async fn warn_if_reply_invalid(
-        &self,
-        chat_id: ChatId,
-        hash: Hash,
-        reply: &OpReference,
-    ) -> anyhow::Result<()> {
-        let Some(target) = self.resolve_op_reference(chat_id, reply).await? else {
-            warn!(op = ?hash.aliased(), "message replies to an unknown message");
-            return Ok(());
-        };
-        let valid_ops = self.valid_chat_ops(chat_id).await?;
-        let candidate = crate::chat::ReplyCandidate {
-            target,
-            self_hash: Some(hash),
-        };
-        if let Err(err) = candidate.validate(&valid_ops) {
-            warn!(?err, op = ?hash.aliased(), "message carries an invalid reply annotation");
-        }
-        Ok(())
-    }
-
     /// Filter out operations whose payloads are not able to be deleted.
     pub(crate) fn is_tombstoneable(payload: &Payload) -> bool {
         matches!(
@@ -634,17 +613,6 @@ impl Node {
                 return Ok(());
             }
             Outcome::IgnoredEdit => return Ok(()),
-        }
-
-        // Mirror the author-side reply validation, but only for
-        // observability: an invalid reply annotation is ignored at
-        // render time (the frontend applies the same rules), while the
-        // message carrying it is still processed and shown.
-        if let Payload::Chat(ChatPayload::Message(m)) = &payload
-            && let Some(reply) = m.reply()
-        {
-            let chat_id = ChatId::from_topic_id(topic);
-            self.warn_if_reply_invalid(chat_id, hash, reply).await?;
         }
 
         tracing::debug!(hash = ?hash.aliased(), "processed operation");

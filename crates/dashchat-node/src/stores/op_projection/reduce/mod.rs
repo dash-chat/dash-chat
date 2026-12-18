@@ -114,6 +114,7 @@ impl Scope {
                     self.add_message(
                         chat,
                         reference,
+                        operation.id(),
                         author,
                         operation_timestamp(operation),
                         message,
