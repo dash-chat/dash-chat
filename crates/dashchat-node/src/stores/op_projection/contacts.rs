@@ -1,8 +1,7 @@
-use p2panda::streams::ProcessedOperation;
 use std::collections::HashMap;
 
 use super::{OpProjection, ProjectionError};
-use crate::{ChatId, ChatRef, DeviceId, Payload, SystemNotification, Topic, TopicId};
+use crate::{ChatId, ChatRef, DeviceId, SystemNotification, Topic, TopicId};
 
 pub(super) struct ContactRequestRecord {
     pub(super) requested_at: i64,
@@ -212,7 +211,7 @@ impl OpProjection {
         my_device: DeviceId,
         inbox: TopicId,
         author: DeviceId,
-        op: &crate::node::PreacceptOp,
+        op: &crate::PreacceptOp,
     ) -> Result<(), ProjectionError> {
         let recipient = if author == my_device {
             op.peer
@@ -394,20 +393,6 @@ impl OpProjection {
             .await?
             .is_some_and(|later| later.requested_at > request.expires_at);
         Ok((!replaced).then_some(request))
-    }
-
-    /// A contact request and its acceptance only count in the log of an
-    /// inbox topic they are published in, never as a message of some chat.
-    pub(super) fn enforce_contact_requests_log(
-        operation: &ProcessedOperation<Payload>,
-    ) -> Result<(), ProjectionError> {
-        let log_id = operation.processed().header().extensions.log_id();
-        if log_id != crate::topic::contact_requests_log_id(operation.topic()) {
-            return Err(ProjectionError::invalid(
-                "contact request outside the contact requests log",
-            ));
-        }
-        Ok(())
     }
 
     /// Whether we may still accept the contact request `peer` sent us.

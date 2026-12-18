@@ -1,19 +1,7 @@
-use p2panda::streams::ProcessedOperation;
-
+use crate::PreacceptOp;
 use crate::stores::PreacceptLog;
 
 use super::*;
-
-/// A chat operation read from a preaccept log.
-pub(crate) struct PreacceptOp {
-    /// The id the direct chat goes by until its request is accepted.
-    pub chat_id: ChatId,
-    /// The other party of the direct chat.
-    pub peer: DeviceId,
-    pub payload: ChatPayload,
-    /// `payload` as its author encoded it, wrapped in [`Payload::Chat`].
-    pub plaintext: Vec<u8>,
-}
 
 impl Node {
     /// Publish a chat operation: into the chat's space or, in a direct chat
@@ -72,26 +60,9 @@ impl Node {
         self.publish_to_path(inbox, &log.path(), sealed).await
     }
 
-    /// The chat operation `operation` carries, if it sits in a preaccept log
-    /// between us and someone else.
-    pub(crate) async fn preaccept_op(
-        &self,
-        operation: &ProcessedOperation<Payload>,
-    ) -> anyhow::Result<Option<PreacceptOp>> {
-        let Payload::Inbox(sealed) = operation.message() else {
-            return Ok(None);
-        };
-        let header = operation.processed().header();
-        self.open_preaccept(
-            operation.topic(),
-            DeviceId::from(operation.author()),
-            header.extensions.log_id().into(),
-            sealed,
-        )
-        .await
-    }
-
-    async fn open_preaccept(
+    /// The chat operation an inbox message carries, if it sits in a
+    /// preaccept log between us and someone else.
+    pub(super) async fn open_preaccept(
         &self,
         topic: TopicId,
         author: DeviceId,

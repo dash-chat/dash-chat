@@ -230,8 +230,10 @@ impl OpProjection {
         Ok(row.is_some())
     }
 
-    pub(super) fn enforce_lamport_bound(payload: &Payload) -> Result<(), ProjectionError> {
-        if let Payload::Chat(ChatPayload::Message(message)) = payload
+    pub(super) fn enforce_lamport_bound(
+        payload: Option<&ChatPayload>,
+    ) -> Result<(), ProjectionError> {
+        if let Some(ChatPayload::Message(message)) = payload
             && message.lamport >= MAX_LAMPORT
         {
             return Err(ProjectionError::invalid(format!(
