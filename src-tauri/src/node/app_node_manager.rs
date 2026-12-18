@@ -2,7 +2,9 @@ use std::path::PathBuf;
 #[cfg(mobile)]
 use std::sync::Arc;
 
-use dashchat_node::{Node, Notification, OpNotification, SystemNotification, TopicId};
+use dashchat_node::{
+    ChatId, ChatPayload, Node, Notification, OpNotification, Payload, SystemNotification, TopicId,
+};
 use p2panda_core::{cbor::encode_cbor, Body};
 use sqlite_gate::SqliteGate;
 use tauri::{AppHandle, Emitter};
@@ -209,6 +211,13 @@ async fn notification_loop(
 
                 if let Err(err) = app_handle.emit("p2panda://new-operation", simplified_operation) {
                     log::error!("Failed to emit operation: {err:?}");
+                }
+
+                if let Some(Payload::Chat(ChatPayload::GroupInfo(_))) = &n.payload {
+                    let chat_id = ChatId::from_topic_id(n.topic);
+                    if let Err(err) = app_handle.emit("dashchat://update/group-info", chat_id) {
+                        log::error!("Failed to emit group info update: {err:?}");
+                    }
                 }
 
                 crate::notifications::show_sync_notification(&app_handle, &n).await;

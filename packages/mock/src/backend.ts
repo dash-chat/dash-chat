@@ -9,6 +9,7 @@ import {
 	type DeviceGroupPayload,
 	type DeviceId,
 	type GroupAction,
+	type GroupInfo,
 	type GroupMember,
 	type GroupsArgs,
 	type Hash,
@@ -258,6 +259,9 @@ export class MockBackend {
 		);
 		this.outbox.event('p2panda://new-operation', operation);
 		this.emitTombstonesOf(operation);
+		if (body?.type === 'Chat' && body.payload.type === 'GroupInfo') {
+			this.outbox.event('dashchat://update/group-info', topic);
+		}
 		this.feedStreams();
 		return operation.hash;
 	}
@@ -662,6 +666,14 @@ export class MockBackend {
 				return [
 					...(this.controlLogs.get(args.chatId as ChatId)?.values() ?? []),
 				].flat();
+			case 'get_group_info':
+				return this.groupInfo(args.chatId as ChatId);
+			case 'set_group_info':
+				this.writeToChat(args.chatId as ChatId, {
+					type: 'GroupInfo',
+					payload: args.info as GroupInfo,
+				});
+				return undefined;
 
 			case 'send_message':
 				return this.writeToChat(args.chatId as ChatId, {
@@ -754,6 +766,28 @@ export class MockBackend {
 
 	private operationsOf(topic: TopicId): Operation[] {
 		return [...(this.logs.get(topic)?.values() ?? [])].flat();
+	}
+
+	private groupInfo(chatId: ChatId): GroupInfo | null {
+		let latest:
+			| { info: GroupInfo; timestamp: number; seqNum: number }
+			| undefined;
+		for (const { body, header } of this.operationsOf(chatId)) {
+			if (body?.type !== 'Chat' || body.payload.type !== 'GroupInfo') continue;
+			if (
+				latest === undefined ||
+				header.timestamp > latest.timestamp ||
+				(header.timestamp === latest.timestamp &&
+					header.seq_num > latest.seqNum)
+			) {
+				latest = {
+					info: body.payload.payload,
+					timestamp: header.timestamp,
+					seqNum: header.seq_num,
+				};
+			}
+		}
+		return latest?.info ?? null;
 	}
 
 	private writeToChat(chatId: ChatId, payload: ChatPayload): Hash {

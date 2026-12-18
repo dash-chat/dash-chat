@@ -163,6 +163,22 @@ importers:
         specifier: ^5.9.3
         version: 5.9.3
 
+  packages/queries:
+    dependencies:
+      '@tanstack/svelte-query':
+        specifier: ^6.4.10
+        version: 6.4.10(svelte@5.57.2(@typescript-eslint/types@8.45.0))
+      '@tauri-apps/api':
+        specifier: ^2.12.4
+        version: 2.12.4
+      dash-chat-stores:
+        specifier: workspace:*
+        version: link:../stores
+    devDependencies:
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
   packages/stores:
     dependencies:
       '@tauri-apps/api':
@@ -229,6 +245,9 @@ importers:
       '@saurl/tauri-plugin-safe-area-insets-css-api':
         specifier: ^0.1.0
         version: 0.1.0
+      '@tanstack/svelte-query':
+        specifier: ^6.4.10
+        version: 6.4.10(svelte@5.57.2(@typescript-eslint/types@8.45.0))
       '@tauri-apps/api':
         specifier: ^2.12.4
         version: 2.12.4
@@ -271,6 +290,9 @@ importers:
       dash-chat-mock:
         specifier: workspace:*
         version: link:../packages/mock
+      dash-chat-queries:
+        specifier: workspace:*
+        version: link:../packages/queries
       dash-chat-stores:
         specifier: workspace:*
         version: link:../packages/stores
@@ -1886,6 +1908,14 @@ packages:
     resolution: {integrity: sha512-yYU8cogLeSh/ms2jh8Fj7jaba/EWa7Ja6GoUqYZaraEuCI5YS6ms6ObZgjjedm+jm6XZjdNRWBpPP6Z86oOxcw==}
     peerDependencies:
       vite: ^5.2.0 || ^6 || ^7 || ^8
+
+  '@tanstack/query-core@5.108.7':
+    resolution: {integrity: sha512-xtKF9iDnfshAv9PCytGLAjt7CmZASPhDLa+7CacrrvvAo4ZEMyIlYxM0hcXHsWjoMzbLuPlqcgungQibpaDsyA==}
+
+  '@tanstack/svelte-query@6.4.10':
+    resolution: {integrity: sha512-XzbU1TD1MNK6uee2/QmxbI+TFQAJhICqhSMzUnB5gXVwCmneuaa1LO8EQTzEF5HYNjAdpdkOlzFaw9giTtDB6Q==}
+    peerDependencies:
+      svelte: ^5.25.0
 
   '@tauri-apps/api@2.11.0':
     resolution: {integrity: sha512-7CinYODhky9lmO23xHnUFv0Xt43fbtWMyxZcLcRBlFkcgXKuEirBvHpmtJ89YMhyeGcq20Wuc47Fa4XjyniywA==}
@@ -7376,6 +7406,13 @@ snapshots:
       '@tailwindcss/oxide': 4.3.3
       tailwindcss: 4.3.3
       vite: 8.3.4(@types/node@24.10.0)(esbuild@0.27.3)(jiti@2.7.0)(tsx@4.21.0)(yaml@2.9.0)
+
+  '@tanstack/query-core@5.108.7': {}
+
+  '@tanstack/svelte-query@6.4.10(svelte@5.57.2(@typescript-eslint/types@8.45.0))':
+    dependencies:
+      '@tanstack/query-core': 5.108.7
+      svelte: 5.57.2(@typescript-eslint/types@8.45.0)
 
   '@tauri-apps/api@2.11.0': {}
 

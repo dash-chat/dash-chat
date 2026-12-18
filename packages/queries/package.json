@@ -1,0 +1,21 @@
+{
+	"name": "dash-chat-queries",
+	"version": "0.0.1",
+	"type": "module",
+	"description": "What the app reads from its backend as a TanStack Query cache: query and mutation options, and the backend events that keep them current",
+	"scripts": {
+		"format": "prettier --write 'src/**/*.ts'",
+		"check": "tsc --noEmit && prettier --check 'src/**/*.ts'"
+	},
+	"dependencies": {
+		"@tanstack/svelte-query": "^6.4.10",
+		"@tauri-apps/api": "^2.12.4",
+		"dash-chat-stores": "workspace:*"
+	},
+	"devDependencies": {
+		"typescript": "^5.9.3"
+	},
+	"exports": {
+		".": "./src/index.ts"
+	}
+}
