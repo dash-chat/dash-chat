@@ -590,11 +590,6 @@ impl LocalStore {
         Ok(row.is_some())
     }
 
-    pub async fn is_known_inbox_topic(&self, topic: TopicId) -> anyhow::Result<bool> {
-        let topic_type = self.topic_type(topic).await?;
-        Ok(topic_type.is_some_and(|topic_type| topic_type.as_space().is_none()))
-    }
-
     pub async fn get_reply_inbox_expected_ack_author(
         &self,
         topic: TopicId,
