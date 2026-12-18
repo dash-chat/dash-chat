@@ -103,11 +103,15 @@ type MessageRow = (
     Option<i64>,
 );
 
-const LIVE: u8 = 0;
-const DELETED_FOR_EVERYONE: u8 = 1;
-/// Kept, without its content, so that what names the message later can
-/// still be checked against it. Never shown.
-const DELETED_FOR_ME: u8 = 2;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
+#[repr(i64)]
+enum MessageState {
+    Live = 0,
+    DeletedForEveryone = 1,
+    /// Kept, without its content, so that what names the message later can
+    /// still be checked against it. Never shown.
+    DeletedForMe = 2,
+}
 
 pub(super) fn chat_key(chat: ChatRef) -> (u8, Vec<u8>) {
     match chat {
@@ -143,7 +147,7 @@ impl OpProjection {
         )
         .bind(kind)
         .bind(key)
-        .bind(DELETED_FOR_ME)
+        .bind(MessageState::DeletedForMe)
         .bind(before.map(|before| before.lamport as i64))
         .bind(before.map(|before| before.lamport as i64))
         .bind(before.map(|before| before.timestamp as i64))
@@ -234,7 +238,7 @@ impl OpProjection {
         shows: &impl Fn(u64) -> bool,
     ) -> anyhow::Result<bool> {
         let (kind, key) = chat_key(chat);
-        let row: Option<(u8, i64)> = sqlx::query_as(
+        let row: Option<(MessageState, i64)> = sqlx::query_as(
             "SELECT state, timestamp FROM chat_messages
              WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
         )
@@ -244,7 +248,7 @@ impl OpProjection {
         .bind(&reference.digest)
         .fetch_optional(&mut *self.conn().await?)
         .await?;
-        Ok(matches!(row, Some((LIVE, timestamp)) if shows(timestamp as u64)))
+        Ok(matches!(row, Some((MessageState::Live, timestamp)) if shows(timestamp as u64)))
     }
 
     /// Where the message `reference` names sits in its author's log of the
@@ -335,9 +339,9 @@ impl OpProjection {
     ) -> anyhow::Result<()> {
         let (kind, key) = chat_key(chat);
         let state = match deleted {
-            None => LIVE,
-            Some(TombstoneReason::DeletedForEveryone) => DELETED_FOR_EVERYONE,
-            Some(TombstoneReason::DeletedForMe) => DELETED_FOR_ME,
+            None => MessageState::Live,
+            Some(TombstoneReason::DeletedForEveryone) => MessageState::DeletedForEveryone,
+            Some(TombstoneReason::DeletedForMe) => MessageState::DeletedForMe,
         };
         let stored = match deleted {
             None => Some(p2panda_core::cbor::encode_cbor(content)?),
@@ -376,12 +380,12 @@ impl OpProjection {
             "UPDATE chat_messages SET content = NULL, state = ?
              WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ? AND state = ?",
         )
-        .bind(DELETED_FOR_EVERYONE)
+        .bind(MessageState::DeletedForEveryone)
         .bind(kind)
         .bind(key)
         .bind(reference.hash_fn as u8)
         .bind(&reference.digest)
-        .bind(LIVE)
+        .bind(MessageState::Live)
         .execute(&mut *self.conn().await?)
         .await?;
         Ok(())
@@ -400,7 +404,7 @@ impl OpProjection {
             "UPDATE chat_messages SET content = NULL, state = ?
              WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
         )
-        .bind(DELETED_FOR_ME)
+        .bind(MessageState::DeletedForMe)
         .bind(kind)
         .bind(key.clone())
         .bind(reference.hash_fn as u8)
@@ -436,7 +440,7 @@ impl OpProjection {
         let (kind, key) = chat_key(chat);
         let mut found = None;
         for target in targets {
-            let row: Option<(DeviceId, i64, u8)> = sqlx::query_as(
+            let row: Option<(DeviceId, i64, MessageState)> = sqlx::query_as(
                 "SELECT author, timestamp, state FROM chat_messages
                  WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
             )
@@ -457,7 +461,7 @@ impl OpProjection {
         if author != deleter {
             return Ok(Err(DeleteError::NotAuthor));
         }
-        if state != LIVE {
+        if state != MessageState::Live {
             return Ok(Ok(false));
         }
         let edits: BTreeSet<_> = self
@@ -486,7 +490,7 @@ impl OpProjection {
     ) -> anyhow::Result<Result<(), ReplyError>> {
         let (kind, key) = chat_key(chat);
         let root = self.message_root(chat, target).await?;
-        let state: Option<(u8,)> = sqlx::query_as(
+        let state: Option<(MessageState,)> = sqlx::query_as(
             "SELECT state FROM chat_messages
              WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
         )
@@ -498,7 +502,7 @@ impl OpProjection {
         .await?;
         Ok(match state {
             None => Err(ReplyError::TargetNotRepliable),
-            Some((state,)) if state != LIVE => Err(ReplyError::TargetDeleted),
+            Some((state,)) if state != MessageState::Live => Err(ReplyError::TargetDeleted),
             Some(_) if self.is_edited(chat, target).await? => Err(ReplyError::NotLatestEdit),
             Some(_) => Ok(()),
         })
