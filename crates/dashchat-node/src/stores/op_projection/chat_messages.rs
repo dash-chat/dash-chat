@@ -9,8 +9,8 @@ use p2panda::Hash;
 
 use super::{EditView, OpProjection, TombstoneReason, hash_from_db};
 use crate::{
-    AgentId, ChatMessageContent, ChatRef, DELETE_WINDOW_MICROS, DeleteError, DeviceId, OpReference,
-    ReplyError, Topic, TopicId, topic::kind,
+    AgentId, ChatMessageContent, ChatRef, DELETE_WINDOW_MICROS, DeleteError, DeviceId, HashFnId,
+    OpReference, ReplyError, Topic, TopicId, topic::kind,
 };
 
 pub(super) const TABLES: &[&str] = &[
@@ -59,8 +59,12 @@ pub struct MessageView {
     pub author: DeviceId,
     pub timestamp: u64,
     pub lamport: u64,
-    /// Absent once the message was deleted for everyone.
+    /// Absent once the message was deleted for everyone, and for an
+    /// undecryptable one.
     pub content: Option<ChatMessageContent>,
+    /// The message stands for an operation whose payload does not decrypt.
+    /// Its reference is then the operation's hash.
+    pub undecryptable: bool,
     /// The emoji each agent currently reacts with. Empty once deleted.
     pub reactions: BTreeMap<AgentId, String>,
     /// The valid edits, oldest first: the last one holds the current text.
@@ -101,6 +105,7 @@ type MessageRow = (
     Vec<u8>,
     Option<Topic<kind::Untyped>>,
     Option<i64>,
+    MessageState,
 );
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
@@ -111,6 +116,8 @@ enum MessageState {
     /// Kept, without its content, so that what names the message later can
     /// still be checked against it. Never shown.
     DeletedForMe = 2,
+    /// Stands for an operation whose payload does not decrypt.
+    Undecryptable = 3,
 }
 
 pub(super) fn chat_key(chat: ChatRef) -> (u8, Vec<u8>) {
@@ -138,7 +145,7 @@ impl OpProjection {
         let (kind, key) = chat_key(chat);
         let mut rows: Vec<MessageRow> = sqlx::query_as(
             "SELECT hash_fn, digest, author, timestamp, lamport, content, op_hash,
-                    topic_id, seq_num
+                    topic_id, seq_num, state
              FROM chat_messages
              WHERE chat_kind = ? AND chat_key = ? AND state != ?
                AND (? IS NULL OR (lamport, timestamp, author) < (?, ?, ?))
@@ -182,7 +189,7 @@ impl OpProjection {
         let mut messages = rows
             .into_iter()
             .map(
-                |(hash_fn, digest, author, timestamp, lamport, content, op_hash, topic, seq)| {
+                |(hash_fn, digest, author, timestamp, lamport, content, op_hash, topic, seq, state)| {
                     let reactions = reactions.remove(&(hash_fn, digest.clone()));
                     let acked = topic.and_then(|topic| acks.get(&topic)?.get(&author));
                     Ok(MessageView {
@@ -199,6 +206,7 @@ impl OpProjection {
                         author,
                         timestamp: timestamp as u64,
                         lamport: lamport as u64,
+                        undecryptable: state == MessageState::Undecryptable,
                         content: content
                             .map(|content| p2panda_core::cbor::decode_cbor(&content[..]))
                             .transpose()?,
@@ -363,6 +371,36 @@ impl OpProjection {
         .bind(stored)
         .bind(hash.as_bytes().to_vec())
         .bind(state)
+        .execute(&mut *self.conn().await?)
+        .await?;
+        Ok(())
+    }
+
+    /// Add a message to `chat` that stands for the operation `hash`, whose
+    /// payload does not decrypt. It sorts at `lamport`.
+    pub async fn add_undecryptable(
+        &self,
+        chat: ChatRef,
+        hash: Hash,
+        author: DeviceId,
+        timestamp: u64,
+        lamport: u64,
+    ) -> anyhow::Result<()> {
+        let (kind, key) = chat_key(chat);
+        sqlx::query(
+            "INSERT OR IGNORE INTO chat_messages
+             (chat_kind, chat_key, hash_fn, digest, author, timestamp, lamport, op_hash, state)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(kind)
+        .bind(key)
+        .bind(HashFnId::OpHash as u8)
+        .bind(hash.as_bytes().to_vec())
+        .bind(author)
+        .bind(timestamp as i64)
+        .bind(lamport as i64)
+        .bind(hash.as_bytes().to_vec())
+        .bind(MessageState::Undecryptable)
         .execute(&mut *self.conn().await?)
         .await?;
         Ok(())

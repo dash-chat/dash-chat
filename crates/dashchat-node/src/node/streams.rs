@@ -170,6 +170,12 @@ pub enum ProcessorEvent<M> {
         error: ImportError,
     },
 
+    /// A stored operation of `topic` could not be processed.
+    Unprocessed {
+        topic: Topic,
+        hash: Hash,
+    },
+
     /// A space's membership changed.
     SpaceMembersChanged {
         topic: Topic,
@@ -921,7 +927,10 @@ impl<M: Body> TopicDrain<M> {
             StreamEvent::ProcessingFailed { event, error, .. } => {
                 warn!("error processing operation: {error:?}");
                 self.fail(event.hash(), format!("processing failed: {error}"));
-                None
+                Some(ProcessorEvent::Unprocessed {
+                    topic,
+                    hash: event.hash(),
+                })
             }
             StreamEvent::DecodeFailed { event, error } => {
                 warn!("error decoding operation: {error:?}");

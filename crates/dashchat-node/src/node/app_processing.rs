@@ -253,6 +253,11 @@ impl Node {
                 }
                 node.spawn_missing_profile_push(ChatId::from_topic_id(topic.into()));
             }
+            ProcessorEvent::Unprocessed { topic, hash } => {
+                if let Err(err) = node.record_undecryptable(topic.into(), hash).await {
+                    error!(?err, "failed to record an undecryptable operation");
+                }
+            }
             ProcessorEvent::ImportFailed { topic, error } => {
                 error!(topic = ?topic.aliased(), ?error, "import failed; unsubscribing topic from mailbox so it can be re-imported on retry");
                 if let Err(err) = node.mailboxes.unsubscribe(topic).await {
@@ -438,6 +443,56 @@ impl Node {
         self.unprocess_app(&tombstoned_op).await?;
         self.op_store.delete_body(&hash).await?;
         Ok(true)
+    }
+
+    /// Show a message in place of the chat operation `hash`, if what kept it
+    /// from being processed is that its payload does not decrypt. A run of
+    /// such operations in a log stands for one message: a message can not
+    /// be told from a reaction or an acknowledgement.
+    pub(crate) async fn record_undecryptable(
+        &self,
+        topic: TopicId,
+        hash: Hash,
+    ) -> anyhow::Result<()> {
+        let Some(operation) = self.op_store.get_operation(&hash).await? else {
+            return Ok(());
+        };
+        if operation.body.is_ok() || self.projection.is_tombstoned(topic, hash).await? {
+            return Ok(());
+        }
+        let held = self.local_store.held_topic(topic).await?;
+        if !matches!(
+            held,
+            Some(HeldTopic::DirectChat(_) | HeldTopic::GroupChat(_))
+        ) {
+            return Ok(());
+        }
+        let author = DeviceId::from(operation.header.verifying_key);
+        let log_id = operation.header.extensions.log_id();
+        let previous = operation.header.seq_num.checked_sub(1);
+        let log = self.op_store.get_log(&author, &log_id, None).await?;
+        let continues_a_run = log
+            .iter()
+            .any(|op| Some(op.header.seq_num) == previous && op.body.is_err());
+        if continues_a_run {
+            return Ok(());
+        }
+        let chat = self
+            .projection
+            .chat_ref(ChatId::from_topic_id(topic))
+            .await?;
+        let lamport = self.projection.max_chat_lamport(topic).await?;
+        self.projection
+            .add_undecryptable(
+                chat,
+                hash,
+                author,
+                operation.header.extensions.timestamp().into(),
+                lamport,
+            )
+            .await?;
+        self.messages_changed(chat);
+        Ok(())
     }
 
     /// Run the commands a reducer left for the engine, in the order it gave them.

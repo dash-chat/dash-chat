@@ -10,6 +10,10 @@ use crate::{Cbor, ChatPayload};
 )]
 #[repr(u8)]
 pub enum HashFnId {
+    /// The operation's own hash. Never published: it names a stored
+    /// operation whose payload does not decrypt, which no content digest
+    /// can be computed for.
+    OpHash = 0,
     /// BLAKE3 over an operation's author, timestamp and plaintext payload,
     /// see [`OpReference::content_v1`].
     ContentV1 = 1,
@@ -20,6 +24,7 @@ impl TryFrom<u8> for HashFnId {
 
     fn try_from(id: u8) -> anyhow::Result<Self> {
         match id {
+            0 => Ok(Self::OpHash),
             1 => Ok(Self::ContentV1),
             _ => Err(anyhow::anyhow!("unknown hash function id {id}")),
         }

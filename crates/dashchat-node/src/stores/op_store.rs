@@ -725,6 +725,56 @@ mod tests {
         assert_eq!(read.body.unwrap_err(), Undecryptable);
     }
 
+    /// The messages projection shows one message in place of a run of
+    /// operations that do not decrypt.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_of_undecryptable_operations_shows_as_one_message() {
+        let (alice, bobbi, chat) = contacts().await;
+        let log_id = crate::topic::application_log_id(*chat);
+        let message = alice.send_message(chat, "hello", None, None).await.unwrap();
+        let original = alice
+            .op_store
+            .get_stored_operation(&message.hash())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut ciphertext = original.body.expect("a chat message has a body").to_bytes();
+        ciphertext[0] ^= 1;
+        let stranger = p2panda::SigningKey::generate();
+        let mut run = Vec::new();
+        for seq_num in 0..2 {
+            let header = Header::builder()
+                .body(&ciphertext)
+                .seq_num(seq_num)
+                .backlink(run.last().copied())
+                .build(&stranger, original.header.extensions.clone());
+            let tampered = Operation {
+                hash: header.hash(),
+                header,
+                body: Some(Body::from_bytes(&ciphertext)),
+            };
+            insert(&alice.op_store, &tampered, &log_id).await;
+            run.push(tampered.hash);
+        }
+
+        for hash in &run {
+            alice
+                .record_undecryptable((*chat).into(), *hash)
+                .await
+                .unwrap();
+        }
+
+        let shown = alice
+            .messages(crate::ChatRef::Direct(bobbi.device_id()))
+            .await
+            .unwrap();
+        let placeholders: Vec<_> = shown.iter().filter(|m| m.undecryptable).collect();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(placeholders.len(), 1);
+        assert_eq!(placeholders[0].hash, run[0]);
+        assert_eq!(placeholders[0].content, None);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn delete_body_drops_payload_keeps_header() {
         let (alice, _bobbi, chat) = contacts().await;
