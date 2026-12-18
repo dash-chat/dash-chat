@@ -426,3 +426,63 @@ async fn a_preaccept_message_stays_one_message() {
         );
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn delivery_and_read_state_reach_the_projection() {
+    dashchat_node::testing::setup_tracing(&["dashchat=info"], true);
+    let poll = PollConfig::default();
+    let mailbox = MemMailbox::new();
+    let alice = make_node(&mailbox, "alice").await;
+    let bobbi = make_node(&mailbox, "bobbi").await;
+    alice
+        .behavior()
+        .initiate_and_establish_contact(&bobbi)
+        .await
+        .unwrap();
+    let chat_id = alice.direct_chat_with(&bobbi).await;
+    let at_alice = ChatRef::Direct(bobbi.device_id());
+    let at_bobbi = ChatRef::Direct(alice.device_id());
+
+    let one = alice.send_message_raw(chat_id, "one".into()).await.unwrap();
+    let two = alice.send_message_raw(chat_id, "two".into()).await.unwrap();
+
+    poll.wait_for(|| async {
+        let n = bobbi.unread_count(at_bobbi).await.unwrap();
+        (n == 2).then_some(()).ok_or(n)
+    })
+    .await
+    .unwrap();
+    assert_eq!(alice.unread_count(at_alice).await.unwrap(), 0);
+
+    poll.wait_for(|| async {
+        let delivered: Vec<_> = alice
+            .messages(at_alice)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|m| m.delivered)
+            .collect();
+        (delivered == [true, true]).then_some(()).ok_or(delivered)
+    })
+    .await
+    .unwrap();
+
+    bobbi
+        .mark_messages_read(chat_id, vec![one.hash()])
+        .await
+        .unwrap();
+    poll.wait_for(|| async {
+        let n = bobbi.unread_count(at_bobbi).await.unwrap();
+        (n == 1).then_some(()).ok_or(n)
+    })
+    .await
+    .unwrap();
+    let read: Vec<_> = bobbi
+        .messages(at_bobbi)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| (m.hash, m.read))
+        .collect();
+    assert_eq!(read, [(one.hash(), true), (two.hash(), false)]);
+}

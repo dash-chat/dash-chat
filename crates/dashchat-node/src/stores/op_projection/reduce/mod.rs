@@ -122,6 +122,10 @@ impl Scope {
                         deleted,
                     )
                     .await?;
+                    if preaccept.is_none() {
+                        let seq_num = operation.processed().header().seq_num;
+                        self.place_message(chat, reference, topic, seq_num).await?;
+                    }
                 }
                 if let Some(media) = message.media()
                     && !from_stranger

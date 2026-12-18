@@ -57,6 +57,10 @@ impl Scope {
                     reason: TombstoneReason::DeletedForMe,
                 })
             }
+            DeviceGroupPayload::ReadMessages(read) => {
+                self.mark_read(read.chat, &read.messages).await?;
+                None
+            }
             _ => None,
         })
     }

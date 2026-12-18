@@ -4,12 +4,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
+use dashchat_utils::SeqNum;
 use p2panda::Hash;
 
 use super::{EditView, OpProjection, TombstoneReason, hash_from_db};
 use crate::{
     AgentId, ChatMessageContent, ChatRef, DELETE_WINDOW_MICROS, DeleteError, DeviceId, OpReference,
-    ReplyError,
+    ReplyError, Topic, TopicId, topic::kind,
 };
 
 pub(super) const TABLES: &[&str] = &[
@@ -24,6 +25,15 @@ pub(super) const TABLES: &[&str] = &[
         content BLOB,
         state INTEGER NOT NULL DEFAULT 0,
         op_hash BLOB NOT NULL,
+        topic_id BLOB,
+        seq_num INTEGER,
+        PRIMARY KEY (chat_kind, chat_key, hash_fn, digest)
+    )",
+    "CREATE TABLE IF NOT EXISTS chat_messages_read (
+        chat_kind INTEGER NOT NULL,
+        chat_key BLOB NOT NULL,
+        hash_fn INTEGER NOT NULL,
+        digest BLOB NOT NULL,
         PRIMARY KEY (chat_kind, chat_key, hash_fn, digest)
     )",
     "CREATE TABLE IF NOT EXISTS chat_message_reactions (
@@ -58,7 +68,23 @@ pub struct MessageView {
     /// The message this one replies to, when that message is still shown
     /// with its content.
     pub reply_to: Option<OpReference>,
+    /// A device of another agent acknowledged the message.
+    pub delivered: bool,
+    /// One of our devices marked the message as read.
+    pub read: bool,
 }
+
+type MessageRow = (
+    u8,
+    Vec<u8>,
+    DeviceId,
+    i64,
+    i64,
+    Option<Vec<u8>>,
+    Vec<u8>,
+    Option<Topic<kind::Untyped>>,
+    Option<i64>,
+);
 
 const LIVE: u8 = 0;
 const DELETED_FOR_EVERYONE: u8 = 1;
@@ -77,18 +103,18 @@ impl OpProjection {
     /// The messages of `chat`, by lamport, then timestamp, then author.
     pub async fn messages(&self, chat: ChatRef) -> anyhow::Result<Vec<MessageView>> {
         let (kind, key) = chat_key(chat);
-        let rows: Vec<(u8, Vec<u8>, DeviceId, i64, i64, Option<Vec<u8>>, Vec<u8>)> =
-            sqlx::query_as(
-                "SELECT hash_fn, digest, author, timestamp, lamport, content, op_hash
+        let rows: Vec<MessageRow> = sqlx::query_as(
+            "SELECT hash_fn, digest, author, timestamp, lamport, content, op_hash,
+                    topic_id, seq_num
              FROM chat_messages
              WHERE chat_kind = ? AND chat_key = ? AND state != ?
              ORDER BY lamport, timestamp, author",
-            )
-            .bind(kind)
-            .bind(key)
-            .bind(DELETED_FOR_ME)
-            .fetch_all(&mut *self.conn().await?)
-            .await?;
+        )
+        .bind(kind)
+        .bind(key)
+        .bind(DELETED_FOR_ME)
+        .fetch_all(&mut *self.conn().await?)
+        .await?;
         // Only a group is ever left; what was written while we were out of
         // it is not shown.
         let membership = match chat {
@@ -97,12 +123,22 @@ impl OpProjection {
         };
         let shows = |timestamp: u64| membership.as_ref().is_none_or(|m| m.shows(timestamp));
         let mut reactions = self.reactions(chat, &shows).await?;
+        let read = self.read_messages(chat).await?;
+        let mut acks = BTreeMap::new();
+        for topic in rows.iter().filter_map(|row| row.7) {
+            if !acks.contains_key(&topic) {
+                acks.insert(topic, self.delivered_acks(topic.into()).await?);
+            }
+        }
         let mut messages = rows
             .into_iter()
             .map(
-                |(hash_fn, digest, author, timestamp, lamport, content, op_hash)| {
+                |(hash_fn, digest, author, timestamp, lamport, content, op_hash, topic, seq)| {
                     let reactions = reactions.remove(&(hash_fn, digest.clone()));
+                    let acked = topic.and_then(|topic| acks.get(&topic)?.get(&author));
                     Ok(MessageView {
+                        delivered: matches!((acked, seq), (Some(acked), Some(seq)) if i64::from(acked.seq) >= seq),
+                        read: read.contains(&(hash_fn, digest.clone())),
                         hash: hash_from_db(op_hash)?,
                         reply_to: None,
                         edits: Vec::new(),
@@ -145,6 +181,79 @@ impl OpProjection {
             }
         }
         Ok(messages)
+    }
+
+    /// Where the message `reference` names sits in its author's log of the
+    /// chat's own topic, which is what an acknowledgement counts in. The
+    /// first position recorded is kept.
+    pub(super) async fn place_message(
+        &self,
+        chat: ChatRef,
+        reference: &OpReference,
+        topic: TopicId,
+        seq_num: SeqNum,
+    ) -> anyhow::Result<()> {
+        let (kind, key) = chat_key(chat);
+        sqlx::query(
+            "UPDATE chat_messages SET topic_id = ?, seq_num = ?
+             WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?
+               AND seq_num IS NULL",
+        )
+        .bind(topic.as_bytes().to_vec())
+        .bind(seq_num as i64)
+        .bind(kind)
+        .bind(key)
+        .bind(reference.hash_fn as u8)
+        .bind(&reference.digest)
+        .execute(&mut *self.conn().await?)
+        .await?;
+        Ok(())
+    }
+
+    /// Mark the messages `references` name in `chat` as read by us. One
+    /// that is not held yet is read once it gets here.
+    pub(super) async fn mark_read(
+        &self,
+        chat: ChatRef,
+        references: &[OpReference],
+    ) -> anyhow::Result<()> {
+        let (kind, key) = chat_key(chat);
+        for reference in references {
+            sqlx::query(
+                "INSERT OR IGNORE INTO chat_messages_read (chat_kind, chat_key, hash_fn, digest)
+                 VALUES (?, ?, ?, ?)",
+            )
+            .bind(kind)
+            .bind(key.clone())
+            .bind(reference.hash_fn as u8)
+            .bind(&reference.digest)
+            .execute(&mut *self.conn().await?)
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn read_messages(&self, chat: ChatRef) -> anyhow::Result<BTreeSet<(u8, Vec<u8>)>> {
+        let (kind, key) = chat_key(chat);
+        let rows: Vec<(u8, Vec<u8>)> = sqlx::query_as(
+            "SELECT hash_fn, digest FROM chat_messages_read
+             WHERE chat_kind = ? AND chat_key = ?",
+        )
+        .bind(kind)
+        .bind(key)
+        .fetch_all(&mut *self.conn().await?)
+        .await?;
+        Ok(rows.into_iter().collect())
+    }
+
+    /// How many messages of `chat` written by other devices than
+    /// `my_device` are not marked as read.
+    pub async fn unread_count(&self, chat: ChatRef, my_device: DeviceId) -> anyhow::Result<usize> {
+        let messages = self.messages(chat).await?;
+        Ok(messages
+            .iter()
+            .filter(|message| message.author != my_device && !message.read)
+            .count())
     }
 
     /// Idempotent: a message already held under `reference` is kept.

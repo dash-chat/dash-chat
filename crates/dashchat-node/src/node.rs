@@ -1560,6 +1560,11 @@ impl Node {
         self.projection.messages(chat).await
     }
 
+    /// How many messages of `chat` from others are not marked as read.
+    pub async fn unread_count(&self, chat: ChatRef) -> anyhow::Result<usize> {
+        self.projection.unread_count(chat, self.device_id()).await
+    }
+
     /// Get all messages for a chat from the logs.
     ///
     /// In the real app, the interleaving of logs happens on the front end.
