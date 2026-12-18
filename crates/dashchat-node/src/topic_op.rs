@@ -86,8 +86,6 @@ pub struct PreacceptOp {
     /// The other party of the direct chat.
     pub peer: DeviceId,
     pub payload: ChatPayload,
-    /// `payload` as its author encoded it, wrapped in [`crate::Payload::Chat`].
-    pub plaintext: Vec<u8>,
 }
 
 impl TopicOp {

@@ -321,14 +321,14 @@ impl OpProjection {
         &self,
         topic: TopicId,
         operation: &TopicOperation,
-        plaintext: &[u8],
+        payload: &ChatPayload,
         preaccept: bool,
     ) -> anyhow::Result<OpReference> {
-        let reference = OpReference::content_v1(
+        let reference = OpReference::of_chat(
             DeviceId::from(operation.author()),
             operation_timestamp(operation),
-            plaintext,
-        );
+            payload,
+        )?;
         self.add_op_reference(
             topic,
             operation.id(),

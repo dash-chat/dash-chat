@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_repr::{Deserialize_repr, Serialize_repr};
 
 use crate::DeviceId;
+use crate::{Cbor, ChatPayload};
 
 /// Identifies the function that produced the digest of an [`OpReference`].
 #[derive(
@@ -61,8 +62,19 @@ impl OpReference {
         })
     }
 
+    /// The reference of the chat operation that carries `payload`. It covers
+    /// the payload as it encodes, so it is the same in every log the
+    /// operation is written to: a preaccept log and the chat's space alike.
+    pub fn of_chat(
+        author: DeviceId,
+        timestamp: u64,
+        payload: &ChatPayload,
+    ) -> Result<Self, p2panda_core::cbor::EncodeError> {
+        Ok(Self::content_v1(author, timestamp, &payload.as_bytes()?))
+    }
+
     /// `timestamp` is the operation's header timestamp, and `plaintext` its
-    /// payload exactly as the author encoded it, before any encryption.
+    /// payload as it encodes, before any encryption.
     pub fn content_v1(author: DeviceId, timestamp: u64, plaintext: &[u8]) -> Self {
         let mut hasher = blake3::Hasher::new_derive_key("dashchat op reference content v1");
         hasher.update(author.as_bytes());

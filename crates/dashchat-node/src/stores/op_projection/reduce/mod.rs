@@ -24,9 +24,6 @@ impl Scope {
         my_device: DeviceId,
         operation: &TopicOperation,
         topic_op: &TopicOp,
-        // The body as its author wrote it, when the operation is not a
-        // preaccept one, which carries its own.
-        plaintext: Option<Vec<u8>>,
     ) -> Result<Reduced, ProjectionError> {
         let author = DeviceId::from(operation.author());
         // A preaccept operation is reduced as the chat operation it carries,
@@ -45,15 +42,11 @@ impl Scope {
             None => operation.topic(),
         };
 
-        let plaintext = match preaccept {
-            Some(op) => Some(op.plaintext.clone()),
-            None => plaintext,
-        };
         let mut events = Vec::new();
         let mut reference = None;
-        if let Some(plaintext) = plaintext {
+        if let Some(payload) = chat_payload {
             reference = Some(
-                self.record_op_reference(topic, operation, &plaintext, preaccept.is_some())
+                self.record_op_reference(topic, operation, payload, preaccept.is_some())
                     .await?,
             );
             events.extend(self.tombstone_notice(topic, operation.id()).await?);

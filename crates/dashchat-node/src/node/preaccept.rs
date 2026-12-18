@@ -92,7 +92,6 @@ impl Node {
             chat_id: crate::pending_direct_chat_id(self.device_id(), peer),
             peer,
             payload,
-            plaintext,
         }))
     }
 
@@ -176,11 +175,11 @@ impl Node {
         header: &Header,
         op: &PreacceptOp,
     ) -> anyhow::Result<bool> {
-        let reference = OpReference::content_v1(
+        let reference = OpReference::of_chat(
             DeviceId::from(header.verifying_key),
             header.extensions.timestamp().into(),
-            &op.plaintext,
-        );
+            &op.payload,
+        )?;
         self.projection.is_in_space(space, &reference).await
     }
 
@@ -267,14 +266,9 @@ impl Node {
         header: &Header,
         op: PreacceptOp,
     ) -> anyhow::Result<bool> {
-        let payload = op.payload;
-        if payload.as_bytes()? != op.plaintext {
-            tracing::warn!(op = ?header.hash().aliased(), "preaccept operation no longer encodes as written, not replaying it");
-            return Ok(false);
-        }
         let process_fut = Box::pin(self.streams.chats.republish(
             space.into(),
-            payload,
+            op.payload,
             header.extensions.timestamp(),
         ))
         .await?;

@@ -621,23 +621,9 @@ impl Node {
 
         // If an operation is invalidated by the projection layer, we don't process it,
         // but still allow it to be acknowledged as processed.
-        let plaintext = match topic_op.preaccept() {
-            Some(_) => None,
-            None => self
-                .op_store
-                .plaintext(operation.stored().clone())
-                .await?
-                .map(|body| body.to_bytes()),
-        };
         let scope = self.projection.begin().await?;
         let reduced = scope
-            .reduce(
-                self.agent_id(),
-                self.device_id(),
-                operation,
-                &topic_op,
-                plaintext,
-            )
+            .reduce(self.agent_id(), self.device_id(), operation, &topic_op)
             .await;
         let outcome = match reduced {
             Ok(reduced) => {
