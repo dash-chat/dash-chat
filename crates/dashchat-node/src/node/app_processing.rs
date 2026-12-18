@@ -783,3 +783,33 @@ impl Node {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::testing::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_held_log_takes_no_more_operations() {
+        let alice = TestNode::new(NodeConfig::testing().no_p2p().no_blob_sync(), "alice").await;
+        let group = alice
+            .create_chat_group(std::collections::BTreeMap::new())
+            .await
+            .unwrap();
+        let first = alice.send_message_raw(group, "first".into()).await.unwrap();
+        alice
+            .wait_for_message(group, "first", Duration::from_secs(10))
+            .await
+            .unwrap();
+
+        let log = Log::new(alice.device_id(), first.extensions.log_id());
+        alice.blocked_logs.lock().unwrap().insert(log);
+        let sent = alice.send_message_raw(group, "second".into()).await;
+        assert!(sent.is_err());
+
+        let shown = alice.messages(ChatRef::Group(group)).await.unwrap();
+        assert_eq!(shown.len(), 1);
+    }
+}

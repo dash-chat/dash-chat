@@ -135,3 +135,40 @@ impl Node {
         }))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ChatId;
+    use crate::testing::*;
+
+    /// An invitation to a group is only read in a direct chat.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_invitation_written_in_a_group_chat_is_dropped() {
+        let alice = TestNode::new(NodeConfig::testing().no_p2p().no_blob_sync(), "alice").await;
+        let group = alice
+            .create_chat_group(std::collections::BTreeMap::new())
+            .await
+            .unwrap();
+        let other = ChatId::random();
+
+        alice
+            .publish(
+                group,
+                Payload::Chat(ChatPayload::JoinGroup {
+                    chat_id: other,
+                    add_member_operation_hash: p2panda::Hash::digest([1]),
+                }),
+                None,
+            )
+            .await
+            .unwrap();
+        alice.send_message_raw(group, "after".into()).await.unwrap();
+        alice
+            .wait_for_message(group, "after", std::time::Duration::from_secs(10))
+            .await
+            .unwrap();
+
+        assert!(!alice.projection.is_group_chat(other).await.unwrap());
+    }
+}
