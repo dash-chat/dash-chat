@@ -107,10 +107,11 @@ impl Scope {
                 // accepted; the copy they publish into the space afterwards
                 // gets here again.
                 let from_stranger = preaccept.is_some() && author != my_device;
-                if let Some(reference) = &reference
-                    && !tombstoned
-                {
+                if let Some(reference) = &reference {
                     let chat = self.chat_ref(chat_id).await?;
+                    // A message deleted before it got here still takes its
+                    // place, without its content.
+                    let deleted = self.tombstone_reason(topic, operation.id()).await?;
                     self.add_message(
                         chat,
                         reference,
@@ -118,6 +119,7 @@ impl Scope {
                         author,
                         operation_timestamp(operation),
                         message,
+                        deleted,
                     )
                     .await?;
                 }

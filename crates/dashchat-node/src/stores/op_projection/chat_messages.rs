@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use p2panda::Hash;
 
-use super::{EditView, OpProjection, hash_from_db};
+use super::{EditView, OpProjection, TombstoneReason, hash_from_db};
 use crate::{
     AgentId, ChatMessageContent, ChatRef, DELETE_WINDOW_MICROS, DeleteError, DeviceId, OpReference,
     ReplyError,
@@ -133,6 +133,8 @@ impl OpProjection {
     }
 
     /// Idempotent: a message already held under `reference` is kept.
+    /// `deleted` is why the message is tombstoned already, if it is: its
+    /// content is then not kept.
     pub(super) async fn add_message(
         &self,
         chat: ChatRef,
@@ -141,12 +143,23 @@ impl OpProjection {
         author: DeviceId,
         timestamp: u64,
         content: &ChatMessageContent,
+        deleted: Option<TombstoneReason>,
     ) -> anyhow::Result<()> {
         let (kind, key) = chat_key(chat);
+        let state = match deleted {
+            None => LIVE,
+            Some(TombstoneReason::DeletedForEveryone) => DELETED_FOR_EVERYONE,
+            Some(TombstoneReason::DeletedForMe) => DELETED_FOR_ME,
+        };
+        let stored = match deleted {
+            None => Some(p2panda_core::cbor::encode_cbor(content)?),
+            Some(_) => None,
+        };
         sqlx::query(
             "INSERT OR IGNORE INTO chat_messages
-             (chat_kind, chat_key, hash_fn, digest, author, timestamp, lamport, content, op_hash)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+             (chat_kind, chat_key, hash_fn, digest, author, timestamp, lamport, content, op_hash,
+              state)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(kind)
         .bind(key)
@@ -155,8 +168,9 @@ impl OpProjection {
         .bind(author)
         .bind(timestamp as i64)
         .bind(content.lamport as i64)
-        .bind(p2panda_core::cbor::encode_cbor(content)?)
+        .bind(stored)
         .bind(hash.as_bytes().to_vec())
+        .bind(state)
         .execute(&mut *self.conn().await?)
         .await?;
         Ok(())
