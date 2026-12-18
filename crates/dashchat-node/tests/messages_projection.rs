@@ -13,7 +13,10 @@ async fn make_node(mailbox: &MemMailbox<MailboxOperation>, name: &str) -> TestNo
 }
 
 /// What the logs of `chat_id` hold, in the projection's shape and order.
-async fn messages_from_logs(node: &TestNode, chat_id: ChatId) -> Vec<(DeviceId, u64, String)> {
+async fn messages_from_logs(
+    node: &TestNode,
+    chat_id: ChatId,
+) -> Vec<(DeviceId, u64, Option<String>)> {
     let mut messages: Vec<_> = node
         .get_messages(chat_id)
         .await
@@ -31,16 +34,22 @@ async fn messages_from_logs(node: &TestNode, chat_id: ChatId) -> Vec<(DeviceId, 
     messages.sort();
     messages
         .into_iter()
-        .map(|(_, timestamp, author, text)| (author, timestamp, text))
+        .map(|(_, timestamp, author, text)| (author, timestamp, Some(text)))
         .collect()
 }
 
-async fn projected(node: &TestNode, peer: &TestNode) -> Vec<(DeviceId, u64, String)> {
+async fn projected(node: &TestNode, peer: &TestNode) -> Vec<(DeviceId, u64, Option<String>)> {
     node.messages(ChatRef::Direct(peer.device_id()))
         .await
         .unwrap()
         .into_iter()
-        .map(|m| (m.author, m.timestamp, m.content.message.into_inner()))
+        .map(|m| {
+            (
+                m.author,
+                m.timestamp,
+                m.content.map(|c| c.message.into_inner()),
+            )
+        })
         .collect()
 }
 
@@ -82,5 +91,63 @@ async fn direct_chat_messages_match_the_logs() {
         .into_iter()
         .map(|(_, _, text)| text)
         .collect();
-    assert_eq!(texts, ["one", "two", "three"]);
+    assert_eq!(texts, ["one", "two", "three"].map(|t| Some(t.to_string())));
+}
+
+async fn texts(node: &TestNode, peer: &TestNode) -> Vec<Option<String>> {
+    projected(node, peer)
+        .await
+        .into_iter()
+        .map(|(_, _, text)| text)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deletes_reach_the_projection() {
+    dashchat_node::testing::setup_tracing(&["dashchat=info"], true);
+    let poll = PollConfig::default();
+    let mailbox = MemMailbox::new();
+    let alice = make_node(&mailbox, "alice").await;
+    let bobbi = make_node(&mailbox, "bobbi").await;
+    alice
+        .behavior()
+        .initiate_and_establish_contact(&bobbi)
+        .await
+        .unwrap();
+    let chat_id = alice.direct_chat_with(&bobbi).await;
+
+    let one = alice.send_message_raw(chat_id, "one".into()).await.unwrap();
+    let two = alice.send_message_raw(chat_id, "two".into()).await.unwrap();
+    poll.wait_for(|| async {
+        let n = texts(&bobbi, &alice).await.len();
+        (n == 2).then_some(()).ok_or(n)
+    })
+    .await
+    .unwrap();
+
+    alice
+        .delete_message_for_everyone(chat_id, one.hash())
+        .await
+        .unwrap();
+    let deleted = vec![None, Some("two".to_string())];
+    for (node, peer) in [(&alice, &bobbi), (&bobbi, &alice)] {
+        poll.wait_for(|| async {
+            let texts = texts(node, peer).await;
+            (texts == deleted).then_some(()).ok_or(texts)
+        })
+        .await
+        .unwrap();
+    }
+
+    bobbi
+        .delete_message_for_me(chat_id, two.hash())
+        .await
+        .unwrap();
+    poll.wait_for(|| async {
+        let texts = texts(&bobbi, &alice).await;
+        (texts == [None]).then_some(()).ok_or(texts)
+    })
+    .await
+    .unwrap();
+    assert_eq!(texts(&alice, &bobbi).await, deleted);
 }

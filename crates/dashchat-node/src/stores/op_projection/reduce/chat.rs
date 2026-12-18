@@ -93,9 +93,11 @@ impl Scope {
                     hashes: copies.clone(),
                 });
                 if anything_left {
+                    let chat = self.chat_ref(ChatId::from_topic_id(topic)).await?;
                     for target in targets {
                         self.add_reference_tombstone(target, TombstoneReason::DeletedForEveryone)
                             .await?;
+                        self.clear_message(chat, target).await?;
                     }
                     Some(SystemNotification::Tombstones {
                         chat: self.chat_ref(ChatId::from_topic_id(topic.into())).await?,

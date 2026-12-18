@@ -13,7 +13,7 @@ pub(super) const TABLES: &[&str] = &["CREATE TABLE IF NOT EXISTS chat_messages (
         author BLOB NOT NULL,
         timestamp INTEGER NOT NULL,
         lamport INTEGER NOT NULL,
-        content BLOB NOT NULL,
+        content BLOB,
         PRIMARY KEY (chat_kind, chat_key, hash_fn, digest)
     )"];
 
@@ -26,7 +26,8 @@ pub struct MessageView {
     pub author: DeviceId,
     pub timestamp: u64,
     pub lamport: u64,
-    pub content: ChatMessageContent,
+    /// Absent once the message was deleted for everyone.
+    pub content: Option<ChatMessageContent>,
 }
 
 fn chat_key(chat: ChatRef) -> (u8, Vec<u8>) {
@@ -40,7 +41,7 @@ impl OpProjection {
     /// The messages of `chat`, by lamport, then timestamp, then author.
     pub async fn messages(&self, chat: ChatRef) -> anyhow::Result<Vec<MessageView>> {
         let (kind, key) = chat_key(chat);
-        let rows: Vec<(u8, Vec<u8>, DeviceId, i64, i64, Vec<u8>)> = sqlx::query_as(
+        let rows: Vec<(u8, Vec<u8>, DeviceId, i64, i64, Option<Vec<u8>>)> = sqlx::query_as(
             "SELECT hash_fn, digest, author, timestamp, lamport, content FROM chat_messages
              WHERE chat_kind = ? AND chat_key = ?
              ORDER BY lamport, timestamp, author",
@@ -59,7 +60,9 @@ impl OpProjection {
                     author,
                     timestamp: timestamp as u64,
                     lamport: lamport as u64,
-                    content: p2panda_core::cbor::decode_cbor(&content[..])?,
+                    content: content
+                        .map(|content| p2panda_core::cbor::decode_cbor(&content[..]))
+                        .transpose()?,
                 })
             })
             .collect()
@@ -88,6 +91,47 @@ impl OpProjection {
         .bind(timestamp as i64)
         .bind(content.lamport as i64)
         .bind(p2panda_core::cbor::encode_cbor(content)?)
+        .execute(&mut *self.conn().await?)
+        .await?;
+        Ok(())
+    }
+
+    /// Drop the content of the message `reference` names in `chat`, leaving
+    /// the row to stand for a message deleted for everyone.
+    pub(super) async fn clear_message(
+        &self,
+        chat: ChatRef,
+        reference: &OpReference,
+    ) -> anyhow::Result<()> {
+        let (kind, key) = chat_key(chat);
+        sqlx::query(
+            "UPDATE chat_messages SET content = NULL
+             WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
+        )
+        .bind(kind)
+        .bind(key)
+        .bind(reference.hash_fn as u8)
+        .bind(&reference.digest)
+        .execute(&mut *self.conn().await?)
+        .await?;
+        Ok(())
+    }
+
+    /// Remove the message `reference` names in `chat`: it was deleted for us.
+    pub(super) async fn remove_message(
+        &self,
+        chat: ChatRef,
+        reference: &OpReference,
+    ) -> anyhow::Result<()> {
+        let (kind, key) = chat_key(chat);
+        sqlx::query(
+            "DELETE FROM chat_messages
+             WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
+        )
+        .bind(kind)
+        .bind(key)
+        .bind(reference.hash_fn as u8)
+        .bind(&reference.digest)
         .execute(&mut *self.conn().await?)
         .await?;
         Ok(())

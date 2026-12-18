@@ -47,6 +47,7 @@ impl Scope {
                 let hashes = self
                     .tombstone_message_for_me(chat_id, &delete.message, node)
                     .await?;
+                self.remove_message(delete.chat, &delete.message).await?;
                 self.command(EngineCommand::EnforceTombstones {
                     topic: chat_id.into(),
                     hashes: hashes.clone(),
