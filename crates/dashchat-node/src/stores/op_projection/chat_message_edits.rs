@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::chat_messages::chat_key;
 use super::{OpProjection, hash_from_db};
 use crate::EDIT_WINDOW_MICROS;
-use crate::{ChatRef, DeviceId, OpReference};
+use crate::{ChatRef, DeviceId, EditError, OpReference};
 
 pub(super) const TABLES: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS chat_message_edits (
@@ -45,10 +45,93 @@ pub(super) struct EditOp<'a> {
 }
 
 impl OpProjection {
-    /// Record `edit` if it is valid: its target is a message of `chat` or a
-    /// valid edit of one, written by the editor and not edited already, and
-    /// the edit falls within the edit window of the message. Returns whether
-    /// the edit is held afterwards. Idempotent.
+    /// Check an edit of `target` in `chat` by `editor` at `timestamp`: the
+    /// target is a message that still has its content, or a valid edit of
+    /// one; the editor wrote that message; the target is not edited already;
+    /// the edit falls within [`EDIT_WINDOW_MICROS`] of the message. Returns
+    /// the message at the root of the chain.
+    pub async fn check_edit(
+        &self,
+        chat: ChatRef,
+        target: &OpReference,
+        editor: DeviceId,
+        timestamp: u64,
+    ) -> anyhow::Result<Result<OpReference, EditError>> {
+        let (kind, key) = chat_key(chat);
+        let root = self.message_root(chat, target).await?;
+        let message: Option<(DeviceId, i64, bool)> = sqlx::query_as(
+            "SELECT author, timestamp, content IS NOT NULL FROM chat_messages
+             WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
+        )
+        .bind(kind)
+        .bind(key.clone())
+        .bind(root.hash_fn as u8)
+        .bind(&root.digest)
+        .fetch_optional(&mut *self.conn().await?)
+        .await?;
+        let Some((author, message_timestamp, has_content)) = message else {
+            return Ok(Err(EditError::TargetNotEditable));
+        };
+        if !has_content {
+            return Ok(Err(EditError::TargetNotFound));
+        }
+        if author != editor {
+            return Ok(Err(EditError::NotAuthor));
+        }
+        if self.is_edited(chat, target).await? {
+            return Ok(Err(EditError::AlreadyEdited));
+        }
+        if timestamp.saturating_sub(message_timestamp as u64) > EDIT_WINDOW_MICROS {
+            return Ok(Err(EditError::WindowExpired));
+        }
+        Ok(Ok(root))
+    }
+
+    /// The message whose edit chain `reference` belongs to in `chat`:
+    /// `reference` itself unless it names a valid edit.
+    pub async fn message_root(
+        &self,
+        chat: ChatRef,
+        reference: &OpReference,
+    ) -> anyhow::Result<OpReference> {
+        let (kind, key) = chat_key(chat);
+        let root: Option<(Vec<u8>,)> = sqlx::query_as(
+            "SELECT root FROM chat_message_edits
+             WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
+        )
+        .bind(kind)
+        .bind(key)
+        .bind(reference.hash_fn as u8)
+        .bind(&reference.digest)
+        .fetch_optional(&mut *self.conn().await?)
+        .await?;
+        match root {
+            Some((root,)) => OpReference::from_bytes(&root),
+            None => Ok(reference.clone()),
+        }
+    }
+
+    /// Whether a valid edit of `target` is held in `chat`.
+    pub(super) async fn is_edited(
+        &self,
+        chat: ChatRef,
+        target: &OpReference,
+    ) -> anyhow::Result<bool> {
+        let (kind, key) = chat_key(chat);
+        let edit: Option<(i64,)> = sqlx::query_as(
+            "SELECT 1 FROM chat_message_edits
+             WHERE chat_kind = ? AND chat_key = ? AND target = ?",
+        )
+        .bind(kind)
+        .bind(key)
+        .bind(target.to_bytes())
+        .fetch_optional(&mut *self.conn().await?)
+        .await?;
+        Ok(edit.is_some())
+    }
+
+    /// Record `edit` if [`Self::check_edit`] accepts it. Returns whether the
+    /// edit is held afterwards. Idempotent.
     pub(super) async fn add_edit(&self, chat: ChatRef, edit: EditOp<'_>) -> anyhow::Result<bool> {
         let (kind, key) = chat_key(chat);
         let held: Option<(i64,)> = sqlx::query_as(
@@ -65,44 +148,17 @@ impl OpProjection {
             return Ok(true);
         }
 
+        let root = match self
+            .check_edit(chat, edit.target, edit.editor, edit.timestamp)
+            .await?
+        {
+            Ok(root) => root,
+            Err(err) => {
+                tracing::warn!(?err, "ignoring an invalid edit");
+                return Ok(false);
+            }
+        };
         let target = edit.target.to_bytes();
-        let edited_root: Option<(Vec<u8>,)> = sqlx::query_as(
-            "SELECT root FROM chat_message_edits
-             WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
-        )
-        .bind(kind)
-        .bind(key.clone())
-        .bind(edit.target.hash_fn as u8)
-        .bind(&edit.target.digest)
-        .fetch_optional(&mut *self.conn().await?)
-        .await?;
-        let root = match edited_root {
-            Some((root,)) => OpReference::from_bytes(&root)?,
-            None => edit.target.clone(),
-        };
-        let message: Option<(DeviceId, i64)> = sqlx::query_as(
-            "SELECT author, timestamp FROM chat_messages
-             WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?
-               AND content IS NOT NULL",
-        )
-        .bind(kind)
-        .bind(key.clone())
-        .bind(root.hash_fn as u8)
-        .bind(&root.digest)
-        .fetch_optional(&mut *self.conn().await?)
-        .await?;
-        let Some((author, message_timestamp)) = message else {
-            tracing::warn!("ignoring an edit of an unknown message");
-            return Ok(false);
-        };
-        if author != edit.editor {
-            tracing::warn!("ignoring an edit of someone else's message");
-            return Ok(false);
-        }
-        if edit.timestamp.saturating_sub(message_timestamp as u64) > EDIT_WINDOW_MICROS {
-            tracing::warn!("ignoring an edit made after the edit window");
-            return Ok(false);
-        }
 
         // The unique index on the target keeps the first edit of a target.
         let inserted = sqlx::query(

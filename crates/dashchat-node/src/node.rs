@@ -48,10 +48,7 @@ use mailboxes_manager::Mailboxes;
 use tokio::task::JoinHandle;
 
 use crate::OnlinePeers;
-use crate::chat::{
-    ChatMessageContent, ChatOp, ChatOpKind, EditCandidate, ReplyCandidate, ValidChatOps,
-    collect_deletable_edit_chain, resolve_message_root,
-};
+use crate::chat::{ChatMessageContent, ChatOp, ChatOpKind, ReplyCandidate, ValidChatOps};
 use crate::contact::{AddContactQrCode, InboxTopic};
 use crate::mailbox::MailboxOperation;
 use crate::payload::{ChatPayload, InboxPlaintext, Payload};
@@ -61,9 +58,9 @@ use crate::stores::{
 };
 use crate::topic::{Topic, TopicId, kind};
 use crate::{
-    AgentId, AsBody, ChatId, ChatReaction, DeleteCandidate, DeleteMessageError, DeviceGroupId,
-    DeviceGroupPayload, DeviceId, EditMessageError, MediaBundle, MediaMetadata, OutgoingFile,
-    OutgoingMedia, PendingContactRequest, SealContext, SealError, Sealed, SendMessageError,
+    AgentId, AsBody, ChatId, ChatReaction, DeleteMessageError, DeviceGroupId, DeviceGroupPayload,
+    DeviceId, EditMessageError, MediaBundle, MediaMetadata, OutgoingFile, OutgoingMedia,
+    PendingContactRequest, SealContext, SealError, Sealed, SendMessageError,
 };
 use crate::{Cbor, NodeBlobSource, Secret};
 use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
@@ -1707,22 +1704,21 @@ impl Node {
         message: impl Into<String>,
     ) -> Result<Header, EditMessageError> {
         let topic = self.current_chat_id(topic.into()).await?;
-        let valid_ops = self.valid_chat_ops(topic).await?;
+        let Some(target) = self.recorded_op_reference(topic.into(), edit_hash).await? else {
+            return Err(crate::chat::EditError::TargetNotFound.into());
+        };
+        let chat = self.projection.chat_ref(topic).await?;
         let now = u64::from(p2panda_core::Timestamp::now());
-        EditCandidate {
-            target: edit_hash,
-            editor: self.device_id(),
-            timestamp: now,
-            self_hash: None,
-        }
-        .validate(&valid_ops)?;
+        self.projection
+            .check_edit(chat, &target, self.device_id(), now)
+            .await??;
 
         let header = self
             .publish_chat(
                 topic,
                 ChatPayload::EditMessage {
                     message: Secret::new(message.into()),
-                    target: self.op_reference(topic, edit_hash).await?,
+                    target,
                 },
             )
             .await?;
@@ -1854,20 +1850,18 @@ impl Node {
         target: Hash,
     ) -> Result<Header, DeleteMessageError> {
         let topic = self.current_chat_id(topic.into()).await?;
-        let ops = self.valid_chat_ops(topic).await?;
-        let hashes = collect_deletable_edit_chain(&ops, &target)?;
+        let Some(target) = self.recorded_op_reference(topic.into(), target).await? else {
+            return Err(crate::chat::DeleteError::TargetNotFound.into());
+        };
+        let chat = self.projection.chat_ref(topic).await?;
+        let targets = self.projection.delete_targets(chat, &target).await??;
         let now = u64::from(p2panda_core::Timestamp::now());
-        DeleteCandidate {
-            hashes: hashes.clone(),
-            deleter: self.device_id(),
-            delete_timestamp: now,
-            self_hash: None,
-        }
-        .validate(&ops)?;
-
-        let mut targets = BTreeSet::new();
-        for hash in hashes {
-            targets.insert(self.op_reference(topic, hash).await?);
+        let anything_left = self
+            .projection
+            .check_delete(chat, self.device_id(), now, &targets)
+            .await??;
+        if !anything_left {
+            return Err(crate::chat::DeleteError::AlreadyDeleted.into());
         }
 
         let header = self
@@ -1890,18 +1884,9 @@ impl Node {
         target: Hash,
     ) -> Result<Header, DeleteMessageError> {
         let chat_id = self.current_chat_id(topic.into()).await?;
-        let ops = self.valid_chat_ops(chat_id).await?;
-        // Resolve to the original message when we can, but fall back to the raw
-        // target when its body is gone (already deleted for everyone) — such an
-        // op isn't in `valid_chat_ops`, and delete-for-me should still just
-        // remove it locally instead of erroring. Pruning guarantees every edit
-        // in `ops` has its target, so resolution fails only when `target`
-        // itself is absent, leaving nothing to walk back through.
-        //
-        // TODO: ACID: this is something to tighten up when revisiting tombstone logic.
-        let root = resolve_message_root(&ops, &target).unwrap_or(target);
-        let message = self.op_reference(chat_id, root).await?;
         let chat = self.projection.chat_ref(chat_id).await?;
+        let target = self.op_reference(chat_id, target).await?;
+        let message = self.projection.message_root(chat, &target).await?;
 
         let header = self
             .publish(

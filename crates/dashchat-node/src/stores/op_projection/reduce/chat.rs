@@ -83,8 +83,11 @@ impl Scope {
                 let (_, copies) = self.resolve_delete_targets(topic, targets).await?;
                 let chat = self.chat_ref(ChatId::from_topic_id(topic)).await?;
                 let anything_left = self
-                    .validate_delete(chat, author, operation_timestamp(operation), targets)
-                    .await?;
+                    .check_delete(chat, author, operation_timestamp(operation), targets)
+                    .await?
+                    .map_err(|err| {
+                        ProjectionError::invalid(format!("invalid delete message: {err}"))
+                    })?;
                 self.command(EngineCommand::EnforceTombstones {
                     topic,
                     hashes: copies.clone(),

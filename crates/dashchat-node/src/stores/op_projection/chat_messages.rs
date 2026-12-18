@@ -2,12 +2,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use aliased::Aliasing;
-
 use serde::{Deserialize, Serialize};
 
-use super::{EditView, OpProjection, ProjectionError};
-use crate::{AgentId, ChatMessageContent, ChatRef, DELETE_WINDOW_MICROS, DeviceId, OpReference};
+use super::{EditView, OpProjection};
+use crate::{
+    AgentId, ChatMessageContent, ChatRef, DELETE_WINDOW_MICROS, DeleteError, DeviceId, OpReference,
+};
 
 pub(super) const TABLES: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS chat_messages (
@@ -197,13 +197,13 @@ impl OpProjection {
     /// fall within [`DELETE_WINDOW_MICROS`] of it. Returns whether there is
     /// anything left to delete: `false` when the message is deleted already,
     /// for everyone or for us.
-    pub(super) async fn validate_delete(
+    pub async fn check_delete(
         &self,
         chat: ChatRef,
         deleter: DeviceId,
         timestamp: u64,
         targets: &BTreeSet<OpReference>,
-    ) -> Result<bool, ProjectionError> {
+    ) -> anyhow::Result<Result<bool, DeleteError>> {
         let (kind, key) = chat_key(chat);
         let mut found = None;
         for target in targets {
@@ -216,29 +216,20 @@ impl OpProjection {
             .bind(target.hash_fn as u8)
             .bind(&target.digest)
             .fetch_optional(&mut *self.conn().await?)
-            .await
-            .map_err(anyhow::Error::from)?;
+            .await?;
             let Some(row) = row else { continue };
             if found.replace((target, row)).is_some() {
-                return Err(ProjectionError::invalid(
-                    "a delete must cover exactly one message",
-                ));
+                return Ok(Err(DeleteError::IncompleteChain));
             }
         }
         let Some((root, (author, message_timestamp, state))) = found else {
-            return Err(ProjectionError::invalid(
-                "a delete must name a message of the chat",
-            ));
+            return Ok(Err(DeleteError::TargetNotFound));
         };
         if author != deleter {
-            return Err(ProjectionError::invalid(format!(
-                "delete references another author's message: {:?} != {:?}",
-                author.aliased(),
-                deleter.aliased()
-            )));
+            return Ok(Err(DeleteError::NotAuthor));
         }
         if state != LIVE {
-            return Ok(false);
+            return Ok(Ok(false));
         }
         let edits: BTreeSet<_> = self
             .edits_of(chat, root)
@@ -248,16 +239,34 @@ impl OpProjection {
             .collect();
         let named: BTreeSet<_> = targets.iter().filter(|t| *t != root).cloned().collect();
         if edits != named {
-            return Err(ProjectionError::invalid(
-                "a delete must cover the entire edit chain of a message",
-            ));
+            return Ok(Err(DeleteError::IncompleteChain));
         }
         if timestamp.saturating_sub(message_timestamp as u64) > DELETE_WINDOW_MICROS {
-            return Err(ProjectionError::invalid(
-                "a delete must fall within the delete window of its message",
-            ));
+            return Ok(Err(DeleteError::WindowExpired));
         }
-        Ok(true)
+        Ok(Ok(true))
+    }
+
+    /// What a delete for everyone of the message version `target` names has
+    /// to cover: the message and every valid edit of it. `target` must be
+    /// the latest version.
+    pub async fn delete_targets(
+        &self,
+        chat: ChatRef,
+        target: &OpReference,
+    ) -> anyhow::Result<Result<BTreeSet<OpReference>, DeleteError>> {
+        if self.is_edited(chat, target).await? {
+            return Ok(Err(DeleteError::NotLatestEdit));
+        }
+        let root = self.message_root(chat, target).await?;
+        let mut targets: BTreeSet<_> = self
+            .edits_of(chat, &root)
+            .await?
+            .into_iter()
+            .map(|edit| edit.reference)
+            .collect();
+        targets.insert(root);
+        Ok(Ok(targets))
     }
 
     /// The current reactions to each message of `chat`, by the message's

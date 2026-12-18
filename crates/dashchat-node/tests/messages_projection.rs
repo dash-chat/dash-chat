@@ -259,24 +259,17 @@ async fn only_valid_edits_reach_the_projection() {
     .unwrap();
     let reference = alice.op_reference(chat_id, original.hash()).await.unwrap();
 
+    // Not the author.
+    bobbi
+        .edit_message_raw(chat_id, reference.clone(), "hijacked")
+        .await
+        .unwrap();
     let first = alice
         .edit_message(chat_id, original.hash(), "Hello")
         .await
         .unwrap();
-    // The author's own check reads the logs, which can lag a publish.
-    poll.wait_for(|| async {
-        let edits = edit_texts(&alice, &bobbi).await;
-        (edits == [["Hello"]]).then_some(()).ok_or(edits)
-    })
-    .await
-    .unwrap();
     alice
         .edit_message(chat_id, first.hash(), "Hello!")
-        .await
-        .unwrap();
-    // Not the author.
-    bobbi
-        .edit_message_raw(chat_id, reference.clone(), "hijacked")
         .await
         .unwrap();
     // A second edit of a target that is edited already.
