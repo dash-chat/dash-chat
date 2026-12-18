@@ -10,6 +10,7 @@ use tokio::sync::{Mutex, OwnedMutexGuard};
 use crate::Payload;
 
 mod acks;
+mod chat_messages;
 mod contacts;
 mod groups;
 mod messages;
@@ -17,13 +18,15 @@ mod profiles;
 mod reduce;
 mod scope;
 
+pub use chat_messages::MessageView;
 pub use contacts::PreacceptLog;
 pub use messages::TombstoneReason;
 pub use scope::{EngineCommand, Scope};
 
 // TODO: rework this not as migrations, but as a single schema that, when changed,
 //       triggers a re-projection of the db.
-const TABLES: [&[&str]; 5] = [
+const TABLES: [&[&str]; 6] = [
+    chat_messages::TABLES,
     profiles::TABLES,
     groups::TABLES,
     messages::TABLES,

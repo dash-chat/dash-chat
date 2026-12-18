@@ -1558,6 +1558,11 @@ impl Node {
         self.local_store.subscribed_spaces().await
     }
 
+    /// The messages of a chat, from the messages projection.
+    pub async fn messages(&self, chat: ChatRef) -> anyhow::Result<Vec<crate::MessageView>> {
+        self.projection.messages(chat).await
+    }
+
     /// Get all messages for a chat from the logs.
     ///
     /// In the real app, the interleaving of logs happens on the front end.

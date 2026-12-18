@@ -49,7 +49,7 @@ pub use p2panda_spaces::ActorId;
 pub use payload::*;
 pub use sealed::{SealContext, SealError, Sealed};
 pub use secret::Secret;
-pub use stores::{SpaceType, TopicType};
+pub use stores::{MessageView, SpaceType, TopicType};
 pub use topic::{Topic, TopicId};
 pub use topic_op::*;
 

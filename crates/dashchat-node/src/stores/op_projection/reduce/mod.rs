@@ -11,7 +11,9 @@ use p2panda::streams::ProcessedOperation;
 use super::{
     BadUseOfNode, EngineCommand, OpProjection, ProjectionError, Scope, operation_timestamp,
 };
-use crate::{AgentId, ChatPayload, DeviceId, Payload, Profile, SystemNotification, TopicOp};
+use crate::{
+    AgentId, ChatId, ChatPayload, DeviceId, Payload, Profile, SystemNotification, TopicOp,
+};
 
 impl Scope {
     pub async fn reduce(
@@ -49,9 +51,12 @@ impl Scope {
             None => plaintext,
         };
         let mut events = Vec::new();
+        let mut reference = None;
         if let Some(plaintext) = plaintext {
-            self.record_op_reference(topic, operation, &plaintext, preaccept.is_some())
-                .await?;
+            reference = Some(
+                self.record_op_reference(topic, operation, &plaintext, preaccept.is_some())
+                    .await?,
+            );
             events.extend(self.tombstone_notice(topic, operation.id()).await?);
         }
 
@@ -93,9 +98,23 @@ impl Scope {
                 // accepted; the copy they publish into the space afterwards
                 // gets here again.
                 let from_stranger = preaccept.is_some() && author != my_device;
+                let tombstoned = self.is_tombstoned(topic, operation.id()).await?;
+                if let Some(reference) = &reference
+                    && !tombstoned
+                {
+                    let chat = self.chat_ref(ChatId::from_topic_id(topic)).await?;
+                    self.add_message(
+                        chat,
+                        reference,
+                        author,
+                        operation_timestamp(operation),
+                        message,
+                    )
+                    .await?;
+                }
                 if let Some(media) = message.media()
                     && !from_stranger
-                    && !self.is_tombstoned(topic, operation.id()).await?
+                    && !tombstoned
                 {
                     self.command(EngineCommand::FetchMedia {
                         topic,
