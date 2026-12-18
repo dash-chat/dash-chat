@@ -14,12 +14,8 @@ use crate::Log;
 use crate::OpReference;
 use crate::node::publish::warn_if_slow;
 use crate::node::streams::{ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain};
-use crate::stores::{
-    BadUseOfNode, CodeInboxSide, EngineCommand, ProjectionError, ReplyInboxSide, SpaceType,
-    TombstoneReason,
-};
+use crate::stores::{BadUseOfNode, EngineCommand, ProjectionError, SpaceType, TombstoneReason};
 use crate::topic::AutoRegisteredTopic;
-use crate::{CodeInboxOp, TopicOp};
 
 use super::*;
 
@@ -439,24 +435,19 @@ impl Node {
                         self.enforce_tombstone(topic, hash).await?;
                     }
                 }
+                EngineCommand::JoinGroup { chat_id } => {
+                    self.join_chat_group(chat_id)
+                        .await
+                        .context("failed to join group from invitation")?;
+                }
+                EngineCommand::SaveKeybundle { keybundle } => {
+                    self.save_keybundle(keybundle).await?;
+                }
+                EngineCommand::AnswerCrossedRequests { peer } => {
+                    self.answer_crossed_requests_with(peer).await?;
+                }
             }
             self.projection.forget_command(id).await?;
-        }
-        Ok(())
-    }
-
-    /// Enforce the tombstone of every operation `reference` names in `topic`.
-    async fn enforce_tombstones(
-        &self,
-        topic: TopicId,
-        reference: &OpReference,
-    ) -> anyhow::Result<()> {
-        let hashes = self
-            .projection
-            .resolve_op_reference(topic, reference)
-            .await?;
-        for hash in hashes {
-            self.enforce_tombstone(topic, hash).await?;
         }
         Ok(())
     }
@@ -618,47 +609,6 @@ impl Node {
         let payload = preaccept_payload.as_ref().unwrap_or(operation.message());
 
         match &payload {
-            Payload::Chat(ChatPayload::JoinGroup { chat_id, .. }) => {
-                self.join_chat_group(*chat_id)
-                    .await
-                    .context("failed to join group from invitation")?;
-            }
-
-            Payload::Inbox(_) => match &topic_op {
-                TopicOp::CodeInbox(_, side, CodeInboxOp::ContactRequest(request)) => {
-                    // A request arrived on our advertised inbox. Perform no
-                    // network side-effects (bootstrap registration) and
-                    // disclose nothing about us until the user explicitly
-                    // accepts (see `accept_contact`). This
-                    // keeps an unsolicited request — e.g. anyone scanning a
-                    // shared QR — from amplifying our resources or handing our
-                    // profile to every scanner. The request is signed by the
-                    // scanner's device key (author), so we map that device to
-                    // the requester's agent_id directly rather than trusting
-                    // the embedded QR code's agent_id.
-                    if *side == CodeInboxSide::Mine && author != self.device_id() {
-                        self.save_keybundle(request.keybundle.clone()).await?;
-                    }
-                    // Mutual add: each of us requested the other in time.
-                    // Neither request accepts the other by itself. One of
-                    // us two answers the other's with a
-                    // `ContactRequestAccept` without waiting for a manual
-                    // tap, which creates the space, and that message is
-                    // what accepts the chat, on both sides. Whichever of
-                    // the two requests we process second gets us here. A
-                    // read-only node (the push extension) leaves this to
-                    // the app.
-                    self.answer_crossed_requests_with(request.peer).await?;
-                }
-                // `topic_op` only reads an acceptance written by the device
-                // whose QR we scanned, so a third party can not inject one
-                // with an agent id and profile of its choosing.
-                TopicOp::ReplyInbox(_, ReplyInboxSide::Mine { .. }, accept) => {
-                    self.save_keybundle(accept.keybundle.clone()).await?;
-                }
-                _ => {}
-            },
-
             Payload::Chat(ChatPayload::Message(m)) => {
                 // Mirror the author-side reply validation, but only for
                 // observability: an invalid reply annotation is ignored at
@@ -705,17 +655,6 @@ impl Node {
                 if let Err(err) = candidate.validate(&valid_ops) {
                     warn!(?err, op = ?hash.aliased(), "ignoring invalid edit message");
                     return Ok(());
-                }
-            }
-
-            Payload::Chat(ChatPayload::DeleteMessage { targets }) => {
-                // Enforce the tombstones the projection just recorded, dropping
-                // the targets' payloads. The delete op's *own* payload is only a
-                // list of references (nothing sensitive), so we fall through to
-                // `notify_payload` below: the frontend needs it to learn which
-                // messages were deleted and render their placeholders.
-                for target in targets {
-                    self.enforce_tombstones(topic, target).await?;
                 }
             }
 

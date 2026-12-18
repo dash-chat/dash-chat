@@ -1,23 +1,29 @@
 use aliased::Aliasing;
 use p2panda::streams::ProcessedOperation;
 
-use super::super::{OpProjection, ProjectionError};
-use crate::stores::ReplyInboxId;
+use super::super::{EngineCommand, ProjectionError, Scope};
+use crate::stores::{ReplyInboxId, ReplyInboxSide};
 use crate::{ContactAcceptOp, DeviceId, Payload, SystemNotification};
 
-impl OpProjection {
+impl Scope {
     // ACID: TODO: it's not correct to unconditionally save contact info here.
     //             This needs to be limited to only accepted requests.
     pub(super) async fn reduce_reply_inbox(
         &self,
         my_device: DeviceId,
         inbox: ReplyInboxId,
+        side: &ReplyInboxSide,
         author: DeviceId,
         operation: &ProcessedOperation<Payload>,
         accept: &ContactAcceptOp,
         events: &mut Vec<SystemNotification>,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
         let peer = accept.peer;
+        if matches!(side, ReplyInboxSide::Mine { .. }) {
+            self.command(EngineCommand::SaveKeybundle {
+                keybundle: accept.keybundle.clone(),
+            });
+        }
         let requester = if author == my_device { peer } else { my_device };
         if self
             .request_is_answered_on(my_device, peer, requester, (*inbox).into())

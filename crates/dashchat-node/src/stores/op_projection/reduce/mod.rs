@@ -67,13 +67,21 @@ impl Scope {
                 self.reduce_device_group(me, my_device, author, payload, operation, node)
                     .await?
             }
-            TopicOp::CodeInbox(_, _, op) => {
-                self.reduce_code_inbox(my_device, topic, author, operation, op, node)
+            TopicOp::CodeInbox(_, side, op) => {
+                self.reduce_code_inbox(my_device, topic, side, author, operation, op, node)
                     .await?
             }
-            TopicOp::ReplyInbox(inbox, _, accept) => {
-                self.reduce_reply_inbox(my_device, *inbox, author, operation, accept, &mut events)
-                    .await?
+            TopicOp::ReplyInbox(inbox, side, accept) => {
+                self.reduce_reply_inbox(
+                    my_device,
+                    *inbox,
+                    side,
+                    author,
+                    operation,
+                    accept,
+                    &mut events,
+                )
+                .await?
             }
         };
 

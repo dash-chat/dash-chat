@@ -3,11 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use p2panda::streams::ProcessedOperation;
 
 use super::super::messages::TombstoneReason;
-use super::super::{BadUseOfNode, OpProjection, ProjectionError};
+use super::super::{BadUseOfNode, EngineCommand, ProjectionError, Scope};
 use crate::stores::{DirectChatId, GroupChatId};
 use crate::{ChatId, ChatPayload, DeviceId, Payload, SystemNotification, TopicId};
 
-impl OpProjection {
+impl Scope {
     pub(super) async fn reduce_direct_chat(
         &self,
         chat: DirectChatId,
@@ -85,10 +85,14 @@ impl OpProjection {
             ChatPayload::DeleteMessage { targets } => {
                 let (canonical, copies) = self.resolve_delete_targets(topic, targets).await?;
                 let header = operation.processed().header();
-                if self
+                let anything_left = self
                     .validate_delete(topic, &header, &canonical, node)
-                    .await?
-                {
+                    .await?;
+                self.command(EngineCommand::EnforceTombstones {
+                    topic,
+                    hashes: copies.clone(),
+                });
+                if anything_left {
                     for target in targets {
                         self.add_reference_tombstone(target, TombstoneReason::DeletedForEveryone)
                             .await?;
@@ -121,6 +125,11 @@ impl OpProjection {
                 } else {
                     None
                 }
+            }
+
+            ChatPayload::JoinGroup { chat_id, .. } => {
+                self.command(EngineCommand::JoinGroup { chat_id: *chat_id });
+                None
             }
 
             ChatPayload::SetProfile(profile) => {

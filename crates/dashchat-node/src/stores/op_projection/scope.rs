@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use super::{Db, OpProjection};
-use crate::TopicId;
+use crate::{ChatId, DeviceId, TopicId};
 
 pub(super) const TABLES: &[&str] = &["CREATE TABLE IF NOT EXISTS pending_commands (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -23,6 +23,13 @@ pub enum EngineCommand {
         topic: TopicId,
         hashes: BTreeSet<Hash>,
     },
+    /// Join the group chat we were invited to.
+    JoinGroup { chat_id: ChatId },
+    /// Keep the key bundle a contact request or its acceptance carried.
+    SaveKeybundle { keybundle: p2panda::spaces::Member },
+    /// Accept `peer`'s contact request if it crossed ours and answering falls
+    /// to us.
+    AnswerCrossedRequests { peer: DeviceId },
 }
 
 /// What a reducer works through while one operation is reduced: the
