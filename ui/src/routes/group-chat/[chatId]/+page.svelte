@@ -7,8 +7,9 @@
 	} from '$lib/stores/use-signal';
 	import { createInfiniteQuery, createQuery } from '@tanstack/svelte-query';
 	import {
-		type LoadedTimeline,
+		type TimelineEvent,
 		groupInfoQuery,
+		timelineDays,
 		timelineQuery,
 	} from 'dash-chat-queries';
 	import { getContext, setContext, untrack } from 'svelte';
@@ -16,10 +17,12 @@
 	import { goto } from '$app/navigation';
 	import {
 		fullName,
+		type ChatEvent,
 		type ChatsStore,
 		type ContactsStore,
 		type DeviceId,
 		type Hash,
+		type GroupControlEvent,
 		type GroupMemberWithProfile,
 		type Message,
 	} from 'dash-chat-stores';
@@ -70,7 +73,8 @@
 	const members = useReactivePromise(store.allMembers);
 	const messageListData = useReactivePromises(() => [
 		contactsStore.myDeviceId(),
-		store.groupedEvents(),
+		store.messages.messages(),
+		store.controlEvents(),
 		store.allMembers(),
 		store.messages.readOnly(),
 	]);
@@ -85,26 +89,24 @@
 
 	const timeline = createInfiniteQuery(() => timelineQuery(chatId));
 
-	type Days = Awaited<ReturnType<typeof store.groupedEvents>>;
-
-	/** `days` from the oldest loaded entry they show on. */
-	function loadedDays(days: Days, loaded: LoadedTimeline): Days {
-		if (loaded.reachesTheStart) return days;
-		const shown = days.flatMap(day => day.eventsGroups).flat();
-		const position = new Map(shown.map(([hash], i) => [hash, i]));
-		const from =
-			loaded.hashes
-				.map(hash => position.get(hash))
-				.find(place => place !== undefined) ?? Infinity;
-		const isLoaded = (hash: Hash) => (position.get(hash) ?? -1) >= from;
-		return days
-			.map(day => ({
-				...day,
-				eventsGroups: day.eventsGroups
-					.map(group => group.filter(([hash]) => isLoaded(hash)))
-					.filter(group => group.length > 0),
-			}))
-			.filter(day => day.eventsGroups.length > 0);
+	function timelineEvents(
+		messages: Record<Hash, Message>,
+		controlEvents: Record<Hash, GroupControlEvent>,
+	): Array<TimelineEvent<ChatEvent>> {
+		return [
+			...Object.entries(messages).map(([hash, message]) => ({
+				hash,
+				event: { kind: 'message' as const, message },
+				timestamp: message.timestamp,
+				sender: message.author,
+			})),
+			...Object.entries(controlEvents).map(([hash, event]) => ({
+				hash,
+				event: { kind: 'control' as const, event },
+				timestamp: event.timestamp,
+				sender: undefined,
+			})),
+		];
 	}
 
 	$effect.pre(() => {
@@ -252,11 +254,14 @@
 				data-testid="group-chat-messages"
 			>
 				{#await $readMessageHashes then readHashes}
-					{#await $messageListData then [myDeviceId, allDays, members, readOnly]}
+					{#await $messageListData then [myDeviceId, storeMessages, controlEvents, members, readOnly]}
 						{#if timeline.data !== undefined}
-							{@const messageGroupsInDays = loadedDays(allDays, timeline.data)}
+							{@const messageGroupsInDays = timelineDays(
+								timelineEvents(storeMessages, controlEvents),
+								timeline.data,
+							)}
 							{#if timeline.hasNextPage}
-								{#key timeline.data.hashes.length}
+								{#key timeline.data}
 									<div class="-mb-1" use:fetchOlderPageWhenSeen></div>
 								{/key}
 							{/if}

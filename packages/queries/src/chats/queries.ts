@@ -2,7 +2,7 @@ import {
 	type InfiniteData,
 	infiniteQueryOptions,
 } from '@tanstack/svelte-query';
-import type { ChatId, Hash } from 'dash-chat-stores';
+import type { ChatId } from 'dash-chat-stores';
 
 import { type TimelinePage, getTimelinePage } from './commands';
 
@@ -12,33 +12,24 @@ export const chatKeys = {
 
 const PAGE_SIZE = 20;
 
-/** The part of a chat's timeline that is loaded. */
-export interface LoadedTimeline {
-	/** The loaded entries, oldest first. */
-	hashes: Hash[];
-	/** Whether the chat has nothing older than them. */
-	reachesTheStart: boolean;
+/** When the oldest of the loaded entries was written, in milliseconds since
+ * the UNIX epoch: 0 once the chat has none older. */
+function loadedFrom(data: InfiniteData<TimelinePage, number | null>): number {
+	const oldestPage = data.pages.at(-1);
+	if (oldestPage === undefined || !oldestPage.hasOlder) return 0;
+	return oldestPage.entries[0].timestamp;
 }
 
-function loadedTimeline(
-	data: InfiniteData<TimelinePage, Hash | null>,
-): LoadedTimeline {
-	const oldestFirst = [...data.pages].reverse();
-	return {
-		hashes: oldestFirst.flatMap(page => page.entries.map(entry => entry.hash)),
-		reachesTheStart: oldestFirst[0]?.hasOlder !== true,
-	};
-}
-
-/** The group chat's timeline, a page at a time from the newest. */
+/** How far back the group chat's timeline is loaded, a page at a time from
+ * the newest. */
 export const timelineQuery = (chatId: ChatId) =>
 	infiniteQueryOptions({
 		queryKey: chatKeys.timeline(chatId),
-		initialPageParam: null as Hash | null,
+		initialPageParam: null as number | null,
 		queryFn: ({ pageParam }) => getTimelinePage(chatId, pageParam, PAGE_SIZE),
 		getNextPageParam: (page: TimelinePage) =>
-			page.hasOlder ? page.entries[0].hash : undefined,
-		select: loadedTimeline,
+			page.hasOlder ? page.entries[0].timestamp : undefined,
+		select: loadedFrom,
 		// A chat opens on its newest page each time.
 		gcTime: 0,
 	});
