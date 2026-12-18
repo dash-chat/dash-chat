@@ -189,6 +189,13 @@ slow-timeout = { period = "60s", terminate-after = 8, on-timeout = "fail" }
 filter = 'binary(online_peers) & test(every_member_of_a_large_group_is_online)'
 slow-timeout = { period = "60s", terminate-after = 4, on-timeout = "fail" }
 
+# The two heaviest node tests still run past their 480s there when anything
+# runs beside them.
+[[profile.default.overrides]]
+platform = 'cfg(windows)'
+filter = 'binary(large_group_memory) | binary(lan_sync_crowded_address_book)'
+threads-required = "num-cpus"
+
 # A Windows runner running one node test per core is loaded enough that the
 # tests' own waits (30s for a contact, 60s for a chat to settle) run out in
 # whichever tests it happens to slow down.
