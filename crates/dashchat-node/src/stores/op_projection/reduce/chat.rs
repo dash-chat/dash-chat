@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use p2panda::streams::ProcessedOperation;
 
 use super::super::messages::TombstoneReason;
-use super::super::{BadUseOfNode, EngineCommand, ProjectionError, Scope};
+use super::super::{BadUseOfNode, EngineCommand, ProjectionError, Scope, operation_timestamp};
 use crate::stores::{DirectChatId, GroupChatId};
 use crate::{ChatId, ChatPayload, DeviceId, Payload, SystemNotification, TopicId};
 
@@ -127,6 +127,19 @@ impl Scope {
                 } else {
                     None
                 }
+            }
+
+            ChatPayload::Reaction(reaction) => {
+                let chat = self.chat_ref(ChatId::from_topic_id(topic)).await?;
+                self.set_reaction(
+                    chat,
+                    &reaction.target,
+                    author,
+                    operation_timestamp(operation),
+                    reaction.emoji.clone().into_inner(),
+                )
+                .await?;
+                None
             }
 
             ChatPayload::JoinGroup { chat_id, .. } => {

@@ -151,3 +151,63 @@ async fn deletes_reach_the_projection() {
     .unwrap();
     assert_eq!(texts(&alice, &bobbi).await, deleted);
 }
+
+async fn reactions(node: &TestNode, peer: &TestNode) -> Vec<Vec<(AgentId, String)>> {
+    node.messages(ChatRef::Direct(peer.device_id()))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.reactions.into_iter().collect())
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reactions_reach_the_projection() {
+    dashchat_node::testing::setup_tracing(&["dashchat=info"], true);
+    let poll = PollConfig::default();
+    let mailbox = MemMailbox::new();
+    let alice = make_node(&mailbox, "alice").await;
+    let bobbi = make_node(&mailbox, "bobbi").await;
+    alice
+        .behavior()
+        .initiate_and_establish_contact(&bobbi)
+        .await
+        .unwrap();
+    let chat_id = alice.direct_chat_with(&bobbi).await;
+
+    let one = alice.send_message_raw(chat_id, "one".into()).await.unwrap();
+    poll.wait_for(|| async {
+        let n = texts(&bobbi, &alice).await.len();
+        (n == 1).then_some(()).ok_or(n)
+    })
+    .await
+    .unwrap();
+
+    bobbi
+        .add_reaction(chat_id, one.hash(), Some("👍".into()))
+        .await
+        .unwrap();
+    bobbi
+        .add_reaction(chat_id, one.hash(), Some("🎉".into()))
+        .await
+        .unwrap();
+    let replaced = vec![vec![(bobbi.agent_id(), "🎉".to_string())]];
+    for (node, peer) in [(&alice, &bobbi), (&bobbi, &alice)] {
+        poll.wait_for(|| async {
+            let reactions = reactions(node, peer).await;
+            (reactions == replaced).then_some(()).ok_or(reactions)
+        })
+        .await
+        .unwrap();
+    }
+
+    bobbi.add_reaction(chat_id, one.hash(), None).await.unwrap();
+    for (node, peer) in [(&alice, &bobbi), (&bobbi, &alice)] {
+        poll.wait_for(|| async {
+            let reactions = reactions(node, peer).await;
+            (reactions == [vec![]]).then_some(()).ok_or(reactions)
+        })
+        .await
+        .unwrap();
+    }
+}

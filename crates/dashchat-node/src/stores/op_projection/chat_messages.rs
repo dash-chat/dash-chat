@@ -1,11 +1,14 @@
 //! The messages of each chat, as the frontend shows them.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 use super::OpProjection;
-use crate::{ChatMessageContent, ChatRef, DeviceId, OpReference};
+use crate::{AgentId, ChatMessageContent, ChatRef, DeviceId, OpReference};
 
-pub(super) const TABLES: &[&str] = &["CREATE TABLE IF NOT EXISTS chat_messages (
+pub(super) const TABLES: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS chat_messages (
         chat_kind INTEGER NOT NULL,
         chat_key BLOB NOT NULL,
         hash_fn INTEGER NOT NULL,
@@ -15,7 +18,18 @@ pub(super) const TABLES: &[&str] = &["CREATE TABLE IF NOT EXISTS chat_messages (
         lamport INTEGER NOT NULL,
         content BLOB,
         PRIMARY KEY (chat_kind, chat_key, hash_fn, digest)
-    )"];
+    )",
+    "CREATE TABLE IF NOT EXISTS chat_message_reactions (
+        chat_kind INTEGER NOT NULL,
+        chat_key BLOB NOT NULL,
+        hash_fn INTEGER NOT NULL,
+        digest BLOB NOT NULL,
+        author BLOB NOT NULL,
+        timestamp INTEGER NOT NULL,
+        emoji TEXT,
+        PRIMARY KEY (chat_kind, chat_key, hash_fn, digest, author)
+    )",
+];
 
 /// A message of a chat. Its reference is the same in every log the message
 /// was published to, so a message replayed from a preaccept log into the
@@ -28,6 +42,8 @@ pub struct MessageView {
     pub lamport: u64,
     /// Absent once the message was deleted for everyone.
     pub content: Option<ChatMessageContent>,
+    /// The emoji each agent currently reacts with. Empty once deleted.
+    pub reactions: BTreeMap<AgentId, String>,
 }
 
 fn chat_key(chat: ChatRef) -> (u8, Vec<u8>) {
@@ -50,9 +66,12 @@ impl OpProjection {
         .bind(key)
         .fetch_all(&mut *self.conn().await?)
         .await?;
+        let mut reactions = self.reactions(chat).await?;
         rows.into_iter()
             .map(|(hash_fn, digest, author, timestamp, lamport, content)| {
+                let reactions = reactions.remove(&(hash_fn, digest.clone()));
                 Ok(MessageView {
+                    reactions: reactions.filter(|_| content.is_some()).unwrap_or_default(),
                     reference: OpReference {
                         hash_fn: serde_json::from_value(hash_fn.into())?,
                         digest,
@@ -124,14 +143,80 @@ impl OpProjection {
         reference: &OpReference,
     ) -> anyhow::Result<()> {
         let (kind, key) = chat_key(chat);
-        sqlx::query(
+        for delete in [
             "DELETE FROM chat_messages
              WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
+            "DELETE FROM chat_message_reactions
+             WHERE chat_kind = ? AND chat_key = ? AND hash_fn = ? AND digest = ?",
+        ] {
+            sqlx::query(delete)
+                .bind(kind)
+                .bind(key.clone())
+                .bind(reference.hash_fn as u8)
+                .bind(&reference.digest)
+                .execute(&mut *self.conn().await?)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// The current reactions to each message of `chat`, by the message's
+    /// reference. A device whose agent is not known yet does not count, and
+    /// of an agent's devices the one that reacted last does.
+    async fn reactions(
+        &self,
+        chat: ChatRef,
+    ) -> anyhow::Result<BTreeMap<(u8, Vec<u8>), BTreeMap<AgentId, String>>> {
+        let (kind, key) = chat_key(chat);
+        let rows: Vec<(u8, Vec<u8>, DeviceId, Option<String>)> = sqlx::query_as(
+            "SELECT hash_fn, digest, author, emoji FROM chat_message_reactions
+             WHERE chat_kind = ? AND chat_key = ?
+             ORDER BY timestamp",
         )
         .bind(kind)
         .bind(key)
-        .bind(reference.hash_fn as u8)
-        .bind(&reference.digest)
+        .fetch_all(&mut *self.conn().await?)
+        .await?;
+        let mut reactions: BTreeMap<_, BTreeMap<AgentId, String>> = BTreeMap::new();
+        for (hash_fn, digest, author, emoji) in rows {
+            let Some(agent) = self.lookup_contact_by_device_id(author).await? else {
+                continue;
+            };
+            let of_message = reactions.entry((hash_fn, digest)).or_default();
+            match emoji {
+                Some(emoji) => of_message.insert(agent, emoji),
+                None => of_message.remove(&agent),
+            };
+        }
+        Ok(reactions)
+    }
+
+    /// Record `author`'s reaction to the message `target` names, unless a
+    /// later one of theirs is held. `emoji` is `None` to take a reaction back.
+    pub(super) async fn set_reaction(
+        &self,
+        chat: ChatRef,
+        target: &OpReference,
+        author: DeviceId,
+        timestamp: u64,
+        emoji: Option<String>,
+    ) -> anyhow::Result<()> {
+        let (kind, key) = chat_key(chat);
+        sqlx::query(
+            "INSERT INTO chat_message_reactions
+             (chat_kind, chat_key, hash_fn, digest, author, timestamp, emoji)
+             VALUES (?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT (chat_kind, chat_key, hash_fn, digest, author) DO UPDATE
+             SET timestamp = excluded.timestamp, emoji = excluded.emoji
+             WHERE excluded.timestamp >= timestamp",
+        )
+        .bind(kind)
+        .bind(key)
+        .bind(target.hash_fn as u8)
+        .bind(&target.digest)
+        .bind(author)
+        .bind(timestamp as i64)
+        .bind(emoji)
         .execute(&mut *self.conn().await?)
         .await?;
         Ok(())
