@@ -1,7 +1,9 @@
+mod held_topic;
 mod local_store;
 mod op_projection;
 mod op_store;
 
+pub use held_topic::*;
 pub use local_store::*;
 pub use op_projection::*;
 pub use op_store::*;

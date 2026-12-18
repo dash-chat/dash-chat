@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+use super::held_topic::HeldTopic;
+
 use chrono::{DateTime, Utc};
 use p2panda::Credentials;
 use p2panda_core::Hash;
@@ -93,7 +95,7 @@ impl From<SpaceType> for TopicType {
 /// the UI, and their own request stays unanswered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, sqlx::Type)]
 #[repr(i64)]
-enum Side {
+pub(super) enum Side {
     Mine = 0,
     Theirs = 1,
 }
@@ -258,6 +260,17 @@ impl LocalStore {
                 .fetch_optional(&self.pool)
                 .await?;
         Ok(row.map(|(topic_type,)| topic_type))
+    }
+
+    /// The topic as what the row we hold it with says it is, if we hold it.
+    pub async fn held_topic(&self, topic: TopicId) -> anyhow::Result<Option<HeldTopic>> {
+        let row: Option<(TopicType, Option<Side>, Option<DeviceId>)> =
+            sqlx::query_as("SELECT topic_type, side, peer FROM topics WHERE topic_id = ?")
+                .bind(topic.as_bytes().to_vec())
+                .fetch_optional(&self.pool)
+                .await?;
+        row.map(|(topic_type, side, peer)| HeldTopic::new(topic, topic_type, side, peer))
+            .transpose()
     }
 
     /// Reads pick a topic's message log by its row (`Node::app_message_log_id`), so
@@ -642,6 +655,7 @@ mod tests {
     use pretty_assertions::assert_eq;
 
     use super::*;
+    use crate::stores::CodeInboxSide;
     use crate::{stores::create_sqlite_pool, topic::Topic};
     use chrono::{Duration, Utc};
 
@@ -743,10 +757,14 @@ mod tests {
             .add_active_inbox_topic(advertised.clone())
             .await
             .unwrap();
-        assert_eq!(
-            store.get_advertised_inbox_topics().await.unwrap(),
-            BTreeSet::from([advertised])
-        );
+        assert!(matches!(
+            store.held_topic(*advertised.topic).await.unwrap(),
+            Some(HeldTopic::CodeInbox(_, CodeInboxSide::Mine))
+        ));
+        assert!(matches!(
+            store.held_topic(*chat).await.unwrap(),
+            Some(HeldTopic::DirectChat(id)) if *id == chat
+        ));
     }
 
     #[tokio::test]

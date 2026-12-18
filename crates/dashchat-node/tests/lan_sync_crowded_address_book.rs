@@ -209,7 +209,7 @@ async fn establish_contact(initiator: &TestNode, other: &TestNode, unreachable_p
 async fn send_and_await_delivery(
     sender: &TestNode,
     receiver: &TestNode,
-    topic: DirectChatId,
+    topic: ChatId,
     text: &str,
 ) {
     let sent_at = Instant::now();
@@ -217,7 +217,7 @@ async fn send_and_await_delivery(
     await_delivery(receiver, topic, text, sent_at).await;
 }
 
-async fn await_delivery(receiver: &TestNode, topic: DirectChatId, text: &str, since: Instant) {
+async fn await_delivery(receiver: &TestNode, topic: ChatId, text: &str, since: Instant) {
     let poll = PollConfig {
         poll_timeout: LAN_DELIVERY_DEADLINE,
         ..PollConfig::default()
