@@ -48,6 +48,19 @@ pub async fn create_group(
         .map_err(|e| format!("Failed to create group: {e:?}"))
 }
 
+/// The group's name, description and image. None for a group nobody has
+/// named yet.
+#[tauri::command]
+pub async fn get_group_info(
+    chat_id: ChatId,
+    app_node_manager: State<'_, AppNodeManager>,
+) -> Result<Option<GroupInfo>, String> {
+    let node = app_node_manager.get().await?;
+    node.get_group_info(chat_id.into())
+        .await
+        .map_err(|e| format!("Failed to get group info: {e:?}"))
+}
+
 #[tauri::command]
 pub async fn set_group_info(
     chat_id: ChatId,
