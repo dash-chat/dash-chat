@@ -1,14 +1,12 @@
 use anyhow::anyhow;
 use derive_more::derive::From;
-use futures::StreamExt;
 use p2panda::NodeId;
 use p2panda::operation::Header;
 use p2panda::streams::{ProcessedOperation, Source};
 
-use crate::{TopicOperation, TopicType};
+use crate::TopicOperation;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::error::TrySendError;
-use tokio_stream::wrappers::ReceiverStream;
 use tracing::{debug, error, warn};
 
 use crate::AckedOp;
@@ -21,7 +19,6 @@ use crate::node::streams::{
 use crate::stores::{
     EngineCommand, FollowUp, Outcome, ProjectionError, SpaceType, TombstoneReason,
 };
-use crate::topic::AutoRegisteredTopic;
 
 use super::*;
 
@@ -102,27 +99,6 @@ pub enum SystemNotification {
 }
 
 impl Node {
-    /// Register a topic as subscribed in the database, and initialize it.
-    /// When the node restarts, the topic will be rejoined as a space by
-    /// [`Self::initialize_space`]: every auto-registered topic is a space.
-    ///
-    /// Note that some topics are excluded from automatic registration, such as inbox topics.
-    /// They have to be registered separately with extra context.
-    ///
-    /// Idempotent.
-    #[tracing::instrument(skip(self), fields(topic = ?topic.aliased()))]
-    pub(crate) async fn register_and_join_space<K: AutoRegisteredTopic>(
-        &self,
-        topic: Topic<K>,
-        space: SpaceType,
-    ) -> anyhow::Result<()> {
-        self.local_store
-            .register_space_as_subscribed(topic, space)
-            .await?;
-        self.initialize_space(*topic).await?;
-        Ok(())
-    }
-
     /// Create a space we own, persist it for restart, and import its mailbox stream.
     pub(crate) async fn create_and_register_space(
         &self,
@@ -159,14 +135,6 @@ impl Node {
         Ok((chat_id, space))
     }
 
-    pub(crate) async fn join_presence(&self, chat_id: ChatId) -> anyhow::Result<()> {
-        if !self.config.enable_p2p {
-            return Ok(());
-        }
-        self.online_peers.join(*chat_id).await?;
-        Ok(())
-    }
-
     /// Internal function to start the necessary tasks for processing network activity
     /// for a given topic.
     ///
@@ -184,60 +152,12 @@ impl Node {
         Ok(())
     }
 
-    /// Rejoin a registered space on node startup and import its mailbox stream.
-    #[tracing::instrument(skip(self), fields(topic = ?topic.aliased()))]
-    pub(crate) async fn initialize_space(&self, topic: TopicId) -> anyhow::Result<()> {
-        topic.alias_numbered();
-        tracing::info!(topic = ?topic.aliased(), "initialize space");
-
-        let space = self.local_store.topic_type(topic).await?;
-        let space = space
-            .and_then(TopicType::as_space)
-            .with_context(|| format!("topic {:?} is not held as a space", topic.aliased()))?;
-        self.streams.join_space(topic, space).await?;
-        self.import_mailbox_stream(topic).await?;
-        self.notify_topic_subscribed(topic).await;
-        Ok(())
-    }
-
     /// Subscribe to a non-Space topic stream.
     async fn subscribe_to_stream(&self, topic: TopicId) -> anyhow::Result<()> {
         debug!(topic = ?topic.aliased(), "subscribe to stream");
 
         self.streams.inboxes.subscribe(topic.into()).await?;
         self.notify_topic_subscribed(topic).await;
-        Ok(())
-    }
-
-    /// Tell the host (push notifications) that this node now receives traffic for a topic.
-    async fn notify_topic_subscribed(&self, topic: TopicId) {
-        if let Some(tx) = &self.topic_subscribed_tx {
-            let _ = tx.send(topic).await;
-        }
-    }
-
-    /// Import external operation stream from a mailbox, unless it is already imported.
-    pub(super) async fn import_mailbox_stream(&self, topic: TopicId) -> anyhow::Result<()> {
-        let Some(mailbox_rx) = self.mailboxes.subscribe(topic.into()).await? else {
-            return Ok(());
-        };
-        debug!(topic = ?topic.aliased(), "import mailbox stream");
-
-        let stream = Box::pin(ReceiverStream::new(mailbox_rx).map(Operation::from));
-        self.import_stream(topic, stream).await?;
-
-        // What the topic already holds is waiting in the mailbox: fetch it
-        // now rather than at the next scheduled poll.
-        self.mailboxes.request_sync(Some(topic.into())).await;
-        Ok(())
-    }
-
-    pub(super) async fn import_stream(
-        &self,
-        topic: TopicId,
-        stream: std::pin::Pin<Box<dyn futures::Stream<Item = Operation> + Send>>,
-    ) -> anyhow::Result<()> {
-        self.streams.import(topic.into(), stream).await?;
         Ok(())
     }
 
@@ -523,35 +443,11 @@ impl Node {
     /// Run the commands a reducer left for the engine, in the order it gave them.
     async fn run_commands(&self, commands: Vec<EngineCommand>) -> anyhow::Result<()> {
         for command in commands {
-            match command {
-                EngineCommand::DropBodies { topic, hashes } => {
-                    for hash in hashes {
-                        self.enforce_tombstone(topic, hash).await?;
-                    }
-                }
-                EngineCommand::JoinSpace { topic, space } => {
-                    self.join_space(ChatId::from_topic_id(topic), space)
-                        .await
-                        .context("failed to join a space")?;
-                }
-                EngineCommand::SaveKeybundle { keybundle } => {
-                    self.save_keybundle(keybundle).await?;
-                }
-                EngineCommand::FetchMedia {
-                    topic,
-                    author,
-                    op,
-                    media,
-                } => {
-                    let Some(blob_sync) = &self.blob_sync else {
-                        continue;
-                    };
-                    self.blob_decrypt_index.insert_blobs(topic, &media);
-                    for item in media.iter() {
-                        blob_sync
-                            .add_to_fetch_pool(topic, author, op, item.hash())
-                            .await?;
-                    }
+            if let Some(EngineCommand::DropBodies { topic, hashes }) =
+                self.engine.run(command).await?
+            {
+                for hash in hashes {
+                    self.enforce_tombstone(topic, hash).await?;
                 }
             }
         }

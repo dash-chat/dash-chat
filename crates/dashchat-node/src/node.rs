@@ -1,5 +1,6 @@
 mod app_processing;
 mod device_group;
+mod engine;
 mod message_acks;
 mod preaccept;
 mod profile;
@@ -20,6 +21,7 @@ use crate::error::{
 };
 use crate::filesystem::Filesystem;
 use crate::membership::{action_adds_member, membership_action};
+use crate::node::engine::Engine;
 use crate::node::streams::{Space, Streams};
 #[cfg(feature = "testing")]
 use crate::testing::TestNode;
@@ -258,20 +260,13 @@ pub struct NodeStorageInputs {
 
 pub type DashResolver = StrongRemove<VerifyingKey, Hash, Operation, ()>;
 
-#[derive(Clone)]
+#[derive(Clone, derive_more::Deref)]
 pub struct Node {
-    pub op_store: OpStore,
-
-    pub mailboxes: Mailboxes<MailboxOperation, OpStore>,
-
-    pub online_peers: OnlinePeers,
-
-    pub config: NodeConfig,
+    #[deref]
+    engine: Engine,
 
     notification_tx: Option<mpsc::Sender<Notification>>,
-    topic_subscribed_tx: Option<mpsc::Sender<TopicId>>,
 
-    streams: Arc<Streams>,
     processor_cancel_tx: mpsc::Sender<()>,
     processor_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     stored_topics_init_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -281,7 +276,6 @@ pub struct Node {
     /// These are kept to avoid redundant duplicate calls to node.insert_bootstrap.
     registered_bootstraps: Arc<Mutex<HashSet<(NodeId, RelayUrl)>>>,
 
-    pub local_store: LocalStore,
     pub projection: OpProjection,
     /// Held only so the gate keeps watching these pools for as long as the node lives.
     _local_pool: sqlite_gate::GatedPool,
@@ -290,13 +284,6 @@ pub struct Node {
     node_keys: NodeKeys,
 
     filesystem: Filesystem,
-    /// `None` when [`NodeConfig::enable_blob_sync`] is off (the iOS push
-    /// extension), which only reads the operation to build a notification and
-    /// never touches media blobs. Skipping it avoids opening the iroh-blobs
-    /// `redb` metadata store — whose exclusive single-process lock the always-on
-    /// main app holds, which would otherwise deadlock the extension's node build.
-    blob_sync: Option<BlobSync>,
-    blob_decrypt_index: BlobDecryptIndex,
     blob_fetch_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     /// `None` when p2panda was spawned with no networking layer, which happens
     /// once nothing needs the endpoint (see [`Self::init`]).
@@ -531,26 +518,28 @@ impl Node {
             streams.p2panda().clone(),
         );
         let node = Self {
-            online_peers,
-            op_store,
-            mailboxes,
-            config,
+            engine: Engine {
+                online_peers,
+                op_store,
+                mailboxes,
+                config,
+                local_store: storage.local_store,
+                streams,
+                topic_subscribed_tx,
+                blob_sync,
+                blob_decrypt_index,
+            },
             filesystem: storage.filesystem,
-            local_store: storage.local_store,
             projection,
             _local_pool: storage.db_pool,
             _op_store_pool: op_store_pool,
             http_client: Arc::new(dashchat_utils::http_client()?),
             node_keys,
             notification_tx,
-            topic_subscribed_tx,
-            streams,
             processor_cancel_tx,
             processor_handle: Default::default(),
             stored_topics_init_handle: Default::default(),
             registered_bootstraps: Default::default(),
-            blob_sync,
-            blob_decrypt_index,
             blob_fetch_handle: Default::default(),
             endpoint,
             network_change_handle: Default::default(),
@@ -1431,13 +1420,6 @@ impl Node {
         Ok(())
     }
 
-    pub async fn join_space(&self, chat_id: ChatId, space_type: SpaceType) -> anyhow::Result<()> {
-        tracing::info!(?chat_id, "joined space");
-        self.register_and_join_space(chat_id, space_type).await?;
-        self.join_presence(chat_id).await?;
-        Ok(())
-    }
-
     pub async fn get_groups(&self) -> anyhow::Result<Vec<ChatId>> {
         self.projection.get_group_chat_ids().await
     }
@@ -1458,14 +1440,6 @@ impl Node {
             .with_node(async |node| node.member(*device_id))
             .await?;
         pending.registered().await?;
-        Ok(())
-    }
-
-    pub async fn save_keybundle(&self, keybundle: p2panda::spaces::Member) -> anyhow::Result<()> {
-        self.streams
-            .p2panda()
-            .with_node(async |node| node.register_member(keybundle).await)
-            .await??;
         Ok(())
     }
 
