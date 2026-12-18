@@ -13,7 +13,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 use crate::node::streams::{StreamsError, TopicStreams};
 use crate::stores::OpProjection;
-use crate::{DeviceId, TopicId};
+use crate::{DeviceId, Payload, TopicId};
 
 const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
 const OFFLINE_AFTER: Duration = Duration::from_secs(12);
@@ -38,12 +38,16 @@ pub(crate) type PresenceStream = (
 pub struct OnlinePeers {
     me: DeviceId,
     projection: OpProjection,
-    streams: Arc<TopicStreams>,
+    streams: Arc<TopicStreams<Payload>>,
     presence_by_topic: Arc<Mutex<HashMap<TopicId, TopicPresence>>>,
 }
 
 impl OnlinePeers {
-    pub(crate) fn new(me: DeviceId, projection: OpProjection, streams: Arc<TopicStreams>) -> Self {
+    pub(crate) fn new(
+        me: DeviceId,
+        projection: OpProjection,
+        streams: Arc<TopicStreams<Payload>>,
+    ) -> Self {
         Self {
             me,
             projection,
@@ -96,7 +100,7 @@ impl OnlinePeers {
 #[derive(Clone)]
 struct TopicPresence {
     topic: TopicId,
-    streams: Arc<TopicStreams>,
+    streams: Arc<TopicStreams<Payload>>,
     peers: Arc<TopicPeers>,
     /// `Some` while we are present on the topic. Held across a leave until its `Bye` is out, so
     /// a join waits for it.
@@ -104,7 +108,7 @@ struct TopicPresence {
 }
 
 impl TopicPresence {
-    fn new(topic: TopicId, streams: Arc<TopicStreams>) -> Self {
+    fn new(topic: TopicId, streams: Arc<TopicStreams<Payload>>) -> Self {
         Self {
             topic,
             streams,

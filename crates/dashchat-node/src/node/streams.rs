@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fmt::Debug;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,6 +24,7 @@ use p2panda_core::traits::Digest;
 use p2panda_encryption::crypto::xchacha20::XAeadNonce;
 use p2panda_encryption::data_scheme::GroupSecretId;
 use p2panda_spaces::{SecretsError, SpaceSecrets};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::select;
@@ -31,11 +33,14 @@ use tokio::task::JoinSet;
 use tokio_stream::StreamMap;
 use tracing::{error, warn};
 
-use crate::Payload;
+/// What a topic's operations carry.
+pub trait Body: Serialize + DeserializeOwned + Debug + Clone + Send + Sync + 'static {}
+
+impl<M> Body for M where M: Serialize + DeserializeOwned + Debug + Clone + Send + Sync + 'static {}
 
 const SPACE_JOIN_TIMEOUT: Duration = Duration::from_secs(30);
 
-type JoinedSpace = Shared<BoxFuture<'static, Option<Arc<p2panda::spaces::Space<Payload>>>>>;
+type JoinedSpace<M> = Shared<BoxFuture<'static, Option<Arc<p2panda::spaces::Space<M>>>>>;
 
 /// A space we created or subscribed to.
 ///
@@ -43,14 +48,14 @@ type JoinedSpace = Shared<BoxFuture<'static, Option<Arc<p2panda::spaces::Space<P
 /// topic before we are admitted. The space API itself (`run`) waits for p2panda to report us
 /// joined, which for a subscribed space happens once the admitting control messages arrive.
 #[derive(Clone)]
-pub struct Space {
+pub struct Space<M: Body> {
     topic: Topic,
-    tx: StreamPublisher<Payload>,
-    joined: JoinedSpace,
+    tx: StreamPublisher<M>,
+    joined: JoinedSpace<M>,
 }
 
-impl Space {
-    pub fn created(topic: Topic, space: p2panda::spaces::Space<Payload>) -> Self {
+impl<M: Body> Space<M> {
+    pub fn created(topic: Topic, space: p2panda::spaces::Space<M>) -> Self {
         Self {
             topic,
             tx: space.publisher().clone(),
@@ -60,7 +65,7 @@ impl Space {
         }
     }
 
-    pub fn pending(topic: Topic, space: PendingSpace<Payload>) -> Self {
+    pub fn pending(topic: Topic, space: PendingSpace<M>) -> Self {
         Self {
             topic,
             tx: space.publisher().clone(),
@@ -78,7 +83,7 @@ impl Space {
         }
     }
 
-    pub fn publisher(&self) -> &StreamPublisher<Payload> {
+    pub fn publisher(&self) -> &StreamPublisher<M> {
         &self.tx
     }
 
@@ -96,7 +101,7 @@ impl Space {
     /// Therefore, we require any state operation to be run on its own task.
     pub async fn run<T, E, F>(
         &self,
-        f: impl FnOnce(Arc<p2panda::spaces::Space<Payload>>) -> F + Send + 'static,
+        f: impl FnOnce(Arc<p2panda::spaces::Space<M>>) -> F + Send + 'static,
     ) -> Result<Result<T, E>, StreamsError>
     where
         T: Send + 'static,
@@ -148,11 +153,11 @@ pub(crate) type ProcessedTx = oneshot::Sender<Result<Header, ProcessorError>>;
 type ProcessedRx = oneshot::Receiver<Result<Header, ProcessorError>>;
 
 /// Something [`Drain::next`] hands to the application processor.
-pub enum ProcessorEvent {
+pub enum ProcessorEvent<M> {
     /// An operation ready for application processing. `processed_tx` is set when a local
     /// `publish` is awaiting it, and must be resolved once processing is done.
     Operation {
-        operation: ProcessedOperation<Payload>,
+        operation: ProcessedOperation<M>,
         source: Source,
         processed_tx: Option<ProcessedTx>,
     },
@@ -179,7 +184,7 @@ pub enum ProcessorEvent {
 /// This is a thin wrapper around the p2panda node API which holds all publish handles.
 /// Every subscription stream is merged into the [`Drain`], which is created at the same
 /// time as `Streams`.
-pub struct TopicStreams {
+pub struct TopicStreams<M: Body> {
     /// p2panda node. Taken by [`shutdown`](Self::shutdown): dropping it stops p2panda's
     /// network actors, which share the operation store's pool.
     node: tokio::sync::RwLock<Option<p2panda::Node>>,
@@ -192,26 +197,26 @@ pub struct TopicStreams {
     ///
     /// Held across opening a new topic's stream so two callers racing on the same new topic
     /// can't open it twice.
-    publishers: tokio::sync::Mutex<HashMap<Topic, Publisher>>,
+    publishers: tokio::sync::Mutex<HashMap<Topic, Publisher<M>>>,
 
     /// Senders for locally authored operations awaiting application processing, keyed by
     /// operation hash. When the operation has been fully processed, we remove the sender from
     /// the map and fire its signal.
     in_process: Arc<std::sync::Mutex<HashMap<Hash, ProcessedTx>>>,
 
-    drain_tx: mpsc::UnboundedSender<DrainCommand>,
+    drain_tx: mpsc::UnboundedSender<DrainCommand<M>>,
 
     shut_down: AtomicBool,
 }
 
 #[derive(Clone, From)]
-pub enum Publisher {
-    Stream(StreamPublisher<Payload>),
-    Space(Space),
+pub enum Publisher<M: Body> {
+    Stream(StreamPublisher<M>),
+    Space(Space<M>),
 }
 
-impl Publisher {
-    pub fn tx(&self) -> &StreamPublisher<Payload> {
+impl<M: Body> Publisher<M> {
+    pub fn tx(&self) -> &StreamPublisher<M> {
         match self {
             Publisher::Stream(tx) => tx,
             Publisher::Space(space) => space.publisher(),
@@ -219,13 +224,13 @@ impl Publisher {
     }
 }
 
-pub enum Subscriber {
-    Stream(StreamSubscription<Payload>),
-    Space(SpaceSubscription<Payload>),
+pub enum Subscriber<M> {
+    Stream(StreamSubscription<M>),
+    Space(SpaceSubscription<M>),
 }
 
-impl Stream for Subscriber {
-    type Item = StreamEvent<Payload>;
+impl<M: Body> Stream for Subscriber<M> {
+    type Item = StreamEvent<M>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         match &mut *self {
@@ -249,21 +254,21 @@ enum StreamIntent {
     ExistingOnly,
 }
 
-enum DrainCommand {
-    Subscribe(Topic, Subscriber),
+enum DrainCommand<M: Body> {
+    Subscribe(Topic, Subscriber<M>),
     Unsubscribe(Topic),
     Import {
         topic: Topic,
-        publisher: Publisher,
+        publisher: Publisher<M>,
         stream: Pin<Box<dyn Stream<Item = Operation> + Send>>,
     },
 }
 
-impl TopicStreams {
+impl<M: Body> TopicStreams<M> {
     pub(crate) fn new(
         node: p2panda::Node,
         stream_cursor_prefix: Option<String>,
-    ) -> (Self, TopicDrain) {
+    ) -> (Self, TopicDrain<M>) {
         let (drain_tx, command_rx) = mpsc::unbounded_channel();
         let processed = Arc::new(std::sync::Mutex::new(HashMap::new()));
 
@@ -302,7 +307,7 @@ impl TopicStreams {
     async fn open_stream(
         &self,
         topic: Topic,
-    ) -> Result<(StreamPublisher<Payload>, StreamSubscription<Payload>), StreamsError> {
+    ) -> Result<(StreamPublisher<M>, StreamSubscription<M>), StreamsError> {
         let cursor_name = self.cursor_name(topic);
         Ok(self
             .with_node(async |node| {
@@ -337,7 +342,7 @@ impl TopicStreams {
         &self,
         topic: Topic,
         space: StreamIntent,
-    ) -> Result<(Publisher, bool), StreamsError> {
+    ) -> Result<(Publisher<M>, bool), StreamsError> {
         self.ensure_node()?;
         let mut pubs = self.publishers.lock().await;
         if let Some(sub) = pubs.get(&topic) {
@@ -370,7 +375,7 @@ impl TopicStreams {
         Ok((publisher, true))
     }
 
-    fn send_to_drain(&self, command: DrainCommand) -> Result<(), StreamsError> {
+    fn send_to_drain(&self, command: DrainCommand<M>) -> Result<(), StreamsError> {
         self.drain_tx
             .send(command)
             .map_err(|_| StreamsError::DrainClosed)
@@ -379,7 +384,7 @@ impl TopicStreams {
     /// Create a space with only us in it, at an id p2panda generates.
     pub(crate) async fn create_space<K: crate::topic::TopicKind>(
         &self,
-    ) -> Result<(crate::Topic<K>, Space), StreamsError> {
+    ) -> Result<(crate::Topic<K>, Space<M>), StreamsError> {
         let mut pubs = self.publishers.lock().await;
         if self.shut_down.load(Ordering::Acquire) {
             return Err(StreamsError::ShutDown);
@@ -397,7 +402,7 @@ impl TopicStreams {
     pub(crate) async fn create_space_at(
         &self,
         topic: Topic,
-    ) -> Result<(Topic, Space), StreamsError> {
+    ) -> Result<(Topic, Space<M>), StreamsError> {
         let mut pubs = self.publishers.lock().await;
         let (space, subscriber) = self
             .with_node(async |node| node.create_space_with_id(topic).await)
@@ -407,10 +412,10 @@ impl TopicStreams {
 
     fn track_created_space(
         &self,
-        pubs: &mut HashMap<Topic, Publisher>,
-        space: p2panda::spaces::Space<Payload>,
-        subscriber: SpaceSubscription<Payload>,
-    ) -> Result<(Topic, Space), StreamsError> {
+        pubs: &mut HashMap<Topic, Publisher<M>>,
+        space: p2panda::spaces::Space<M>,
+        subscriber: SpaceSubscription<M>,
+    ) -> Result<(Topic, Space<M>), StreamsError> {
         let topic = Topic::from(space.id());
         tracing::info!(topic = ?topic.aliased(), "create_space");
         let space = Space::created(topic, space);
@@ -422,7 +427,7 @@ impl TopicStreams {
         Ok((topic, space))
     }
 
-    pub(crate) async fn join_space(&self, topic: Topic) -> Result<Space, StreamsError> {
+    pub(crate) async fn join_space(&self, topic: Topic) -> Result<Space<M>, StreamsError> {
         let (publisher, _) = self.publisher(topic, StreamIntent::JoinSpace).await?;
         match publisher {
             Publisher::Space(space) => Ok(space),
@@ -476,7 +481,7 @@ impl TopicStreams {
         .await?
     }
 
-    pub(crate) async fn space(&self, topic: Topic) -> Result<Space, StreamsError> {
+    pub(crate) async fn space(&self, topic: Topic) -> Result<Space<M>, StreamsError> {
         let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
         match publisher {
             Publisher::Space(space) => Ok(space),
@@ -503,7 +508,7 @@ impl TopicStreams {
     pub(crate) async fn publish(
         &self,
         topic: Topic,
-        payload: Payload,
+        payload: M,
     ) -> Result<ProcessFuture, StreamsError> {
         let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
         let process_fut = match publisher {
@@ -518,7 +523,7 @@ impl TopicStreams {
     pub(crate) async fn republish(
         &self,
         topic: Topic,
-        payload: Payload,
+        payload: M,
         timestamp: Timestamp,
     ) -> Result<ProcessFuture, StreamsError> {
         let space = self.space(topic).await?;
@@ -535,7 +540,7 @@ impl TopicStreams {
         &self,
         topic: Topic,
         path: &str,
-        payload: Payload,
+        payload: M,
     ) -> Result<ProcessFuture, StreamsError> {
         let (publisher, _) = self.publisher(topic, StreamIntent::ExistingOnly).await?;
         let Publisher::Stream(tx) = publisher else {
@@ -548,9 +553,9 @@ impl TopicStreams {
 
     async fn publish_plain(
         &self,
-        tx: &StreamPublisher<Payload>,
+        tx: &StreamPublisher<M>,
         path: &str,
-        payload: Payload,
+        payload: M,
     ) -> Result<ProcessFuture, StreamsError> {
         let (processed_tx, processed_rx) = oneshot::channel();
         let mut registered = None;
@@ -580,8 +585,8 @@ impl TopicStreams {
 
     async fn publish_encrypted(
         &self,
-        space: &Space,
-        payload: Payload,
+        space: &Space<M>,
+        payload: M,
         timestamp: Option<Timestamp>,
     ) -> Result<ProcessFuture, StreamsError> {
         let (processed_tx, processed_rx) = oneshot::channel();
@@ -619,12 +624,12 @@ impl TopicStreams {
     }
 
     /// Open an ephemeral (gossip-only) stream on a topic.
-    pub(crate) async fn ephemeral_stream<M>(
+    pub(crate) async fn ephemeral_stream<E>(
         &self,
         topic: Topic,
-    ) -> Result<(EphemeralStreamPublisher<M>, EphemeralStreamSubscription<M>), StreamsError>
+    ) -> Result<(EphemeralStreamPublisher<E>, EphemeralStreamSubscription<E>), StreamsError>
     where
-        M: Serialize + for<'a> Deserialize<'a>,
+        E: Serialize + for<'a> Deserialize<'a>,
     {
         Ok(self
             .with_node(async |node| node.ephemeral_stream(topic).await)
@@ -697,24 +702,24 @@ impl TopicStreams {
 /// subscription, so such a publish can wait on the very drain it is blocking (see
 /// `late_joiner_syncing_crossing_replies_can_hit_target_not_found` in `tests/reply_messages.rs`,
 /// which hangs this way).
-pub(crate) struct TopicDrain {
+pub(crate) struct TopicDrain<M: Body> {
     /// All subscription streams.
-    streams: StreamMap<Topic, Subscriber>,
+    streams: StreamMap<Topic, Subscriber<M>>,
 
     processed: Arc<std::sync::Mutex<HashMap<Hash, ProcessedTx>>>,
 
-    command_rx: mpsc::UnboundedReceiver<DrainCommand>,
+    command_rx: mpsc::UnboundedReceiver<DrainCommand<M>>,
 
     /// Import tasks spawned so an import does not block the drain.
     /// Dropped with the drain, aborting any still-parked imports.
     import_tasks: JoinSet<Option<(Topic, ImportError)>>,
 }
 
-impl TopicDrain {
+impl<M: Body> TopicDrain<M> {
     /// Wait for the next event to process, handling subscription changes in the meantime.
     ///
     /// Returns `None` once [`Streams`] has been dropped. Cancel safe.
-    pub(crate) async fn next(&mut self) -> Option<ProcessorEvent> {
+    pub(crate) async fn next(&mut self) -> Option<ProcessorEvent<M>> {
         loop {
             select!(
                 command = self.command_rx.recv() => {
@@ -742,7 +747,7 @@ impl TopicDrain {
         }
     }
 
-    fn handle_command(&mut self, command: DrainCommand) {
+    fn handle_command(&mut self, command: DrainCommand<M>) {
         match command {
             DrainCommand::Subscribe(topic, rx) => {
                 self.streams.insert(topic, rx);
@@ -763,7 +768,7 @@ impl TopicDrain {
     fn spawn_import(
         &mut self,
         topic: Topic,
-        publisher: Publisher,
+        publisher: Publisher<M>,
         stream: Pin<Box<dyn Stream<Item = Operation> + Send>>,
     ) {
         self.import_tasks.spawn(async move {
@@ -777,8 +782,8 @@ impl TopicDrain {
     fn processor_event(
         &mut self,
         topic: Topic,
-        event: StreamEvent<Payload>,
-    ) -> Option<ProcessorEvent> {
+        event: StreamEvent<M>,
+    ) -> Option<ProcessorEvent<M>> {
         match event {
             StreamEvent::Processed { operation, source } => {
                 let processed_tx = self.processed.lock().unwrap().remove(&operation.id());
@@ -969,8 +974,8 @@ mod tests {
             .await
             .unwrap();
 
-        let (alice_streams, alice_drain) = TopicStreams::new(alice, None);
-        let (bobbi_streams, bobbi_drain) = TopicStreams::new(bobbi, None);
+        let (alice_streams, alice_drain) = TopicStreams::<Payload>::new(alice, None);
+        let (bobbi_streams, bobbi_drain) = TopicStreams::<Payload>::new(bobbi, None);
 
         // Both alice and bobbi subscribe to topics a & b.
         for topic in [topic_a, topic_b] {
@@ -1033,7 +1038,7 @@ mod tests {
     }
 
     /// Pull the drain forever, acknowledging every operation as processed.
-    fn spawn_acking_drain(mut drain: TopicDrain) -> tokio::task::JoinHandle<()> {
+    fn spawn_acking_drain(mut drain: TopicDrain<Payload>) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
             while let Some(event) = drain.next().await {
                 if let ProcessorEvent::Operation {
@@ -1052,7 +1057,7 @@ mod tests {
     async fn concurrent_publishes_form_one_log() {
         setup_tracing(&["dashchat=info"], true);
         let topic = Topic::random();
-        let (streams, drain) = TopicStreams::new(spawn_node().await, None);
+        let (streams, drain) = TopicStreams::<Payload>::new(spawn_node().await, None);
         let streams = Arc::new(streams);
         let drain_task = spawn_acking_drain(drain);
         streams.subscribe(topic).await.unwrap();
@@ -1088,7 +1093,7 @@ mod tests {
         let topic = Topic::random();
         let other_log = LogId::from_topic_and_path(topic, "/other");
         let node = Node::builder().offline().spawn().await.unwrap();
-        let (streams, drain) = TopicStreams::new(node, None);
+        let (streams, drain) = TopicStreams::<Payload>::new(node, None);
         let drain_task = spawn_acking_drain(drain);
         streams.subscribe(topic).await.unwrap();
 
@@ -1118,7 +1123,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn racing_subscribes_open_a_topic_once() {
         let topic = Topic::random();
-        let (streams, _drain) = TopicStreams::new(spawn_node().await, None);
+        let (streams, _drain) = TopicStreams::<Payload>::new(spawn_node().await, None);
         let streams = Arc::new(streams);
 
         let subscribes = (0..4).map(|_| {
@@ -1136,7 +1141,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn shutdown_fails_in_flight_publish_and_refuses_new_ones() {
         let topic = Topic::random();
-        let (streams, drain) = TopicStreams::new(spawn_node().await, None);
+        let (streams, drain) = TopicStreams::<Payload>::new(spawn_node().await, None);
         streams.subscribe(topic).await.unwrap();
 
         let in_flight = streams

@@ -52,14 +52,14 @@ pub struct OpStore {
     pub(crate) store: SqliteStore,
 
     /// Decrypts encrypted operations for reading.
-    streams: Arc<TopicStreams>,
+    streams: Arc<TopicStreams<Payload>>,
 
     #[cfg(feature = "testing")]
     pub processed_ops: Arc<RwLock<HashMap<TopicId, HashSet<Hash>>>>,
 }
 
 impl OpStore {
-    pub fn from_sqlite(store: SqliteStore, streams: Arc<TopicStreams>) -> Self {
+    pub fn from_sqlite(store: SqliteStore, streams: Arc<TopicStreams<Payload>>) -> Self {
         Self {
             store,
             streams,

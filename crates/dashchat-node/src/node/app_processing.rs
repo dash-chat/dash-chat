@@ -116,7 +116,9 @@ impl Node {
     }
 
     /// Create a space we own, persist it for restart, and import its mailbox stream.
-    pub(crate) async fn create_and_register_space(&self) -> anyhow::Result<(ChatId, Space)> {
+    pub(crate) async fn create_and_register_space(
+        &self,
+    ) -> anyhow::Result<(ChatId, Space<Payload>)> {
         let (chat_id, space) = self.streams.create_space().await?;
         self.register_created_space(chat_id, space).await
     }
@@ -125,7 +127,7 @@ impl Node {
     pub(crate) async fn create_and_register_space_at(
         &self,
         chat_id: ChatId,
-    ) -> anyhow::Result<(ChatId, Space)> {
+    ) -> anyhow::Result<(ChatId, Space<Payload>)> {
         let (_, space) = self.streams.create_space_at(*chat_id).await?;
         self.register_created_space(chat_id, space).await
     }
@@ -133,8 +135,8 @@ impl Node {
     async fn register_created_space(
         &self,
         chat_id: ChatId,
-        space: Space,
-    ) -> anyhow::Result<(ChatId, Space)> {
+        space: Space<Payload>,
+    ) -> anyhow::Result<(ChatId, Space<Payload>)> {
         let topic: TopicId = chat_id.into();
         self.local_store
             .register_space_as_subscribed(chat_id)
@@ -226,7 +228,7 @@ impl Node {
     #[cfg_attr(feature = "instrument", tracing::instrument(skip_all, fields(me=?self.device_id().aliased())))]
     pub(super) fn spawn_application_processor_task(
         &self,
-        mut drain: TopicDrain,
+        mut drain: TopicDrain<Payload>,
         mut cancel_rx: mpsc::Receiver<()>,
     ) -> tokio::task::JoinHandle<()> {
         let node = self.clone();

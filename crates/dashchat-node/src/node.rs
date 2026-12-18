@@ -272,7 +272,7 @@ pub struct Node {
     notification_tx: Option<mpsc::Sender<Notification>>,
     topic_subscribed_tx: Option<mpsc::Sender<TopicId>>,
 
-    streams: Arc<TopicStreams>,
+    streams: Arc<TopicStreams<Payload>>,
     processor_cancel_tx: mpsc::Sender<()>,
     processor_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     stored_topics_init_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -1153,7 +1153,7 @@ impl Node {
     async fn add_initial_members(
         &self,
         chat_id: ChatId,
-        space: &Space,
+        space: &Space<Payload>,
         initial_members: Vec<(GroupMember<VerifyingKey>, Access)>,
     ) -> anyhow::Result<BTreeMap<DeviceId, Hash>> {
         let mut added = BTreeMap::new();
@@ -1175,7 +1175,7 @@ impl Node {
     /// Add a member to a space, returning the hash of the group-auth operation that admits it.
     async fn add_member_to_space(
         &self,
-        space: &Space,
+        space: &Space<Payload>,
         member: VerifyingKey,
         access: AccessLevel,
     ) -> anyhow::Result<Hash> {
