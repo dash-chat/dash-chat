@@ -76,6 +76,10 @@ async fn test_block_and_unblock_contact() {
         .unwrap();
 
     let chat = alice.direct_chat_with(&bobbi).await;
+    alice
+        .insert_peer_addr(bobbi.iroh_endpoint().await.unwrap().addr())
+        .await
+        .unwrap();
     let chat_topic: TopicId = chat.into();
 
     // Baseline: Bob's message reaches Alice and notifies her.

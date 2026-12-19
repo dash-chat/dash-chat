@@ -28,6 +28,10 @@ async fn media_blob_syncs_between_nodes() {
         .unwrap();
 
     let chat = alice.direct_chat_with(&bobbi).await;
+    bobbi
+        .insert_peer_addr(alice.iroh_endpoint().await.unwrap().addr())
+        .await
+        .unwrap();
 
     let photo_bytes = rand::random::<[u8; 8192]>().to_vec();
     let media = OutgoingMedia::Photos {
@@ -170,6 +174,10 @@ async fn blob_fetch_pool_hydrates_stored_media_on_restart() {
     // startup hydration re-queued it.
     let bobbi_dir = bobbi.shutdown().await;
     let bobbi = TestNode::new_at_path(config.clone(), "bobbi", bobbi_dir).await;
+    bobbi
+        .insert_peer_addr(alice.iroh_endpoint().await.unwrap().addr())
+        .await
+        .unwrap();
 
     poll.wait_for(|| async {
         bobbi

@@ -1200,6 +1200,10 @@ async fn late_joiner_decrypts_pre_join_media() {
     poll.consistency([&alice, &bobbi, &cammy], &[chat_id.into()])
         .await
         .unwrap();
+    cammy
+        .insert_peer_addr(alice.iroh_endpoint().await.unwrap().addr())
+        .await
+        .unwrap();
 
     let meta = cammy
         .get_messages(chat_id)
