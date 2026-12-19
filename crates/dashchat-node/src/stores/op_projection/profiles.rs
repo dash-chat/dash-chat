@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use aliased::Aliasing;
 
 use super::{OpProjection, ProjectionError, operation_timestamp};
-use crate::{AgentId, DeviceId, Profile, SystemNotification};
+use crate::{AgentId, DeviceId, Profile, SystemNotification, TopicId};
 
 pub(super) const TABLES: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS devices (
@@ -21,6 +21,11 @@ pub(super) const TABLES: &[&str] = &[
         device_id BLOB NOT NULL PRIMARY KEY,
         profile BLOB NOT NULL,
         timestamp INTEGER NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS chat_profiles (
+        topic_id BLOB NOT NULL,
+        device_id BLOB NOT NULL,
+        PRIMARY KEY (topic_id, device_id)
     )",
 ];
 
@@ -113,6 +118,30 @@ impl OpProjection {
         .fetch_optional(&mut *self.conn().await?)
         .await?;
         Ok(row.map(|(blocked,)| blocked).unwrap_or(false))
+    }
+
+    /// Whether `device` has written a profile in the chat `topic`.
+    pub async fn has_profile_in(&self, topic: TopicId, device: DeviceId) -> anyhow::Result<bool> {
+        let row: Option<(i64,)> =
+            sqlx::query_as("SELECT 1 FROM chat_profiles WHERE topic_id = ? AND device_id = ?")
+                .bind(topic.as_bytes().to_vec())
+                .bind(device)
+                .fetch_optional(&mut *self.conn().await?)
+                .await?;
+        Ok(row.is_some())
+    }
+
+    pub(super) async fn record_profile_in(
+        &self,
+        topic: TopicId,
+        device: DeviceId,
+    ) -> anyhow::Result<()> {
+        sqlx::query("INSERT OR IGNORE INTO chat_profiles (topic_id, device_id) VALUES (?, ?)")
+            .bind(topic.as_bytes().to_vec())
+            .bind(device)
+            .execute(&mut *self.conn().await?)
+            .await?;
+        Ok(())
     }
 
     pub async fn is_agent_blocked(&self, agent_id: AgentId) -> anyhow::Result<bool> {

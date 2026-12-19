@@ -4,10 +4,7 @@ use aliased::Aliasing;
 use p2panda::operation::Header;
 use tracing::warn;
 
-use crate::topic::application_log_id;
-use crate::{
-    AgentId, AsBody, ChatId, ChatPayload, DeviceGroupPayload, Error, Payload, Profile, TopicId,
-};
+use crate::{AgentId, ChatId, ChatPayload, DeviceGroupPayload, Error, Payload, Profile, TopicId};
 
 impl crate::Node {
     /// Record my profile in my device group, and push it to every chat it
@@ -82,19 +79,9 @@ impl crate::Node {
     }
 
     async fn has_published_profile_to(&self, topic: TopicId) -> anyhow::Result<bool> {
-        let log = self
-            .op_store
-            .get_log(&self.device_id(), &application_log_id(topic), None)
-            .await?;
-        Ok(log.into_iter().any(|op| {
-            matches!(
-                op.body
-                    .ok()
-                    .flatten()
-                    .map(|body| ChatPayload::try_from_body(&body)),
-                Some(Ok(ChatPayload::SetProfile(_)))
-            )
-        }))
+        self.projection
+            .has_profile_in(topic, self.device_id())
+            .await
     }
 
     async fn publish_profile_to(&self, chat_id: ChatId, profile: Profile) -> anyhow::Result<()> {
@@ -127,26 +114,8 @@ impl crate::Node {
     }
 
     /// Accepted contacts, each with the direct chat we share, from the
-    /// `AddContact` markers in my device group log.
+    /// `AddContact` markers of my devices.
     pub(crate) async fn accepted_contacts(&self) -> anyhow::Result<BTreeMap<AgentId, ChatId>> {
-        // FIXME: use all local device IDs
-        let log_id = self.device_group_topic().into();
-        let mut contacts = BTreeMap::new();
-        for op in self
-            .op_store
-            .get_log(&self.device_id(), &log_id, None)
-            .await?
-        {
-            let Ok(Some(body)) = op.body else { continue };
-            if let Ok(DeviceGroupPayload::AddContact {
-                agent_id,
-                direct_chat_topic_id,
-                ..
-            }) = DeviceGroupPayload::try_from_body(&body)
-            {
-                contacts.insert(agent_id, direct_chat_topic_id);
-            }
-        }
-        Ok(contacts)
+        self.projection.added_contacts().await
     }
 }

@@ -135,6 +135,9 @@ impl Scope {
             }
 
             ChatPayload::SetProfile(profile) => {
+                if operation.topic() == topic {
+                    self.record_profile_in(topic, author).await?;
+                }
                 self.reduce_profile(author, profile, operation).await?
             }
 

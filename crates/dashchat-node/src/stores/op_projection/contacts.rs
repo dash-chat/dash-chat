@@ -1,7 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::{OpProjection, ProjectionError};
-use crate::{ChatId, ChatRef, DeviceId, SystemNotification, Topic, TopicId};
+use crate::{
+    AgentId, ChatId, ChatRef, DeviceId, PendingContactRequest, SystemNotification, Topic, TopicId,
+};
 
 pub(super) struct ContactRequestRecord {
     pub(super) requested_at: i64,
@@ -47,6 +49,15 @@ pub(super) const TABLES: &[&str] = &[
         sender_device_id BLOB NOT NULL,
         chat_id BLOB NOT NULL,
         PRIMARY KEY (inbox_topic_id, sender_device_id, chat_id)
+    )",
+    "CREATE TABLE IF NOT EXISTS added_contacts (
+        agent_id BLOB PRIMARY KEY,
+        direct_chat_id BLOB NOT NULL
+    )",
+    "CREATE TABLE IF NOT EXISTS outgoing_contact_requests (
+        peer_device_id BLOB PRIMARY KEY,
+        request BLOB NOT NULL,
+        timestamp INTEGER NOT NULL
     )",
 ];
 
@@ -291,6 +302,81 @@ impl OpProjection {
                 .fetch_optional(&mut *self.conn().await?)
                 .await?;
         Ok(row.map(|(chat,)| ChatId::from_topic_id(TopicId::from(chat))))
+    }
+
+    /// The contacts our devices marked as added, each with the direct chat
+    /// its marker names.
+    pub async fn added_contacts(&self) -> anyhow::Result<BTreeMap<AgentId, ChatId>> {
+        let rows: Vec<(AgentId, Topic<crate::topic::kind::Untyped>)> =
+            sqlx::query_as("SELECT agent_id, direct_chat_id FROM added_contacts")
+                .fetch_all(&mut *self.conn().await?)
+                .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(agent, chat)| (agent, ChatId::from_topic_id(TopicId::from(chat))))
+            .collect())
+    }
+
+    pub(super) async fn record_added_contact(
+        &self,
+        agent: AgentId,
+        direct_chat: ChatId,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT OR REPLACE INTO added_contacts (agent_id, direct_chat_id) VALUES (?, ?)",
+        )
+        .bind(agent)
+        .bind(direct_chat.to_vec())
+        .execute(&mut *self.conn().await?)
+        .await?;
+        Ok(())
+    }
+
+    /// The newest contact request one of our devices sent by scanning
+    /// `peer`'s code.
+    pub async fn outgoing_contact_request(
+        &self,
+        peer: DeviceId,
+    ) -> anyhow::Result<Option<PendingContactRequest>> {
+        let row: Option<(Vec<u8>,)> = sqlx::query_as(
+            "SELECT request FROM outgoing_contact_requests WHERE peer_device_id = ?",
+        )
+        .bind(peer)
+        .fetch_optional(&mut *self.conn().await?)
+        .await?;
+        Ok(row
+            .map(|(request,)| p2panda_core::cbor::decode_cbor(&request[..]))
+            .transpose()?)
+    }
+
+    pub(super) async fn record_outgoing_contact_request(
+        &self,
+        request: &PendingContactRequest,
+        timestamp: u64,
+    ) -> anyhow::Result<()> {
+        sqlx::query(
+            "INSERT INTO outgoing_contact_requests (peer_device_id, request, timestamp)
+             VALUES (?, ?, ?)
+             ON CONFLICT (peer_device_id) DO UPDATE SET
+                request = excluded.request, timestamp = excluded.timestamp
+             WHERE excluded.timestamp > timestamp",
+        )
+        .bind(request.device_pubkey)
+        .bind(p2panda_core::cbor::encode_cbor(request)?)
+        .bind(timestamp as i64)
+        .execute(&mut *self.conn().await?)
+        .await?;
+        Ok(())
+    }
+
+    /// The topic the newest contact request `peer` sent us asks to be
+    /// answered on.
+    pub async fn contact_request_reply_topic(
+        &self,
+        peer: DeviceId,
+    ) -> anyhow::Result<Option<TopicId>> {
+        let request = self.contact_request(peer, peer).await?;
+        Ok(request.and_then(|request| request.reply_topic))
     }
 
     /// When the contact request `requester` sent in our direct chat with

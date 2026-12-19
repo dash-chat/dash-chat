@@ -1,7 +1,7 @@
 use crate::TopicOperation;
 
 use super::super::messages::TombstoneReason;
-use super::super::{EngineCommand, ProjectionError, Scope};
+use super::super::{EngineCommand, ProjectionError, Scope, operation_timestamp};
 use crate::{AgentId, DeviceGroupPayload, DeviceId, SystemNotification};
 
 impl Scope {
@@ -24,12 +24,16 @@ impl Scope {
                 device_pubkey,
             } => {
                 self.ensure_agent(*agent_id).await?;
+                self.record_added_contact(*agent_id, *direct_chat_topic_id)
+                    .await?;
                 self.register_contact_direct_chat(*device_pubkey, *direct_chat_topic_id)
                     .await?;
                 None
             }
             DeviceGroupPayload::PendingContactRequest(request) => {
                 self.register_contact_request(my_device, author, request.device_pubkey)
+                    .await?;
+                self.record_outgoing_contact_request(request, operation_timestamp(operation))
                     .await?;
                 None
             }

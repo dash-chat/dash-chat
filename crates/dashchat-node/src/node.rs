@@ -1485,28 +1485,7 @@ impl Node {
         &self,
         device_id: DeviceId,
     ) -> anyhow::Result<Option<PendingContactRequest>> {
-        let log_id: LogId = self.device_group_topic().into();
-        let mut newest: Option<(p2panda_core::Timestamp, PendingContactRequest)> = None;
-        for author in self.op_store.get_authors(log_id).await? {
-            for op in self.op_store.get_log(&author, &log_id, None).await? {
-                let Ok(Some(body)) = op.body else { continue };
-                let Ok(DeviceGroupPayload::PendingContactRequest(request)) =
-                    DeviceGroupPayload::try_from_body(&body)
-                else {
-                    continue;
-                };
-                if request.device_pubkey != device_id {
-                    continue;
-                }
-                if newest
-                    .as_ref()
-                    .is_none_or(|(at, _)| op.header.extensions.timestamp() > *at)
-                {
-                    newest = Some((op.header.extensions.timestamp(), request));
-                }
-            }
-        }
-        Ok(newest.map(|(_, request)| request))
+        self.projection.outgoing_contact_request(device_id).await
     }
 
     pub async fn subscribed_spaces(&self) -> anyhow::Result<std::collections::BTreeSet<TopicId>> {
@@ -2402,7 +2381,7 @@ impl Node {
         // topic. This is the point at which we first disclose our profile and
         // signals that we accepted, letting them complete the exchange.
         if let Some(reply_topic) = self
-            .find_contact_request_reply_topic(agent_id, device_pubkey)
+            .find_contact_request_reply_topic(device_pubkey)
             .await
             .map_err(|e| Error::AuthorOperation(e.to_string()))?
         {
@@ -2477,46 +2456,27 @@ impl Node {
             .await
     }
 
-    /// Scan our advertised inbox logs for a pending [`InboxPlaintext::ContactRequest`]
-    /// from `agent_id`'s `device_id` and return its private reply topic, so [`Self::accept_contact`]
-    /// can send our acceptance there. Returns `None` if no matching request is stored.
+    /// The private reply topic of the newest contact request `device_id`
+    /// sent us, so [`Self::accept_contact`] can send our acceptance there.
+    /// `None` if there is no such request or it no longer awaits an answer.
+    /// The requester picks the reply topic, so one naming an inbox we
+    /// already have would take it over: such a request is not answered.
     async fn find_contact_request_reply_topic(
         &self,
-        agent_id: AgentId,
         device_id: DeviceId,
     ) -> anyhow::Result<Option<Topic<kind::Inbox>>> {
-        // Only the requester's own log: anyone holding a shared code can publish
-        // a request claiming their agent id. A requester whose request expired
-        // unanswered can send another, with a new reply topic: answer the latest.
-        // The requester picks the reply topic, so one naming an inbox we already
-        // have would take it over: such a request is not answered.
-        let mut latest = None;
-        for inbox in self.local_store.get_advertised_inbox_topics().await? {
-            let log_id = crate::topic::contact_requests_log_id(*inbox.topic);
-            for op in self.op_store.get_log(&device_id, &log_id, None).await? {
-                let Ok(Some(body)) = op.body else { continue };
-                let Ok(sealed) = crate::InboxPayload::try_from_body(&body) else {
-                    continue;
-                };
-                let Ok(InboxPlaintext::ContactRequest {
-                    agent_id: req_agent,
-                    reply_topic,
-                    ..
-                }) = self.open_sealed_payload(*inbox.topic, device_id, &sealed)
-                else {
-                    continue;
-                };
-                if req_agent == agent_id
-                    && latest
-                        .as_ref()
-                        .is_none_or(|(ts, _)| op.header.extensions.timestamp() > *ts)
-                    && self.is_unanswered_reply_topic(reply_topic).await?
-                {
-                    latest = Some((op.header.extensions.timestamp(), reply_topic));
-                }
-            }
-        }
-        Ok(latest.map(|(_, reply_topic)| reply_topic))
+        let Some(reply_topic) = self
+            .projection
+            .contact_request_reply_topic(device_id)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let reply_topic = Topic::<kind::Inbox>::new(*reply_topic.as_bytes());
+        Ok(self
+            .is_unanswered_reply_topic(reply_topic)
+            .await?
+            .then_some(reply_topic))
     }
 
     /// Whether a contact request naming `reply_topic` still awaits our
