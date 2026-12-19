@@ -138,6 +138,17 @@ impl Scope {
                 self.reduce_profile(author, profile, operation).await?
             }
 
+            ChatPayload::GroupInfo(info) => {
+                self.record_group_info(
+                    topic,
+                    info,
+                    operation_timestamp(operation),
+                    operation.header().seq_num,
+                )
+                .await?;
+                None
+            }
+
             _ => None,
         })
     }
