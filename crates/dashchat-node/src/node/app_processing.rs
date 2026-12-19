@@ -468,13 +468,10 @@ impl Node {
             return Ok(());
         }
         let author = DeviceId::from(operation.header.verifying_key);
-        let log_id = operation.header.extensions.log_id();
-        let previous = operation.header.seq_num.checked_sub(1);
-        let log = self.op_store.get_log(&author, &log_id, None).await?;
-        let continues_a_run = log
-            .iter()
-            .any(|op| Some(op.header.seq_num) == previous && op.body.is_err());
-        if continues_a_run {
+        if let Some(previous) = operation.header.backlink
+            && let Some(previous) = self.op_store.get_operation(&previous).await?
+            && previous.body.is_err()
+        {
             return Ok(());
         }
         let chat = self
