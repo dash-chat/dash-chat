@@ -10,28 +10,24 @@ use tokio::{
     sync::{Mutex, Notify, watch},
     task::JoinHandle,
 };
-use tokio_stream::StreamExt;
 use tokio_util::task::AbortOnDropHandle;
 
-use aliased::Aliasing;
 use dashchat_utils::blob_sync::{BlobDownloader, DownloadProgress, download_capped};
 use derive_more::derive::Constructor;
-use futures::Stream;
 use iroh_blobs::api::downloader::Downloader;
 use iroh_blobs::provider::events::{
     AbortReason, ConnectMode, EventMask, EventSender, ProviderMessage, RequestMode, RequestUpdate,
 };
 use mailboxes_manager::Mailboxes;
-use p2panda_store::SqliteStore;
 
 use dashchat_utils::FetchPool;
 
 pub use dashchat_utils::FetchConfig as BlobFetchConfig;
 
 use crate::{
-    AsBody, ChatPayload, DeviceId, TopicId,
+    DeviceId, MediaMetadata, TopicId,
     mailbox::MailboxOperation,
-    stores::{OpStore, ReadOperation},
+    stores::{OpProjection, OpStore},
 };
 
 /// Drop a pending fetch entry after this many consecutive failed passes, so a
@@ -620,63 +616,27 @@ impl BlobFetchPool {
             .collect()
     }
 
-    /// Build a fetch pool from a stream of stored operations.
-    ///
-    /// The `topic_for_log_id` closure maps each operation's log_id back to a
-    /// `TopicId`. `LogId = blake3(topic.as_bytes())` is one-way, so callers
-    /// must supply this mapping from their own store. Returns `None` to skip
-    /// an operation whose topic cannot be recovered.
-    ///
-    /// TODO: find a way to avoid re-streaming all operations on startup
-    pub async fn from_ops(
-        ops: impl Stream<Item = Result<ReadOperation, anyhow::Error>> + '_,
-        topic_store: SqliteStore,
+    /// A fetch pool holding the blobs of `media`, each with the topic of
+    /// the message that names it, which are also made known to
+    /// `decrypt_index`.
+    pub async fn from_media(
+        media: Vec<(TopicId, Vec<MediaMetadata>)>,
         decrypt_index: &crate::blob_crypto::BlobDecryptIndex,
-    ) -> anyhow::Result<Self> {
+    ) -> Self {
         let store = Self::default();
-        let mut s = store.stack.lock().await;
-        tokio::pin!(ops);
-        while let Some(op) = ops.try_next().await? {
-            let Ok(Some(body)) = op.body else {
-                continue;
-            };
-            let Ok(payload) = ChatPayload::try_from_body(&body) else {
-                continue;
-            };
-            match payload {
-                ChatPayload::Message(m) => {
-                    if let Some(media) = m.media() {
-                        let Some(topic) = crate::topic::resolve_application_topic(
-                            &topic_store,
-                            &op.header.verifying_key,
-                            &op.header.extensions.log_id(),
-                        )
-                        .await?
-                        else {
-                            tracing::error!(
-                                author = ?op.header.verifying_key.aliased(),
-                                log_id = ?op.header.extensions.log_id().aliased(),
-                                "failed to resolve topic for operation",
-                            );
-                            continue;
-                        };
-                        decrypt_index.insert_blobs(topic, media);
-                        for item in media {
-                            s.push((topic, item.hash()));
-                        }
-                    }
-                }
-                _ => continue,
-            }
+        let mut stack = store.stack.lock().await;
+        for (topic, media) in media {
+            decrypt_index.insert_blobs(topic, &media);
+            stack.extend(media.iter().map(|item| (topic, item.hash())));
         }
-        drop(s);
-        Ok(store)
+        drop(stack);
+        store
     }
 }
 
 #[derive(Clone, Constructor)]
 pub struct MixedSourceLookup {
-    op_store: OpStore,
+    projection: OpProjection,
     mailboxes: Mailboxes<MailboxOperation, OpStore>,
     self_endpoint: iroh::EndpointId,
 }
@@ -685,12 +645,11 @@ impl MixedSourceLookup {
     /// Return a list of providers for the blobs in a topic.
     /// Mailboxes come first, then peer subscribers.
     pub async fn sources(&self, topic: TopicId) -> anyhow::Result<Vec<iroh::EndpointId>> {
-        let log_id = crate::topic::application_log_id(topic);
         let mut sources = vec![];
         sources.extend(self.mailboxes.get_sources(&topic).await?);
         sources.extend(
-            self.op_store
-                .get_authors(log_id)
+            self.projection
+                .chat_authors(topic)
                 .await?
                 .into_iter()
                 .map(|author| iroh::EndpointId::from_bytes(author.as_bytes()))

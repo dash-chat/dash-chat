@@ -51,6 +51,9 @@ impl Scope {
                     .await?,
             );
             events.extend(self.tombstone_notice(topic, operation.id()).await?);
+            if preaccept.is_none() {
+                self.record_chat_author(topic, author).await?;
+            }
         }
 
         let event = match topic_op {
@@ -126,6 +129,7 @@ impl Scope {
                     && !from_stranger
                     && !tombstoned
                 {
+                    self.record_media(topic, operation.id(), media).await?;
                     self.command(EngineCommand::FetchMedia {
                         topic,
                         author,

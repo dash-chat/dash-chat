@@ -477,23 +477,16 @@ impl Node {
                 .context("blob sync needs an iroh endpoint")?;
             let self_endpoint = iroh::EndpointId::from_bytes(node_keys.device_id().as_bytes())?;
             let source_lookup = crate::blob_sync::MixedSourceLookup::new(
-                op_store.clone(),
+                projection.clone(),
                 mailboxes.clone(),
                 self_endpoint,
             );
 
-            // LogId = blake3(topic.as_bytes()) is one-way and the op-store does not
-            // persist TopicId alongside each operation, so we invert it by hashing
-            // the topics we subscribe to (chat media lives in subscribed chat
-            // topics). Without this the pool starts empty and a blob left
-            // undownloaded at shutdown is never re-queued — only the live path adds
-            // it — so it can never load again after a restart.
-            let blob_fetch = BlobFetchPool::from_ops(
-                op_store.get_all_operations_not_fully_sorted(),
-                op_store.store.clone(),
-                &blob_decrypt_index,
-            )
-            .await?;
+            // Without this the pool starts empty and a blob left undownloaded
+            // at shutdown is never queued again, since only the live path
+            // adds it.
+            let blob_fetch =
+                BlobFetchPool::from_media(projection.media().await?, &blob_decrypt_index).await;
             Some(
                 BlobSync::new(
                     endpoint,
@@ -3295,6 +3288,10 @@ mod blob_load_tests {
             .await
             .unwrap();
         let chat = alice.direct_chat_with(&bobbi).await;
+        bobbi
+            .insert_peer_addr(alice.iroh_endpoint().await.unwrap().addr())
+            .await
+            .unwrap();
 
         let bytes = rand::random::<[u8; 1024]>().to_vec();
         let photo = OutgoingMedia::Photos {

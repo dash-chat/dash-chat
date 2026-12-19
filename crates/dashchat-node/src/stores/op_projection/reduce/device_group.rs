@@ -51,6 +51,7 @@ impl Scope {
                     .tombstone_message_for_me(delete.chat, chat_id, &delete.message)
                     .await?;
                 self.hide_message(delete.chat, &delete.message).await?;
+                self.remove_media(&hashes).await?;
                 self.command(EngineCommand::DropBodies {
                     topic: chat_id.into(),
                     hashes: hashes.clone(),

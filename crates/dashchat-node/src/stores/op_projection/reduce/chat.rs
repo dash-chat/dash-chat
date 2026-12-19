@@ -71,6 +71,7 @@ impl Scope {
                     .map_err(|err| {
                         ProjectionError::invalid(format!("invalid delete message: {err}"))
                     })?;
+                self.remove_media(&copies).await?;
                 self.command(EngineCommand::DropBodies {
                     topic,
                     hashes: copies.clone(),
