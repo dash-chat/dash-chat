@@ -65,8 +65,7 @@ export interface Version {
 	text: string;
 }
 
-/** How far into an author's messages I have read. There is none for an
- * author I have read nothing from. */
+/** How far into an author's messages I have read. */
 export interface ReadMarker {
 	author: AgentId;
 	upTo: MessageId;

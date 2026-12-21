@@ -6,7 +6,6 @@ declare module '@tanstack/svelte-query' {
 				| 'agents'
 				| 'contacts'
 				| 'contactRequests'
-				| 'settings'
 				| 'directChats'
 				| 'groupChats'
 			),
