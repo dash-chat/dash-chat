@@ -12166,7 +12166,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-notification"
 version = "2.3.3"
-source = "git+https://github.com/guillemcordoba/plugins-workspace?rev=c31c614fa0dc9cf2f9df205de841ff180fe450c1#c31c614fa0dc9cf2f9df205de841ff180fe450c1"
+source = "git+https://github.com/dash-chat/tauri-plugin-notification?rev=cb9419018d1be155368f3e70545d2f23975955da#cb9419018d1be155368f3e70545d2f23975955da"
 dependencies = [
  "log",
  "ndk-context",
@@ -12188,7 +12188,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-notification-macros"
 version = "0.1.0"
-source = "git+https://github.com/guillemcordoba/plugins-workspace?rev=c31c614fa0dc9cf2f9df205de841ff180fe450c1#c31c614fa0dc9cf2f9df205de841ff180fe450c1"
+source = "git+https://github.com/dash-chat/tauri-plugin-notification?rev=cb9419018d1be155368f3e70545d2f23975955da#cb9419018d1be155368f3e70545d2f23975955da"
 dependencies = [
  "jni 0.21.1",
  "libc",
@@ -12202,7 +12202,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-notification-models"
 version = "0.1.0"
-source = "git+https://github.com/guillemcordoba/plugins-workspace?rev=c31c614fa0dc9cf2f9df205de841ff180fe450c1#c31c614fa0dc9cf2f9df205de841ff180fe450c1"
+source = "git+https://github.com/dash-chat/tauri-plugin-notification?rev=cb9419018d1be155368f3e70545d2f23975955da#cb9419018d1be155368f3e70545d2f23975955da"
 dependencies = [
  "rand 0.8.8",
  "serde",
