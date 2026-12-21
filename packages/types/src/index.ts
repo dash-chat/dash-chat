@@ -6,4 +6,3 @@ export * from './ids';
 export * from './invoke-after-setup';
 export * from './media';
 export * from './profiles';
-export * from './settings';
