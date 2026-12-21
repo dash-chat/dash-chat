@@ -15,6 +15,11 @@ export const meQueries = {
 			queryKey: [...meQueries.all, 'deviceId'] as const,
 			queryFn: todoInvoke<DeviceId>(),
 		}),
+	devices: () =>
+		queryOptions({
+			queryKey: [...meQueries.all, 'devices'] as const,
+			queryFn: todoInvoke<DeviceId[]>(),
+		}),
 };
 
 export const agentQueries = {
