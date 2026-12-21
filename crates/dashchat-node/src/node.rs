@@ -1,5 +1,6 @@
 mod app_processing;
 mod device_group;
+mod engine;
 mod message_acks;
 mod preaccept;
 mod profile;
@@ -70,6 +71,7 @@ use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
 use tracing::error;
 
 pub use app_processing::{Notification, OpNotification, SystemNotification};
+pub use engine::Engine;
 
 #[derive(Clone, Debug)]
 pub struct NodeConfig {
@@ -261,20 +263,15 @@ pub struct NodeStorageInputs {
 
 pub type DashResolver = StrongRemove<VerifyingKey, Hash, Operation, ()>;
 
-#[derive(Clone)]
+#[derive(Clone, derive_more::Deref)]
 pub struct Node {
+    #[deref]
+    engine: Engine,
+
     pub op_store: OpStore,
 
-    pub mailboxes: Mailboxes<MailboxOperation, OpStore>,
-
-    pub online_peers: OnlinePeers,
-
-    pub config: NodeConfig,
-
     notification_tx: Option<mpsc::Sender<Notification>>,
-    topic_subscribed_tx: Option<mpsc::Sender<TopicId>>,
 
-    streams: Arc<TopicStreams>,
     processor_cancel_tx: mpsc::Sender<()>,
     processor_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     stored_topics_init_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -284,7 +281,6 @@ pub struct Node {
     /// These are kept to avoid redundant duplicate calls to node.insert_bootstrap.
     registered_bootstraps: Arc<Mutex<HashSet<(NodeId, RelayUrl)>>>,
 
-    pub local_store: LocalStore,
     pub projection: OpProjection,
     /// Held only so the gate keeps watching these pools for as long as the node lives.
     _local_pool: sqlite_gate::GatedPool,
@@ -526,20 +522,22 @@ impl Node {
         let online_peers =
             OnlinePeers::new(node_keys.device_id(), projection.clone(), streams.clone());
         let node = Self {
-            online_peers,
+            engine: Engine {
+                mailboxes,
+                online_peers,
+                config,
+                local_store: storage.local_store,
+                streams,
+                topic_subscribed_tx,
+            },
             op_store,
-            mailboxes,
-            config,
             filesystem: storage.filesystem,
-            local_store: storage.local_store,
             projection,
             _local_pool: storage.db_pool,
             _op_store_pool: op_store_pool,
             http_client: Arc::new(dashchat_utils::http_client()?),
             node_keys,
             notification_tx,
-            topic_subscribed_tx,
-            streams,
             processor_cancel_tx,
             processor_handle: Default::default(),
             stored_topics_init_handle: Default::default(),
@@ -1438,13 +1436,6 @@ impl Node {
     pub async fn join_chat_group(&self, chat_id: ChatId) -> anyhow::Result<()> {
         tracing::info!(?chat_id, "joined group");
         self.join_space(chat_id, SpaceType::GroupChat).await?;
-        Ok(())
-    }
-
-    pub async fn join_space(&self, chat_id: ChatId, space_type: SpaceType) -> anyhow::Result<()> {
-        tracing::info!(?chat_id, "joined space");
-        self.register_and_join_space(chat_id, space_type).await?;
-        self.join_presence(chat_id).await?;
         Ok(())
     }
 
