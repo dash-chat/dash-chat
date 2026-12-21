@@ -25,7 +25,7 @@ pub(super) const TABLES: &[&str] = &[
 impl OpProjection {
     pub async fn all_contact_agent_ids(&self) -> anyhow::Result<BTreeSet<AgentId>> {
         let rows: Vec<(AgentId,)> = sqlx::query_as("SELECT agent_id FROM agents")
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *self.conn().await?)
             .await?;
         Ok(rows.into_iter().map(|(id,)| id).collect())
     }
@@ -37,7 +37,7 @@ impl OpProjection {
         let row: Option<(AgentId,)> =
             sqlx::query_as("SELECT agent_id FROM devices WHERE device_id = ?")
                 .bind(device_id)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *self.conn().await?)
                 .await?;
         Ok(row.map(|(id,)| id))
     }
@@ -53,7 +53,7 @@ impl OpProjection {
         let row: Option<(DeviceId,)> =
             sqlx::query_as("SELECT device_id FROM devices WHERE agent_id = ?")
                 .bind(agent_id)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *self.conn().await?)
                 .await?;
         Ok(row.map(|(id,)| id))
     }
@@ -66,7 +66,7 @@ impl OpProjection {
         let rows: Vec<(DeviceId,)> =
             sqlx::query_as("SELECT device_id FROM devices WHERE agent_id = ?")
                 .bind(agent_id)
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *self.conn().await?)
                 .await?;
         Ok(rows.into_iter().map(|(id,)| id).collect())
     }
@@ -93,7 +93,7 @@ impl OpProjection {
         }
         q.push(")");
         Ok(q.build_query_as::<(DeviceId, AgentId)>()
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *self.conn().await?)
             .await?
             .into_iter()
             .collect())
@@ -108,7 +108,7 @@ impl OpProjection {
             ",
         )
         .bind(device_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.conn().await?)
         .await?;
         Ok(row.map(|(blocked,)| blocked).unwrap_or(false))
     }
@@ -116,7 +116,7 @@ impl OpProjection {
     pub async fn is_agent_blocked(&self, agent_id: AgentId) -> anyhow::Result<bool> {
         let row: Option<(bool,)> = sqlx::query_as("SELECT blocked FROM agents WHERE agent_id = ?")
             .bind(agent_id)
-            .fetch_optional(&self.pool)
+            .fetch_optional(&mut *self.conn().await?)
             .await?;
         Ok(row.map(|(blocked,)| blocked).unwrap_or(false))
     }
@@ -133,7 +133,7 @@ impl OpProjection {
             ",
         )
         .bind(agent_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.conn().await?)
         .await?;
         Ok(row.map(|(profile,)| profile))
     }
@@ -161,12 +161,12 @@ impl OpProjection {
         sqlx::query("INSERT OR IGNORE INTO devices (device_id, agent_id) VALUES (?, ?)")
             .bind(device_id)
             .bind(agent_id)
-            .execute(&self.pool)
+            .execute(&mut *self.conn().await?)
             .await?;
 
         sqlx::query("INSERT OR IGNORE INTO agents (agent_id) VALUES (?)")
             .bind(agent_id)
-            .execute(&self.pool)
+            .execute(&mut *self.conn().await?)
             .await?;
         Ok(())
     }
@@ -174,7 +174,7 @@ impl OpProjection {
     pub(super) async fn ensure_agent(&self, agent_id: AgentId) -> anyhow::Result<()> {
         sqlx::query("INSERT OR IGNORE INTO agents (agent_id) VALUES (?)")
             .bind(agent_id)
-            .execute(&self.pool)
+            .execute(&mut *self.conn().await?)
             .await?;
         Ok(())
     }
@@ -192,7 +192,7 @@ impl OpProjection {
         let current: Option<(Profile, i64)> =
             sqlx::query_as("SELECT profile, timestamp FROM device_profiles WHERE device_id = ?")
                 .bind(device_id)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *self.conn().await?)
                 .await?;
         let timestamp = i64::try_from(timestamp)?;
         if let Some((_, held)) = current
@@ -212,7 +212,7 @@ impl OpProjection {
         .bind(device_id)
         .bind(profile)
         .bind(timestamp)
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await?;
         Ok(changed)
     }
@@ -220,7 +220,7 @@ impl OpProjection {
     pub(super) async fn block_agent(&self, agent_id: AgentId) -> anyhow::Result<()> {
         sqlx::query("UPDATE agents SET blocked = TRUE WHERE agent_id = ?")
             .bind(agent_id)
-            .execute(&self.pool)
+            .execute(&mut *self.conn().await?)
             .await?;
         Ok(())
     }
@@ -228,7 +228,7 @@ impl OpProjection {
     pub(super) async fn unblock_agent(&self, agent_id: AgentId) -> anyhow::Result<()> {
         sqlx::query("UPDATE agents SET blocked = FALSE WHERE agent_id = ?")
             .bind(agent_id)
-            .execute(&self.pool)
+            .execute(&mut *self.conn().await?)
             .await?;
         Ok(())
     }

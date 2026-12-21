@@ -96,7 +96,7 @@ impl OpProjection {
         )
         .bind(topic.as_bytes().to_vec())
         .bind(op_hash.as_bytes().to_vec())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.conn().await?)
         .await?;
         row.map(|(reason,)| TombstoneReason::from_db(&reason))
             .transpose()
@@ -116,7 +116,7 @@ impl OpProjection {
              WHERE r.topic_id = ?",
         )
         .bind(topic.as_bytes().to_vec())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.conn().await?)
         .await?;
         rows.into_iter()
             .map(|(bytes, reason)| Ok((hash_from_db(bytes)?, TombstoneReason::from_db(&reason)?)))
@@ -136,7 +136,7 @@ impl OpProjection {
         .bind(topic.as_bytes().to_vec())
         .bind(op_hash.as_bytes().to_vec())
         .bind(hash_fn as u8)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.conn().await?)
         .await?;
         Ok(row.map(|(digest,)| OpReference { hash_fn, digest }))
     }
@@ -151,7 +151,7 @@ impl OpProjection {
              ORDER BY preaccept, seq_num, op_hash",
         )
         .bind(topic.as_bytes().to_vec())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.conn().await?)
         .await?;
         rows.into_iter()
             .map(|(op_hash, hash_fn, digest)| {
@@ -178,7 +178,7 @@ impl OpProjection {
         .bind(topic.as_bytes().to_vec())
         .bind(reference.hash_fn as u8)
         .bind(reference.digest.clone())
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.conn().await?)
         .await?;
         rows.into_iter()
             .map(|(bytes,)| hash_from_db(bytes))
@@ -193,7 +193,7 @@ impl OpProjection {
             sqlx::query_as("SELECT 1 FROM op_references WHERE topic_id = ? AND op_hash = ?")
                 .bind(topic.as_bytes().to_vec())
                 .bind(op_hash.as_bytes().to_vec())
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *self.conn().await?)
                 .await?;
         Ok(row.is_some())
     }
@@ -206,7 +206,7 @@ impl OpProjection {
         )
         .bind(op_hash.as_bytes().to_vec())
         .bind(TombstoneReason::DeletedForEveryone.to_db())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.conn().await?)
         .await?;
         Ok(row.is_some())
     }
@@ -225,7 +225,7 @@ impl OpProjection {
         .bind(space.to_vec())
         .bind(reference.hash_fn as u8)
         .bind(reference.digest.clone())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.conn().await?)
         .await?;
         Ok(row.is_some())
     }
@@ -426,7 +426,7 @@ impl OpProjection {
         .bind(reference.digest)
         .bind(seq_num as i64)
         .bind(preaccept)
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await?;
         Ok(())
     }
@@ -466,7 +466,7 @@ impl OpProjection {
         )
         .bind(topic.as_bytes().to_vec())
         .bind(i64::try_from(lamport)?)
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await?;
         Ok(())
     }
@@ -477,7 +477,7 @@ impl OpProjection {
         let lamport: Option<i64> =
             sqlx::query_scalar("SELECT lamport FROM chat_lamports WHERE topic_id = ?")
                 .bind(topic.as_bytes().to_vec())
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *self.conn().await?)
                 .await?;
         Ok(lamport.map(u64::try_from).transpose()?.unwrap_or(0))
     }
@@ -504,7 +504,7 @@ impl OpProjection {
         .bind(reason.to_db())
         .bind(TombstoneReason::DeletedForMe.to_db())
         .bind(TombstoneReason::DeletedForEveryone.to_db())
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await?;
         Ok(())
     }

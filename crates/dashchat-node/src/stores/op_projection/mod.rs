@@ -1,7 +1,8 @@
 use derive_more::derive::{Deref, From};
 use p2panda::Hash;
 use p2panda::streams::ProcessedOperation;
-use sqlx::SqlitePool;
+use sqlx::pool::PoolConnection;
+use sqlx::{Sqlite, SqlitePool};
 
 use crate::Payload;
 
@@ -52,6 +53,11 @@ impl OpProjection {
 
         let projection = Self { pool };
         Ok(projection)
+    }
+
+    /// A connection for one statement.
+    async fn conn(&self) -> anyhow::Result<PoolConnection<Sqlite>> {
+        Ok(self.pool.acquire().await?)
     }
 }
 
@@ -130,7 +136,7 @@ mod tests {
         .bind(reference.hash_fn as u8)
         .bind(reference.digest.clone())
         .bind(seq as i64)
-        .execute(&db.pool)
+        .execute(&mut *db.conn().await.unwrap())
         .await
         .unwrap();
         reference
