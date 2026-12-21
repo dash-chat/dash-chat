@@ -2057,38 +2057,15 @@ impl Node {
         Ok(header)
     }
 
-    /// Returns the most recent `GroupInfo` payload in this topic's logs, or
-    /// `None` if no member has authored one yet. "Most recent" is
-    /// `(timestamp, seq_num)` across all author logs — matches the resolution
-    /// in `GroupChatStore.info` on the frontend.
+    /// The most recent `GroupInfo` written in this topic, or `None` if no
+    /// member has written one yet. "Most recent" is `(timestamp, seq_num)`
+    /// across all authors, which matches `GroupChatStore.info` on the
+    /// frontend.
     pub async fn get_group_info(
         &self,
         topic_id: TopicId,
     ) -> anyhow::Result<Option<crate::GroupInfo>> {
-        let log_id = crate::topic::application_log_id(topic_id);
-        let authors = self.op_store.get_authors(log_id).await?;
-        let mut latest: Option<(Header, crate::GroupInfo)> = None;
-        for author in authors {
-            for op in self.op_store.get_log(&author, &log_id, None).await? {
-                let Ok(Some(body)) = op.body else { continue };
-                let Ok(Payload::Chat(ChatPayload::GroupInfo(info))) = Payload::try_from_body(&body)
-                else {
-                    continue;
-                };
-                let is_later = match &latest {
-                    None => true,
-                    Some((h, _)) => {
-                        op.header.extensions.timestamp() > h.extensions.timestamp()
-                            || (op.header.extensions.timestamp() == h.extensions.timestamp()
-                                && op.header.seq_num > h.seq_num)
-                    }
-                };
-                if is_later {
-                    latest = Some((op.header, info));
-                }
-            }
-        }
-        Ok(latest.map(|(_, d)| d))
+        self.projection.group_info(topic_id).await
     }
 
     /// Abort the stream processing background task, allowing database handles to be released.
@@ -3690,6 +3667,28 @@ mod own_sealed_payload_tests {
     use crate::testing::*;
     use crate::*;
     use mailbox_client::backends::mem::MemMailbox;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_latest_group_info_is_read_back() {
+        let alice = TestNode::new(NodeConfig::testing().no_p2p().no_blob_sync(), "alice").await;
+        let group = alice
+            .create_chat_group(std::collections::BTreeMap::new())
+            .await
+            .unwrap();
+        let info = |name: &str| GroupInfo {
+            name: name.to_string().into(),
+            description: None,
+            image: None,
+        };
+
+        alice.set_group_info(group, info("first")).await.unwrap();
+        alice.set_group_info(group, info("second")).await.unwrap();
+
+        assert_eq!(
+            alice.get_group_info(group.into()).await.unwrap(),
+            Some(info("second"))
+        );
+    }
 
     async fn own_inbox_messages(
         node: &TestNode,

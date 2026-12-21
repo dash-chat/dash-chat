@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use p2panda::streams::ProcessedOperation;
 
 use super::super::messages::TombstoneReason;
-use super::super::{BadUseOfNode, EngineCommand, ProjectionError, Scope};
+use super::super::{BadUseOfNode, EngineCommand, ProjectionError, Scope, operation_timestamp};
 use crate::stores::{DirectChatId, GroupChatId, SpaceType};
 use crate::{ChatId, ChatPayload, DeviceId, Payload, SystemNotification, TopicId};
 
@@ -134,6 +134,17 @@ impl Scope {
 
             ChatPayload::SetProfile(profile) => {
                 self.reduce_profile(author, profile, operation).await?
+            }
+
+            ChatPayload::GroupInfo(info) => {
+                self.record_group_info(
+                    topic,
+                    info,
+                    operation_timestamp(operation),
+                    operation.processed().header().seq_num,
+                )
+                .await?;
+                None
             }
 
             _ => None,
