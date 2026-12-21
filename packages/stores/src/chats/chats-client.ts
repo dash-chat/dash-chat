@@ -1,8 +1,8 @@
+import { invokeAfterSetup } from 'dash-chat-types';
 import { type UnsubscribeFunction } from 'emittery';
 
 import { Hash, VerifyingKey } from '../p2panda/types';
 import { ChatId } from '../types';
-import { invokeAfterSetup } from '../utils/invoke-after-setup';
 import { onSystemEvent } from '../utils/system-events';
 
 export interface IChatsClient {

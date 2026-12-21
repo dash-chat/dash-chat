@@ -1,9 +1,9 @@
+import { invokeAfterSetup } from 'dash-chat-types';
 import { type UnsubscribeFunction } from 'emittery';
 
 import { SimplifiedOperation } from '../p2panda/simplified-types';
 import { AgentId, DeviceId } from '../p2panda/types';
 import { ChatId, GroupInfo, Payload } from '../types';
-import { invokeAfterSetup } from '../utils/invoke-after-setup';
 import { onSystemEvent } from '../utils/system-events';
 
 export interface GroupMember {

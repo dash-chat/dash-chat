@@ -171,6 +171,9 @@ importers:
       blakejs:
         specifier: ^1.2.1
         version: 1.2.1
+      dash-chat-types:
+        specifier: workspace:*
+        version: link:../types
       emittery:
         specifier: ^1.2.0
         version: 1.2.0
@@ -205,6 +208,16 @@ importers:
       tsx:
         specifier: ^4.21.0
         version: 4.21.0
+      typescript:
+        specifier: ^5.9.3
+        version: 5.9.3
+
+  packages/types:
+    dependencies:
+      '@tauri-apps/api':
+        specifier: ^2.12.4
+        version: 2.12.4
+    devDependencies:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3

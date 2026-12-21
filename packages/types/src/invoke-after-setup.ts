@@ -31,25 +31,25 @@ const POOL_CLOSED = 'closed pool';
 const MAX_ATTEMPTS = 150;
 const RETRY_DELAY_MS = 100;
 
-const isBackendNotReady = (error: unknown): boolean => {
+const isBackendReady = (error: unknown): boolean => {
 	if (
 		typeof error === 'object' &&
 		error !== null &&
 		'kind' in error &&
 		error.kind === NODE_NOT_READY
 	) {
-		return true;
+		return false;
 	}
 	const message =
 		typeof error === 'string' ? error : ((error as Error)?.message ?? '');
-	return (
+	return !(
 		message.includes(BACKEND_NOT_READY) ||
 		message.includes(NODE_NOT_READY) ||
 		message.includes(POOL_CLOSED)
 	);
 };
 
-export const sleep = (ms: number): Promise<void> =>
+const sleep = (ms: number): Promise<void> =>
 	new Promise(resolve => setTimeout(resolve, ms));
 
 export async function invokeAfterSetup<T>(
@@ -61,7 +61,7 @@ export async function invokeAfterSetup<T>(
 		try {
 			return await tauriInvoke<T>(cmd, args, options);
 		} catch (error) {
-			if (!isBackendNotReady(error) || attempt >= MAX_ATTEMPTS) throw error;
+			if (isBackendReady(error) || attempt >= MAX_ATTEMPTS) throw error;
 			await sleep(RETRY_DELAY_MS);
 		}
 	}

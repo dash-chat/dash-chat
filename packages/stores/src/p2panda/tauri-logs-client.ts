@@ -1,7 +1,7 @@
 import { listen } from '@tauri-apps/api/event';
+import { invokeAfterSetup } from 'dash-chat-types';
 import { type UnsubscribeFunction } from 'emittery';
 
-import { invokeAfterSetup } from '../utils/invoke-after-setup';
 import type { LogsClient } from './logs-client';
 import type { SimplifiedOperation } from './simplified-types';
 import type { TopicId, VerifyingKey } from './types';

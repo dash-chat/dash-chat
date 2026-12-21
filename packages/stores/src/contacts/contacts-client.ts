@@ -1,9 +1,9 @@
+import { invokeAfterSetup } from 'dash-chat-types';
 import { type UnsubscribeFunction } from 'emittery';
 
 import { LogsClient, waitForOperation } from '../p2panda/logs-client';
 import { AgentId, DeviceId, type TopicId } from '../p2panda/types';
 import { ChatId, Payload } from '../types';
-import { invokeAfterSetup } from '../utils/invoke-after-setup';
 import { onSystemEvent } from '../utils/system-events';
 
 export type AddContactResult =

@@ -1,8 +1,15 @@
+import type { Hash, VerifyingKey } from 'dash-chat-types';
+
+export type {
+	AgentId,
+	DeviceId,
+	Hash,
+	LogId,
+	TopicId,
+	VerifyingKey,
+} from 'dash-chat-types';
+
 export type Signature = Uint8Array;
-export type VerifyingKey = string;
-export type Hash = string;
-export type LogId = string;
-export type TopicId = string;
 
 export interface Operation<E = void> {
 	hash: Hash;
@@ -56,9 +63,6 @@ export interface Lifetime {
 	not_before: number;
 	not_after: number;
 }
-
-export type DeviceId = VerifyingKey;
-export type AgentId = VerifyingKey;
 
 export type FakeAgentId = VerifyingKey & { readonly __tag: unique symbol };
 

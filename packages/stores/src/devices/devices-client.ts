@@ -1,5 +1,6 @@
+import { invokeAfterSetup } from 'dash-chat-types';
+
 import { type TopicId } from '../p2panda/types';
-import { invokeAfterSetup } from '../utils/invoke-after-setup';
 
 export interface IDevicesClient {
 	myDeviceGroupTopicId(): Promise<TopicId>;

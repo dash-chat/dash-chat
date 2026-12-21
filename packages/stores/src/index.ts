@@ -40,4 +40,4 @@ export * from './mailbox-tracker/types.js';
 export * from './online-peers/online-peers-store.js';
 
 export * from './utils/memo.js';
-export * from './utils/invoke-after-setup.js';
+export { invokeAfterSetup } from 'dash-chat-types';

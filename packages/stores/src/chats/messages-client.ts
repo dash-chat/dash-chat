@@ -1,7 +1,8 @@
+import { invokeAfterSetup } from 'dash-chat-types';
+
 import { SimplifiedOperation } from '../p2panda/simplified-types';
 import { Hash } from '../p2panda/types';
 import { ChatId, OutgoingMedia, Payload } from '../types';
-import { invokeAfterSetup } from '../utils/invoke-after-setup';
 
 export interface IMessagesClient {
 	sendMessage(

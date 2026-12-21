@@ -1,9 +1,9 @@
+import { invokeAfterSetup } from 'dash-chat-types';
 import { UnsubscribeFunction } from 'emittery';
 
 import { chatIdOf } from '../chats/chat-ref';
 import { Hash } from '../p2panda/types';
 import { ChatId, Tombstone, TombstoneReason } from '../types';
-import { invokeAfterSetup } from '../utils/invoke-after-setup';
 import { onSystemEvent } from '../utils/system-events';
 
 export interface ITombstoneClient {

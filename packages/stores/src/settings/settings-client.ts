@@ -1,4 +1,5 @@
 import { listen } from '@tauri-apps/api/event';
+import { invokeAfterSetup } from 'dash-chat-types';
 import { type UnsubscribeFunction } from 'emittery';
 import { type ReactivePromise } from 'signalium';
 import {
@@ -8,8 +9,6 @@ import {
 	colorSchemePreference,
 	setColorSchemePreference,
 } from 'tauri-plugin-system-theme';
-
-import { invokeAfterSetup } from '../utils/invoke-after-setup';
 
 export interface Settings {
 	qr_color: string | null;
