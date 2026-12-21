@@ -16,7 +16,8 @@ use crate::forward_edit_closure;
 use crate::node::publish::warn_if_slow;
 use crate::node::streams::{ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain};
 use crate::stores::{
-    BadUseOfNode, CodeInboxSide, ProjectionError, ReplyInboxSide, SpaceType, TombstoneReason,
+    BadUseOfNode, CodeInboxSide, EngineCommand, ProjectionError, ReplyInboxSide, SpaceType,
+    TombstoneReason,
 };
 use crate::topic::AutoRegisteredTopic;
 use crate::{CodeInboxOp, TopicOp};
@@ -535,6 +536,20 @@ impl Node {
         Ok(())
     }
 
+    /// Run the commands a reducer left, now that what it wrote is committed.
+    async fn run_commands(&self, commands: Vec<EngineCommand>) -> anyhow::Result<()> {
+        for command in commands {
+            match command {
+                EngineCommand::JoinSpace { topic, space } => {
+                    self.join_space(ChatId::from_topic_id(topic), space)
+                        .await
+                        .context("failed to join a space")?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn process_app(
         &self,
         operation: &ProcessedOperation<Payload>,
@@ -550,8 +565,8 @@ impl Node {
 
         // If an operation is invalidated by the projection layer, we don't process it,
         // but still allow it to be acknowledged as processed.
-        match self
-            .projection
+        let scope = self.projection.begin().await?;
+        let reduced = scope
             .reduce(
                 self.agent_id(),
                 self.device_id(),
@@ -559,10 +574,12 @@ impl Node {
                 &topic_op,
                 BadUseOfNode::from(self.clone()),
             )
-            .await
-        {
+            .await;
+        match reduced {
             // Continue processing.
             Ok(events) => {
+                let commands = scope.commit().await?;
+                self.run_commands(commands).await?;
                 for event in events {
                     if let SystemNotification::DirectChatAccepted { peer, .. } = &event {
                         self.on_direct_chat_accepted(*peer).await?;
@@ -607,12 +624,6 @@ impl Node {
         let payload = preaccept_payload.as_ref().unwrap_or(operation.message());
 
         match &payload {
-            Payload::Chat(ChatPayload::JoinGroup { chat_id, .. }) => {
-                self.join_chat_group(*chat_id)
-                    .await
-                    .context("failed to join group from invitation")?;
-            }
-
             Payload::Inbox(_) => match &topic_op {
                 TopicOp::CodeInbox(_, side, CodeInboxOp::ContactRequest(request)) => {
                     // A request arrived on our advertised inbox. Perform no
