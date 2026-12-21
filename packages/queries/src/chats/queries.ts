@@ -3,8 +3,6 @@ import type {
 	ChatEntryReference,
 	ChatId,
 	ChatSummary,
-	DeliveryMarkers,
-	DeviceId,
 	EntryId,
 	MessageId,
 	MessageState,
@@ -39,9 +37,12 @@ export const entryQuery = <TEntry>(chat: ChatKeyPrefix, id: EntryId) =>
 		staleTime: Infinity, // entries never change
 	});
 
+export const messageKeyPrefix = (chat: ChatKeyPrefix, id: MessageId) =>
+	[...chat, 'messages', id] as const;
+
 export const messageQuery = (chat: ChatKeyPrefix, id: MessageId) =>
 	queryOptions({
-		queryKey: [...chat, 'messages', id] as const,
+		queryKey: messageKeyPrefix(chat, id),
 		queryFn: todoInvoke<MessageState>(),
 	});
 
@@ -51,19 +52,26 @@ export const versionQuery = (
 	version: VersionId,
 ) =>
 	queryOptions({
-		queryKey: [...chat, 'messages', id, 'versions', version] as const,
+		queryKey: [...messageKeyPrefix(chat, id), 'versions', version] as const,
 		queryFn: todoInvoke<Version>(),
 		staleTime: Infinity, // versions never change
 	});
+
+export const versionsQuery = (chat: ChatKeyPrefix, id: MessageId) =>
+	queryOptions({
+		queryKey: [...messageKeyPrefix(chat, id), 'versions'] as const,
+		queryFn: todoInvoke<VersionId[]>(),
+	});
+
+export const messageQueries = (chat: ChatKeyPrefix, id: MessageId) => ({
+	key: messageKeyPrefix(chat, id),
+	state: () => messageQuery(chat, id),
+	version: (version: VersionId) => versionQuery(chat, id, version),
+	versions: () => versionsQuery(chat, id),
+});
 
 export const readMarkersQuery = (chat: ChatKeyPrefix) =>
 	queryOptions({
 		queryKey: [...chat, 'readMarkers'] as const,
 		queryFn: todoInvoke<ReadMarker[]>(),
-	});
-
-export const deliveryQuery = (chat: ChatKeyPrefix, author: DeviceId) =>
-	queryOptions({
-		queryKey: [...chat, 'delivery', author] as const,
-		queryFn: todoInvoke<DeliveryMarkers>(),
 	});

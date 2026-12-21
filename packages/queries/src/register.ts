@@ -4,7 +4,6 @@ declare module '@tanstack/svelte-query' {
 			(
 				| 'me'
 				| 'agents'
-				| 'profiles'
 				| 'contacts'
 				| 'contactRequests'
 				| 'settings'

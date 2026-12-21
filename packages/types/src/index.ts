@@ -1,4 +1,3 @@
-export * from './agents';
 export * from './contacts';
 export * from './chats';
 export * from './direct-chats';
