@@ -43,6 +43,7 @@ export interface ChatSummary {
 export interface LiveMessageState {
 	status: 'sent' | 'edited';
 	version: VersionId;
+	text: string;
 	reactions: Record<AgentId, string>;
 }
 
@@ -67,13 +68,6 @@ export interface Version {
 /** How far into an author's messages I have read. There is none for an
  * author I have read nothing from. */
 export interface ReadMarker {
-	author: DeviceId;
+	author: AgentId;
 	upTo: MessageId;
-}
-
-/** The last of an author's messages to have reached each stage. */
-export interface DeliveryMarkers {
-	author: DeviceId;
-	hub: MessageId | null;
-	delivered: MessageId | null;
 }

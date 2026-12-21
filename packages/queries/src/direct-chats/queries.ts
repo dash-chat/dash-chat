@@ -1,21 +1,17 @@
 import { queryOptions } from '@tanstack/svelte-query';
 import type {
 	ChatId,
-	DeviceId,
 	DirectChatEntry,
 	EntryId,
 	MessageId,
-	VersionId,
 } from 'dash-chat-types';
 
 import {
-	deliveryQuery,
 	entryQuery,
-	messageQuery,
+	messageQueries,
 	readMarkersQuery,
 	summaryQuery,
 	timelineQuery,
-	versionQuery,
 } from '../chats/queries';
 import { todoInvoke } from '../todo-invoke';
 
@@ -32,11 +28,7 @@ export const directChatQueries = {
 	entry: (chatId: ChatId, id: EntryId) =>
 		entryQuery<DirectChatEntry>(directChatQueries.chat(chatId), id),
 	message: (chatId: ChatId, id: MessageId) =>
-		messageQuery(directChatQueries.chat(chatId), id),
-	version: (chatId: ChatId, id: MessageId, version: VersionId) =>
-		versionQuery(directChatQueries.chat(chatId), id, version),
+		messageQueries(directChatQueries.chat(chatId), id),
 	readMarkers: (chatId: ChatId) =>
 		readMarkersQuery(directChatQueries.chat(chatId)),
-	delivery: (chatId: ChatId, author: DeviceId) =>
-		deliveryQuery(directChatQueries.chat(chatId), author),
 };
