@@ -36,7 +36,7 @@ export const entryQuery = <TEntry>(chat: ChatKeyPrefix, id: EntryId) =>
 	queryOptions({
 		queryKey: [...chat, 'entries', id] as const,
 		queryFn: todoInvoke<TEntry>(),
-		staleTime: Infinity,
+		staleTime: Infinity, // entries never change
 	});
 
 export const messageQuery = (chat: ChatKeyPrefix, id: MessageId) =>
@@ -53,7 +53,7 @@ export const versionQuery = (
 	queryOptions({
 		queryKey: [...chat, 'messages', id, 'versions', version] as const,
 		queryFn: todoInvoke<Version>(),
-		staleTime: Infinity,
+		staleTime: Infinity, // versions never change
 	});
 
 export const readMarkersQuery = (chat: ChatKeyPrefix) =>
