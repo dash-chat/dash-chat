@@ -243,11 +243,13 @@ async fn handle_push_notification(
         app_data_dir
     );
 
+    #[cfg(target_os = "ios")]
+    let notification_tx = Some(super::nse_signal::nudge_on_processed_operations());
+    #[cfg(not(target_os = "ios"))]
+    let notification_tx = None;
     let acquired = node_slot::get_node_for_push_notification(
         app_data_dir,
-        NodeContext::for_push_notifications(Some(
-            super::processed_operations::processed_operations_sender(),
-        )),
+        NodeContext::for_push_notifications(notification_tx),
     )
     .await
     .context("failed to get node")?;
@@ -261,8 +263,8 @@ async fn handle_push_notification(
         return Ok(None);
     }
 
-    let pushed = wait_for_pushed_operation_notification(
-        node.clone(),
+    wait_for_pushed_operation_notification(
+        node,
         &filesystem,
         topic_id,
         log_id,
@@ -270,13 +272,7 @@ async fn handle_push_notification(
         seq_num,
         handler_deadline,
     )
-    .await;
-    if let Err(err) =
-        super::processed_operations::announce_processed_operations(&node, &filesystem).await
-    {
-        log::error!("Failed to announce the operations processed with the push: {err:?}");
-    }
-    pushed
+    .await
 }
 
 /// The log a push names, when its operations can be worth a notification: a
