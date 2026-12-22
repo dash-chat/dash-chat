@@ -9,6 +9,7 @@ import {
 	type DeviceGroupPayload,
 	type DeviceId,
 	type GroupAction,
+	type GroupInfo,
 	type GroupMember,
 	type GroupsArgs,
 	type Hash,
@@ -258,6 +259,9 @@ export class MockBackend {
 		);
 		this.outbox.event('p2panda://new-operation', operation);
 		this.emitTombstonesOf(operation);
+		if (body?.type === 'Chat' && body.payload.type === 'GroupInfo') {
+			this.outbox.event('group-chats://info-changed', topic);
+		}
 		this.feedStreams();
 		return operation.hash;
 	}
@@ -662,6 +666,14 @@ export class MockBackend {
 				return [
 					...(this.controlLogs.get(args.chatId as ChatId)?.values() ?? []),
 				].flat();
+			case 'get_group_info':
+				return this.groupInfo(args.chatId as ChatId);
+			case 'set_group_info':
+				this.writeToChat(args.chatId as ChatId, {
+					type: 'GroupInfo',
+					payload: args.info as GroupInfo,
+				});
+				return undefined;
 
 			case 'send_message':
 				return this.writeToChat(args.chatId as ChatId, {
@@ -754,6 +766,56 @@ export class MockBackend {
 
 	private operationsOf(topic: TopicId): Operation[] {
 		return [...(this.logs.get(topic)?.values() ?? [])].flat();
+	}
+
+	/** When we last left the group, if we are out of it now. */
+	private leftGroupAt(chatId: ChatId): number | undefined {
+		const isMe = (member: AuthGroupMember) =>
+			'Individual' in member && member.Individual === this.me.deviceId;
+		const membershipChanges = [
+			...(this.controlLogs.get(chatId)?.values() ?? []),
+		]
+			.flat()
+			.sort((a, b) => a.header.timestamp - b.header.timestamp)
+			.flatMap(({ header }) => {
+				const action = header.auth?.action;
+				if (action === undefined) return [];
+				const joined =
+					('Create' in action &&
+						action.Create.initial_members.some(([member]) => isMe(member))) ||
+					('Add' in action && isMe(action.Add.member));
+				const left = 'Remove' in action && isMe(action.Remove.member);
+				if (!joined && !left) return [];
+				return [{ isMember: joined, at: header.timestamp }];
+			});
+		const last = membershipChanges.at(-1);
+		return last !== undefined && !last.isMember ? last.at : undefined;
+	}
+
+	/** The latest info the group was given while we were in it, as the app's
+	 * backend serves it. */
+	private groupInfo(chatId: ChatId): GroupInfo | null {
+		const leftAt = this.leftGroupAt(chatId);
+		let latest:
+			| { info: GroupInfo; timestamp: number; seqNum: number }
+			| undefined;
+		for (const { body, header } of this.operationsOf(chatId)) {
+			if (body?.type !== 'Chat' || body.payload.type !== 'GroupInfo') continue;
+			if (leftAt !== undefined && header.timestamp >= leftAt) continue;
+			if (
+				latest === undefined ||
+				header.timestamp > latest.timestamp ||
+				(header.timestamp === latest.timestamp &&
+					header.seq_num > latest.seqNum)
+			) {
+				latest = {
+					info: body.payload.payload,
+					timestamp: header.timestamp,
+					seqNum: header.seq_num,
+				};
+			}
+		}
+		return latest?.info ?? null;
 	}
 
 	private writeToChat(chatId: ChatId, payload: ChatPayload): Hash {
