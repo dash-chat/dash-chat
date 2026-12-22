@@ -30,7 +30,7 @@
 	} from 'dash-chat-stores';
 	import { App, KonstaProvider, Preloader } from 'konsta/svelte';
 	import { QueryClientProvider } from '@tanstack/svelte-query';
-	import { createQueryClient } from 'dash-chat-queries';
+	import { createQueryClient, listenToBackendEvents } from 'dash-chat-queries';
 
 	import OnboardingWrapper from '$lib/components/onboarding/OnboardingWrapper.svelte';
 	import ToastManager from '$lib/components/toast/ToastManager.svelte';
@@ -120,6 +120,7 @@
 	const onlinePeersStore = new OnlinePeersStore(contactsStore, chatsStore);
 
 	const queryClient = createQueryClient();
+	$effect(() => listenToBackendEvents(queryClient));
 
 	invokeAfterSetup('log_webview_info', {
 		userAgent: navigator.userAgent,
