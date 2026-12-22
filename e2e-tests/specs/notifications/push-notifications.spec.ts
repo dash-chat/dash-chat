@@ -173,29 +173,33 @@ describe('Push notifications (real device, end-to-end)', () => {
 		await sender.directChatPage.back.click();
 		await sender.homePage.ready();
 		await createGroup(sender, groupName, ['Rex']);
-		await sender.groupChatPage.composer.sendMessage(message);
-		await expect(notifications).toHaveDelivered({
-			title: 'Zoe',
-			body: message,
-			conversation: groupName,
-		});
+		try {
+			await sender.groupChatPage.composer.sendMessage(message);
+			await expect(notifications).toHaveDelivered({
+				title: 'Zoe',
+				body: message,
+				conversation: groupName,
+			});
 
-		// Switching back, not tapping: on iOS the extension joined the group in
-		// the shared store, and the still-running app has to catch up on it.
-		await receiver.startApp();
-		await receiver.homePage.chatListItem(groupName).waitForExist();
-		await receiver.homePage.chatListItem(groupName).click();
-		await receiver.groupChatPage.ready();
-		await receiver.groupChatPage.messages.waitForMessage(message);
+			// Switching back, not tapping: on iOS the extension joined the group in
+			// the shared store, and the still-running app has to catch up on it.
+			await receiver.startApp();
+			await receiver.homePage.chatListItem(groupName).waitForExist();
+			await receiver.homePage.chatListItem(groupName).click();
+			await receiver.groupChatPage.ready();
+			await receiver.groupChatPage.messages.waitForMessage(message);
 
-		// The group's notification would match the later taps on 'Zoe'.
-		await notifications.clear();
-		await receiver.groupChatPage.back.click();
-		await receiver.homePage.ready();
-		await sender.groupChatPage.back.click();
-		await sender.homePage.ready();
-		await sender.homePage.chatListItem('Rex').click();
-		await sender.directChatPage.ready();
+			// The group's notification would match the later taps on 'Zoe'.
+			await notifications.clear();
+			await receiver.groupChatPage.back.click();
+			await receiver.homePage.ready();
+		} finally {
+			// Left in the group, the sender would send the next tests' messages to it.
+			await sender.groupChatPage.back.click();
+			await sender.homePage.ready();
+			await sender.homePage.chatListItem('Rex').click();
+			await sender.directChatPage.ready();
+		}
 	});
 
 	it('delivers a message push to a force-quit app whose tap cold-starts into the chat', async () => {

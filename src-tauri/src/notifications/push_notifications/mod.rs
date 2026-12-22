@@ -3,6 +3,8 @@ mod fetching_push_notification_data;
 #[cfg(mobile)]
 mod group_invitation;
 #[cfg(mobile)]
+mod processed_operations;
+#[cfg(mobile)]
 mod receive_push_notification;
 #[cfg(mobile)]
 mod register_push_notifications_token;
