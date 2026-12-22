@@ -9,6 +9,7 @@
 	},
 	"dependencies": {
 		"@tanstack/svelte-query": "^6.4.10",
+		"@tauri-apps/api": "^2.12.4",
 		"dash-chat-types": "workspace:*"
 	},
 	"devDependencies": {

@@ -1,6 +1,7 @@
 import './register';
 
 export * from './query-client';
+export * from './backend-events';
 export * from './agents/queries';
 export * from './contacts/queries';
 export * from './chats/queries';
