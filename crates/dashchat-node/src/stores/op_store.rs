@@ -269,7 +269,7 @@ impl OpStore {
         Ok(self.read(vec![operation]).await?.pop())
     }
 
-    #[deprecated = "will be replace by proper use of p2panda-streams"]
+    // TODO(ACID): replace with a proper projection to avoid replaying all ops at init
     pub fn get_all_operations_not_fully_sorted(
         &self,
     ) -> impl futures::Stream<Item = Result<ReadOperation, anyhow::Error>> + '_ {

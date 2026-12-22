@@ -355,7 +355,6 @@ async fn delete_tombstones_chain_and_hides_payloads_from_new_members() {
     );
 }
 
-#[deprecated = "this just calls attention to the need for mailbox scrubbing. When that is implemented, replace all calls to this function with `true`."]
 fn mailbox_scrubbing_implemented() -> bool {
     false
 }
