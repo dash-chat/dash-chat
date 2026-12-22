@@ -36,7 +36,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TAURI_CONF="$ROOT/src-tauri/tauri.conf.json"
 CARGO_TOML="$ROOT/src-tauri/Cargo.toml"
 IOS_PLIST="$ROOT/src-tauri/gen/apple/dash-chat_iOS/Info.plist"
-IOS_PBXPROJ="$ROOT/src-tauri/gen/apple/dash-chat.xcodeproj/project.pbxproj"
+IOS_EXTENSION_PLIST="$ROOT/src-tauri/gen/apple/PushNotificationsExtension/Info.plist"
 IOS_PROJECT_YML="$ROOT/src-tauri/gen/apple/project.yml"
 
 # Check for clean working tree
@@ -56,7 +56,7 @@ echo "Releasing version $VERSION (tag: $TAG)..."
 "$ROOT/scripts/update-version.sh" "$VERSION"
 
 # Commit, tag, and push
-git -C "$ROOT" add "$TAURI_CONF" "$CARGO_TOML" "$IOS_PLIST" "$IOS_PBXPROJ" "$IOS_PROJECT_YML" "$ROOT/Cargo.lock"
+git -C "$ROOT" add "$TAURI_CONF" "$CARGO_TOML" "$IOS_PLIST" "$IOS_EXTENSION_PLIST" "$IOS_PROJECT_YML" "$ROOT/Cargo.lock"
 if git -C "$ROOT" diff --cached --quiet; then
   echo "  No changes to commit (version files already up to date)"
 else

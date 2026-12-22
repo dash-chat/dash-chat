@@ -28,11 +28,11 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TAURI_CONF="$ROOT/src-tauri/tauri.conf.json"
 CARGO_TOML="$ROOT/src-tauri/Cargo.toml"
 IOS_PLIST="$ROOT/src-tauri/gen/apple/dash-chat_iOS/Info.plist"
-IOS_PBXPROJ="$ROOT/src-tauri/gen/apple/dash-chat.xcodeproj/project.pbxproj"
+IOS_EXTENSION_PLIST="$ROOT/src-tauri/gen/apple/PushNotificationsExtension/Info.plist"
 IOS_PROJECT_YML="$ROOT/src-tauri/gen/apple/project.yml"
 
 # Check that all files exist
-for f in "$TAURI_CONF" "$CARGO_TOML" "$IOS_PLIST" "$IOS_PBXPROJ" "$IOS_PROJECT_YML"; do
+for f in "$TAURI_CONF" "$CARGO_TOML" "$IOS_PLIST" "$IOS_EXTENSION_PLIST" "$IOS_PROJECT_YML"; do
   if [ ! -f "$f" ]; then
     echo "Error: $f not found"
     exit 1
@@ -47,22 +47,19 @@ echo "  Updated $TAURI_CONF"
 sed -i "0,/^version = \"[^\"]*\"/s//version = \"$VERSION\"/" "$CARGO_TOML"
 echo "  Updated $CARGO_TOML"
 
-# 3. Update iOS Info.plist (CFBundleShortVersionString and CFBundleVersion)
-sed -i "/<key>CFBundleShortVersionString<\/key>/{ n; s|<string>[^<]*</string>|<string>$VERSION</string>| }" "$IOS_PLIST"
-sed -i "/<key>CFBundleVersion<\/key>/{ n; s|<string>[^<]*</string>|<string>$VERSION</string>| }" "$IOS_PLIST"
-echo "  Updated $IOS_PLIST"
+# 3. Update the iOS Info.plists (CFBundleShortVersionString and CFBundleVersion):
+# App Store validation requires the push extension's to match the app's.
+for plist in "$IOS_PLIST" "$IOS_EXTENSION_PLIST"; do
+  sed -i "/<key>CFBundleShortVersionString<\/key>/{ n; s|<string>[^<]*</string>|<string>$VERSION</string>| }" "$plist"
+  sed -i "/<key>CFBundleVersion<\/key>/{ n; s|<string>[^<]*</string>|<string>$VERSION</string>| }" "$plist"
+  echo "  Updated $plist"
+done
 
-# 4. Update the Xcode project: the notification extension generates its Info.plist
-# from these, and App Store validation requires them to match the app's.
-sed -i "s/CURRENT_PROJECT_VERSION = [^;]*;/CURRENT_PROJECT_VERSION = $VERSION;/" "$IOS_PBXPROJ"
-sed -i "s/MARKETING_VERSION = [^;]*;/MARKETING_VERSION = $VERSION;/" "$IOS_PBXPROJ"
-echo "  Updated $IOS_PBXPROJ"
-
-# 5. Update the xcodegen spec the Xcode project is regenerated from
+# 4. Update the xcodegen spec the Xcode project is regenerated from
 sed -i "s/^\(\s*CFBundleShortVersionString:\).*/\1 $VERSION/" "$IOS_PROJECT_YML"
 sed -i "s/^\(\s*CFBundleVersion:\).*/\1 \"$VERSION\"/" "$IOS_PROJECT_YML"
 echo "  Updated $IOS_PROJECT_YML"
 
-# 6. Update Cargo.lock to reflect the new version
+# 5. Update Cargo.lock to reflect the new version
 (cd "$ROOT" && cargo update --workspace)
 echo "  Updated Cargo.lock"
