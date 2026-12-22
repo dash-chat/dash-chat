@@ -2269,6 +2269,7 @@ dependencies = [
  "tauri-plugin-medialibrary",
  "tauri-plugin-move-to-applications",
  "tauri-plugin-network-interfaces",
+ "tauri-plugin-network-wake",
  "tauri-plugin-notification",
  "tauri-plugin-opener",
  "tauri-plugin-os",
@@ -11839,6 +11840,14 @@ dependencies = [
 [[package]]
 name = "tauri-ios-app-extension"
 version = "0.1.0"
+source = "git+https://github.com/dash-chat/tauri-ios-app-extension?rev=050ba61306d032aa9f6811e99f7341f10ff13ec3#050ba61306d032aa9f6811e99f7341f10ff13ec3"
+dependencies = [
+ "plist",
+]
+
+[[package]]
+name = "tauri-ios-app-extension"
+version = "0.1.0"
 source = "git+https://github.com/dash-chat/tauri-ios-app-extension?rev=1a547f780e33120764a1cb2cef3fe5a9ba698e3d#1a547f780e33120764a1cb2cef3fe5a9ba698e3d"
 dependencies = [
  "plist",
@@ -12172,6 +12181,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-plugin-network-wake"
+version = "0.1.0"
+source = "git+https://github.com/dash-chat/tauri-plugin-network-wake?rev=8da2f46decae5c7de38ffe432642a07f02af426e#8da2f46decae5c7de38ffe432642a07f02af426e"
+dependencies = [
+ "jni 0.21.1",
+ "libc",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-ios-app-extension 0.1.0 (git+https://github.com/dash-chat/tauri-ios-app-extension?rev=050ba61306d032aa9f6811e99f7341f10ff13ec3)",
+ "tauri-plugin",
+ "tauri-plugin-network-wake-macros",
+ "thiserror 2.0.20",
+]
+
+[[package]]
+name = "tauri-plugin-network-wake-macros"
+version = "0.1.0"
+source = "git+https://github.com/dash-chat/tauri-plugin-network-wake?rev=8da2f46decae5c7de38ffe432642a07f02af426e#8da2f46decae5c7de38ffe432642a07f02af426e"
+dependencies = [
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "tauri-plugin-notification"
 version = "2.3.3"
 source = "git+https://github.com/dash-chat/tauri-plugin-notification?rev=72fc6f9b2a409c3bba6b8d15a8c57ec8a4fd8509#72fc6f9b2a409c3bba6b8d15a8c57ec8a4fd8509"
@@ -12186,7 +12220,7 @@ dependencies = [
  "serde_json",
  "serde_repr",
  "tauri",
- "tauri-ios-app-extension",
+ "tauri-ios-app-extension 0.1.0 (git+https://github.com/dash-chat/tauri-ios-app-extension?rev=1a547f780e33120764a1cb2cef3fe5a9ba698e3d)",
  "tauri-plugin",
  "tauri-plugin-notification-macros",
  "tauri-plugin-notification-models",

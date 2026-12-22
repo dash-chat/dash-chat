@@ -25,11 +25,6 @@ static ANDROID_LOGS_ONCE: std::sync::Once = std::sync::Once::new();
 #[cfg(target_os = "ios")]
 static IOS_LOGGER_ONCE: std::sync::Once = std::sync::Once::new();
 
-/// Just over the 10 MB tail a report attaches, so this file and the previous
-/// one together always cover it.
-#[cfg(target_os = "ios")]
-const MAX_NSE_LOG_SIZE: u64 = 12 * 1024 * 1024;
-
 /// What the handler may spend in all, from its entry: the iOS extension is
 /// killed at ~30 s whatever the handler spends on the network.
 const HANDLER_BUDGET: std::time::Duration = std::time::Duration::from_secs(25);
@@ -70,7 +65,11 @@ pub fn receive_push_notification(
         });
         #[cfg(target_os = "ios")]
         IOS_LOGGER_ONCE.call_once(|| {
-            if let Err(err) = setup_ios_file_logger(&context.data_dir) {
+            if let Err(err) = crate::logger::ios::install_extension_logger(
+                &context.data_dir,
+                "notification-service",
+                "studio.darksoil.dashchat.PushNotificationsExtension",
+            ) {
                 log::warn!(
                     "Failed to set up NSE file logger; falling back to os_log only: {err:?}"
                 );
@@ -108,27 +107,6 @@ pub fn receive_push_notification(
             Some(notifications::new_message_generic_notification())
         }
     }
-}
-
-#[cfg(target_os = "ios")]
-fn setup_ios_file_logger(data_dir: &std::path::Path) -> anyhow::Result<()> {
-    let fs = FileSystem::from_app_root_dir(data_dir.to_path_buf())?;
-    let logs_dir = fs.app_root_dir().join("logs-nse");
-    std::fs::create_dir_all(&logs_dir)?;
-    let log_path = logs_dir.join("notification-service.log");
-
-    // Rotate rather than clear: a report attaches every `*.log` here, and a
-    // cleared file would leave it with only the pushes since the rotation.
-    if let Ok(metadata) = std::fs::metadata(&log_path) {
-        if metadata.len() > MAX_NSE_LOG_SIZE {
-            let _ = std::fs::rename(
-                &log_path,
-                logs_dir.join("notification-service.previous.log"),
-            );
-        }
-    }
-
-    crate::logger::ios::install_push_extension_logger(&log_path)
 }
 
 async fn handle_push_notifications_with_fallback_messages(

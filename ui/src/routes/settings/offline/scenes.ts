@@ -13,6 +13,16 @@ function backendWithBlockedHub(): MockBackend {
 
 scene('offline', { backend: demoBackend, route: '/settings/offline' });
 
+scene('ios-offline-background-hub-sync', {
+	backend: () => {
+		const backend = demoBackend();
+		backend.answers('background_hub_sync', { network: null });
+		return backend;
+	},
+	route: '/settings/offline',
+	device: 'iphone',
+});
+
 scene('desktop-offline', {
 	backend: demoBackend,
 	route: '/settings/offline',

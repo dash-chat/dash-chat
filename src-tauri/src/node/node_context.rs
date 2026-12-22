@@ -15,6 +15,9 @@ pub enum NodeRole {
     /// A push notification is being handled in a limited time window, typically
     /// without P2P or blob sync.
     PushNotification,
+    /// An iOS network extension is syncing with local hubs, for as long as the
+    /// device is on their network.
+    HubSync,
 }
 
 impl NodeRole {
@@ -22,7 +25,7 @@ impl NodeRole {
     pub fn p2p_enabled(&self) -> bool {
         match self {
             Self::App => true,
-            Self::BackgroundTask | Self::PushNotification => false,
+            Self::BackgroundTask | Self::PushNotification | Self::HubSync => false,
         }
     }
 
@@ -30,7 +33,17 @@ impl NodeRole {
     pub fn blob_sync_enabled(&self) -> bool {
         match self {
             Self::App => true,
-            Self::BackgroundTask | Self::PushNotification => false,
+            Self::BackgroundTask | Self::PushNotification | Self::HubSync => false,
+        }
+    }
+
+    /// The prefix of this role's own stream cursors, for a node that runs next
+    /// to the app's.
+    fn extension_cursor_prefix(&self) -> Option<&'static str> {
+        match self {
+            Self::App | Self::BackgroundTask => None,
+            Self::PushNotification => Some("nse"),
+            Self::HubSync => Some("hub-sync"),
         }
     }
 
@@ -98,6 +111,16 @@ impl NodeContext {
             app_handle: None,
             sqlite_gate: Default::default(),
             local_hub_registry: Default::default(),
+        }
+    }
+
+    /// Context used while an iOS network extension syncs with local hubs: like a
+    /// push's, for as long as the device stays on the network.
+    #[cfg(all(target_os = "ios", feature = "ios-hub-sync"))]
+    pub fn for_hub_sync(notification_tx: mpsc::Sender<dashchat_node::Notification>) -> Self {
+        Self {
+            role: NodeRole::HubSync,
+            ..Self::for_push_notifications(Some(notification_tx))
         }
     }
 
@@ -184,7 +207,8 @@ impl NodeContext {
         // not — so authoring is left to the app, which re-processes the
         // operations the extension recorded and performs the publishes itself.
         config.enable_message_acks = self.role == NodeRole::App;
-        config.read_only = self.role == NodeRole::PushNotification;
+        let extension_cursor_prefix = self.role.extension_cursor_prefix();
+        config.read_only = extension_cursor_prefix.is_some();
         config.sqlite_gate = self.sqlite_gate.clone();
         config.local_hub_registry = self.local_hub_registry.clone();
 
@@ -195,16 +219,14 @@ impl NodeContext {
         // prefix keeps the extension's cursors per-topic yet distinct from the
         // app's default cursors, so the app independently processes every
         // operation.
-        if self.role == NodeRole::PushNotification {
-            config.stream_cursor_prefix = Some("nse".to_string());
-        }
+        config.stream_cursor_prefix = extension_cursor_prefix.map(str::to_string);
         // Only on iOS do the extension and the app run at the same time over
         // one store, so only there can the extension store an operation the
         // running app then never gets; elsewhere a background node runs only
         // while the app does not, and the app's replay at startup covers it.
         let shares_store_with_running_app = cfg!(target_os = "ios");
         config.record_processed_operations =
-            self.role == NodeRole::PushNotification && shares_store_with_running_app;
+            extension_cursor_prefix.is_some() && shares_store_with_running_app;
         config.import_recorded_operations =
             self.role == NodeRole::App && shares_store_with_running_app;
 

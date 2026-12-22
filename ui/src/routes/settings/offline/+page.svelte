@@ -19,9 +19,10 @@
 		Toggle,
 		useTheme,
 	} from 'konsta/svelte';
-	import { isAndroid, isMac, isMobile } from '$lib/utils/environment';
+	import { isAndroid, isIos, isMac, isMobile } from '$lib/utils/environment';
 	import WarningIcon from '$lib/components/WarningIcon.svelte';
 	import BorderedBox from '$lib/components/BorderedBox.svelte';
+	import BackgroundHubSync from '$lib/components/BackgroundHubSync.svelte';
 
 	const theme = $derived(useTheme());
 	const settingsStore: SettingsStore = getContext('settings-store');
@@ -170,6 +171,10 @@
 				</List>
 				<BlockFooter class="px-4">{m.backgroundModeDescription()}</BlockFooter>
 			</div>
+		{/if}
+
+		{#if isIos}
+			<BackgroundHubSync />
 		{/if}
 	</div>
 </Page>
