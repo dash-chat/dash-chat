@@ -79,6 +79,11 @@
 			}
 		},
 		"notification": {
+			"iosServiceExtension": {
+				"target": "PushNotificationsExtension",
+				"communication": true,
+				"filtering": true
+			},
 			"priority": "high",
 			"sound": "default",
 			"icon": "ic_stat_icon",
