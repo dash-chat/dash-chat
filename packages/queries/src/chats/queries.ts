@@ -1,12 +1,12 @@
 import { infiniteQueryOptions, queryOptions } from '@tanstack/svelte-query';
 import type {
-	ChatEntryReference,
 	ChatId,
 	ChatSummary,
 	EntryId,
 	MessageId,
 	MessageState,
 	ReadMarker,
+	TimelineEntryReference,
 	TimelinePage,
 	Version,
 	VersionId,
@@ -26,7 +26,8 @@ export const timelineQuery = (chat: ChatKeyPrefix) =>
 	infiniteQueryOptions({
 		queryKey: [...chat, 'timeline'] as const,
 		queryFn: todoInvoke<TimelinePage>(),
-		initialPageParam: null as ChatEntryReference | null,
+		initialPageParam: null as TimelineEntryReference | null,
+		// TanStack's "next" page is the next older one, as a chat scrolls up.
 		getNextPageParam: page => page.from ?? undefined,
 	});
 
@@ -34,7 +35,6 @@ export const entryQuery = <TEntry>(chat: ChatKeyPrefix, id: EntryId) =>
 	queryOptions({
 		queryKey: [...chat, 'entries', id] as const,
 		queryFn: todoInvoke<TEntry>(),
-		staleTime: Infinity, // entries never change
 	});
 
 export const messageKeyPrefix = (chat: ChatKeyPrefix, id: MessageId) =>
@@ -54,7 +54,6 @@ export const versionQuery = (
 	queryOptions({
 		queryKey: [...messageKeyPrefix(chat, id), 'versions', version] as const,
 		queryFn: todoInvoke<Version>(),
-		staleTime: Infinity, // versions never change
 	});
 
 export const versionsQuery = (chat: ChatKeyPrefix, id: MessageId) =>

@@ -21,7 +21,7 @@ export const groupChatQueries = {
 	all: ['groupChats'] as const,
 	list: () =>
 		queryOptions({
-			queryKey: groupChatQueries.all,
+			queryKey: [...groupChatQueries.all, 'list'] as const,
 			queryFn: todoInvoke<ChatId[]>(),
 		}),
 	chat: (chatId: ChatId) => [...groupChatQueries.all, chatId] as const,
