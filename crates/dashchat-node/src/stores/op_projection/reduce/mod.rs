@@ -55,24 +55,24 @@ impl OpProjection {
         }
 
         let event = match topic_op {
-            TopicOp::DirectChat(chat, payload) => {
-                self.reduce_direct_chat(*chat, author, operation, payload, node)
+            TopicOp::DirectChat(payload) => {
+                self.reduce_direct_chat(topic, author, operation, payload, node)
                     .await?
             }
-            TopicOp::GroupChat(chat, payload) => {
-                self.reduce_group_chat(*chat, author, operation, payload, &mut events, node)
+            TopicOp::GroupChat(payload) => {
+                self.reduce_group_chat(topic, author, operation, payload, &mut events, node)
                     .await?
             }
-            TopicOp::DeviceGroup(_, payload) => {
+            TopicOp::DeviceGroup(payload) => {
                 self.reduce_device_group(me, my_device, author, payload, operation, node)
                     .await?
             }
-            TopicOp::CodeInbox(_, _, op) => {
+            TopicOp::CodeInbox(_, op) => {
                 self.reduce_code_inbox(my_device, topic, author, operation, op, node)
                     .await?
             }
-            TopicOp::ReplyInbox(inbox, _, accept) => {
-                self.reduce_reply_inbox(my_device, *inbox, author, operation, accept, &mut events)
+            TopicOp::ReplyInbox(_, accept) => {
+                self.reduce_reply_inbox(my_device, topic, author, operation, accept, &mut events)
                     .await?
             }
         };
@@ -125,7 +125,7 @@ impl OpProjection {
         if self.is_author_blocked(&author).await? {
             let allow = match topic_op {
                 // Group info messages are necessary to maintain group chats.
-                TopicOp::GroupChat(_, ChatPayload::GroupInfo(_)) => true,
+                TopicOp::GroupChat(ChatPayload::GroupInfo(_)) => true,
                 // All other operations are invalid.
                 _ => false,
             };
