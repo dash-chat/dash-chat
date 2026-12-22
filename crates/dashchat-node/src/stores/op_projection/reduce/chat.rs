@@ -4,25 +4,25 @@ use p2panda::streams::ProcessedOperation;
 
 use super::super::messages::TombstoneReason;
 use super::super::{BadUseOfNode, EngineCommand, ProjectionError, Scope, operation_timestamp};
-use crate::stores::{DirectChatId, GroupChatId, SpaceType};
+use crate::stores::SpaceType;
 use crate::{ChatId, ChatPayload, DeviceId, Payload, SystemNotification, TopicId};
 
 impl Scope {
     pub(super) async fn reduce_direct_chat(
         &self,
-        chat: DirectChatId,
+        chat: TopicId,
         author: DeviceId,
         operation: &ProcessedOperation<Payload>,
         payload: &ChatPayload,
         node: BadUseOfNode,
     ) -> Result<Option<SystemNotification>, ProjectionError> {
-        self.reduce_chat((*chat).into(), author, operation, payload, node)
+        self.reduce_chat(chat, author, operation, payload, node)
             .await
     }
 
     pub(super) async fn reduce_group_chat(
         &self,
-        chat: GroupChatId,
+        chat: TopicId,
         author: DeviceId,
         operation: &ProcessedOperation<Payload>,
         payload: &ChatPayload,
@@ -32,7 +32,7 @@ impl Scope {
         // Only group chat creation publishes this (`Node::create_chat_group`),
         // so it is what defines a topic as a group chat in the projection.
         if let ChatPayload::IntroduceAgents { agents } = payload {
-            let chat_id = *chat;
+            let chat_id = ChatId::from_topic_id(chat);
             self.mark_group_as_group_chat(chat_id).await?;
             // Announced even when the group was already marked: the iOS push
             // extension marks it in the shared store first, and the app's
@@ -45,7 +45,7 @@ impl Scope {
                 agents: agents.clone(),
             }));
         }
-        self.reduce_chat((*chat).into(), author, operation, payload, node)
+        self.reduce_chat(chat, author, operation, payload, node)
             .await
     }
 

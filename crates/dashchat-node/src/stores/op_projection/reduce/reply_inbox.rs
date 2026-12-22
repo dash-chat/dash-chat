@@ -2,8 +2,7 @@ use aliased::Aliasing;
 use p2panda::streams::ProcessedOperation;
 
 use super::super::{OpProjection, ProjectionError};
-use crate::stores::ReplyInboxId;
-use crate::{ContactAcceptOp, DeviceId, Payload, SystemNotification};
+use crate::{ContactAcceptOp, DeviceId, Payload, SystemNotification, TopicId};
 
 impl OpProjection {
     // ACID: TODO: it's not correct to unconditionally save contact info here.
@@ -11,7 +10,7 @@ impl OpProjection {
     pub(super) async fn reduce_reply_inbox(
         &self,
         my_device: DeviceId,
-        inbox: ReplyInboxId,
+        inbox: TopicId,
         author: DeviceId,
         operation: &ProcessedOperation<Payload>,
         accept: &ContactAcceptOp,
@@ -20,7 +19,7 @@ impl OpProjection {
         let peer = accept.peer;
         let requester = if author == my_device { peer } else { my_device };
         if self
-            .request_is_answered_on(my_device, peer, requester, (*inbox).into())
+            .request_is_answered_on(my_device, peer, requester, inbox)
             .await?
             && self
                 .can_be_direct_chat_with(peer, accept.direct_chat_id)

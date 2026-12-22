@@ -19,28 +19,28 @@ impl Node {
             return Ok(None);
         };
         Ok(match (held, operation.message()) {
-            (HeldTopic::DirectChat(chat), Payload::Chat(payload)) => {
+            (HeldTopic::DirectChat(_), Payload::Chat(payload)) => {
                 let fits = !matches!(
                     payload,
                     ChatPayload::GroupInfo(_) | ChatPayload::IntroduceAgents { .. }
                 );
-                fits.then(|| TopicOp::DirectChat(chat, payload.clone()))
+                fits.then(|| TopicOp::DirectChat(payload.clone()))
             }
-            (HeldTopic::GroupChat(chat), Payload::Chat(payload)) => {
+            (HeldTopic::GroupChat(_), Payload::Chat(payload)) => {
                 let fits = !matches!(payload, ChatPayload::JoinGroup { .. });
-                fits.then(|| TopicOp::GroupChat(chat, payload.clone()))
+                fits.then(|| TopicOp::GroupChat(payload.clone()))
             }
-            (HeldTopic::DeviceGroup(group), Payload::DeviceGroup(payload)) => self
+            (HeldTopic::DeviceGroup(_), Payload::DeviceGroup(payload)) => self
                 .is_device_group_member(topic, author)
                 .await?
-                .then(|| TopicOp::DeviceGroup(group, payload.clone())),
-            (HeldTopic::CodeInbox(inbox, side), Payload::Inbox(sealed)) => self
+                .then(|| TopicOp::DeviceGroup(payload.clone())),
+            (HeldTopic::CodeInbox(_, side), Payload::Inbox(sealed)) => self
                 .code_inbox_op(operation, side, sealed)
                 .await?
-                .map(|op| TopicOp::CodeInbox(inbox, side, op)),
-            (HeldTopic::ReplyInbox(inbox, side), Payload::Inbox(sealed)) => self
+                .map(|op| TopicOp::CodeInbox(side, op)),
+            (HeldTopic::ReplyInbox(_, side), Payload::Inbox(sealed)) => self
                 .contact_accept_op(operation, side, sealed)?
-                .map(|op| TopicOp::ReplyInbox(inbox, side, op)),
+                .map(|op| TopicOp::ReplyInbox(side, op)),
             _ => None,
         })
     }
