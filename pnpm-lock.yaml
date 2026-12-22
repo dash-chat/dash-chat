@@ -168,6 +168,9 @@ importers:
       '@tanstack/svelte-query':
         specifier: ^6.4.10
         version: 6.4.12(svelte@5.57.2(@typescript-eslint/types@8.45.0))
+      '@tauri-apps/api':
+        specifier: ^2.12.4
+        version: 2.12.4
       dash-chat-types:
         specifier: workspace:*
         version: link:../types
