@@ -3,10 +3,13 @@
 	import { mdiAccountGroupOutline } from '@mdi/js';
 	import { m } from '$lib/paraglide/messages.js';
 
-	import { useReactivePromise, useReactiveValue } from '$lib/stores/use-signal';
-	import { getContext } from 'svelte';
+	import {
+		createMutation,
+		createQuery,
+		useQueryClient,
+	} from '@tanstack/svelte-query';
+	import { groupChatQueries, setGroupInfoMutation } from 'dash-chat-queries';
 	import { goto } from '$app/navigation';
-	import type { ChatsStore } from 'dash-chat-stores';
 	import { Page, Navbar, NavbarBackLink, Link } from 'konsta/svelte';
 	import FixedActionButton from '$lib/components/FixedActionButton.svelte';
 	import { isIos } from '$lib/utils/environment';
@@ -20,10 +23,9 @@
 
 	let chatId = page.params.chatId!;
 
-	const chatsStore: ChatsStore = getContext('chats-store');
-	const store = chatsStore.groupChats(chatId);
-	const info = useReactivePromise(store.info);
-	const infoValue = useReactiveValue(store.info);
+	const queryClient = useQueryClient();
+	const info = createQuery(() => groupChatQueries.info(chatId));
+	const setInfo = createMutation(() => setGroupInfoMutation(queryClient));
 
 	let image = $state<string | undefined>(undefined);
 	let name = $state<string>('');
@@ -32,10 +34,10 @@
 	let initialized = false;
 
 	$effect(() => {
-		const i = $infoValue;
-		if (i && !initialized) {
+		const i = info.data;
+		if (i !== undefined && !initialized) {
 			initialized = true;
-			image = i.image;
+			image = i.image ?? undefined;
 			name = i.name || '';
 			description = i.description || '';
 		}
@@ -63,10 +65,13 @@
 	async function save() {
 		if (saveDisabled) return;
 		try {
-			await store.setInfo({
-				name: name.trim(),
-				description: description.trim() || undefined,
-				image,
+			await setInfo.mutateAsync({
+				chatId,
+				info: {
+					name: name.trim(),
+					description: description.trim() || null,
+					image: image ?? null,
+				},
 			});
 			goto(`/group-chat/${chatId}/info`);
 		} catch (e) {
@@ -102,7 +107,7 @@
 			{/snippet}
 		</Navbar>
 
-		{#await $info then}
+		{#if info.isSuccess}
 			<Container class="pt-2">
 				<EditableAvatar
 					{image}
@@ -137,6 +142,6 @@
 					{m.save()}
 				</FixedActionButton>
 			{/if}
-		{/await}
+		{/if}
 	</Page>
 {/if}

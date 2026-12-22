@@ -8,7 +8,9 @@
 		"check": "tsc --noEmit && prettier --check 'src/**/*.ts'"
 	},
 	"dependencies": {
-		"@tanstack/svelte-query": "^6.4.10"
+		"@tanstack/svelte-query": "^6.4.10",
+		"@tauri-apps/api": "^2.12.4",
+		"dash-chat-types": "workspace:*"
 	},
 	"devDependencies": {
 		"typescript": "^5.9.3"

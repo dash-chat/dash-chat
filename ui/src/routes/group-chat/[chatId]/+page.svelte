@@ -5,6 +5,8 @@
 		useReactivePromise,
 		useReactivePromises,
 	} from '$lib/stores/use-signal';
+	import { createQuery } from '@tanstack/svelte-query';
+	import { groupChatQueries } from 'dash-chat-queries';
 	import { getContext, setContext } from 'svelte';
 	import type { Action } from 'svelte/action';
 	import { goto } from '$app/navigation';
@@ -55,23 +57,20 @@
 	const readTracker = createReadMessagesTracker(store.messages, useDeviceId());
 	const readMessageOnObserve = readTracker.observe;
 
-	const info = useReactivePromise(store.info);
+	const info = createQuery(() => groupChatQueries.info(chatId));
 	const readMessageHashes = useReactivePromise(
 		store.messages.readMessageHashes,
 	);
 	const unreadCount = useReactivePromise(store.messages.unreadCount);
 
-	const headerData = useReactivePromises(() => [
-		store.info(),
-		store.allMembers(),
-	]);
+	const members = useReactivePromise(store.allMembers);
 	const messageListData = useReactivePromises(() => [
 		contactsStore.myDeviceId(),
 		store.groupedEvents(),
 		store.allMembers(),
 		store.messages.readOnly(),
 	]);
-	const composerData = useReactivePromises(() => [store.me(), store.info()]);
+	const me = useReactivePromise(store.me);
 
 	let bottomBarHeight: number = $state(60);
 	let isAtBottom = $state(true);
@@ -149,53 +148,58 @@
 					{/if}
 				{/snippet}
 				{#snippet title()}
-					{#await $info then info}
+					{#if info.isSuccess}
 						<Link
 							href={`/group-chat/${chatId}/info`}
 							data-testid="group-chat-info-link"
 							class="flex w-full min-w-0 items-center justify-start gap-4 ps-0"
 						>
 							<span class="shrink-0">
-								<GroupAvatar image={info.image} size="2.25rem" />
+								<GroupAvatar
+									image={info.data.image ?? undefined}
+									size="2.25rem"
+								/>
 							</span>
 							<span class="flex flex-1 min-w-0 flex-col">
-								<span class="truncate">{info.name}</span>
+								<span class="truncate">{info.data.name}</span>
 								<ConnectedPeersCount {chatId} />
 							</span>
 						</Link>
-					{/await}
+					{/if}
 				{/snippet}
 			</Navbar>
 		{/snippet}
 
 		<div class="column" style={`padding-bottom: ${bottomBarHeight}px`}>
 			<div class="mt-16 mb-6 px-4" data-testid="group-chat-header">
-				{#await $headerData then [info, members]}
-					<div class="column items-center">
-						<div
-							class="outline-card max-w-full"
-							style="border-radius: 2rem; min-width: 250px"
-						>
-							<div class="column items-center gap-3 px-8 pb-6 -mt-10">
-								<GroupAvatar image={info.image} size={80} />
-								<span
-									class="text-2xl font-semibold break-words text-center max-w-full"
-									data-testid="group-chat-header-name"
-								>
-									{info.name}
-								</span>
-								<div class="flex items-center gap-1.5 quiet text-sm">
-									<wa-icon
-										class="small-icon"
-										src={wrapPathInSvg(mdiAccountGroup)}
-									></wa-icon>
-									<span>
-										{m.membersCount({ count: Object.keys(members).length })}
+				{#await $members then members}
+					{#if info.isSuccess}
+						<div class="column items-center">
+							<div
+								class="outline-card max-w-full"
+								style="border-radius: 2rem; min-width: 250px"
+							>
+								<div class="column items-center gap-3 px-8 pb-6 -mt-10">
+									<GroupAvatar image={info.data.image ?? undefined} size={80} />
+									<span
+										class="text-2xl font-semibold break-words text-center max-w-full"
+										data-testid="group-chat-header-name"
+									>
+										{info.data.name}
 									</span>
+									<div class="flex items-center gap-1.5 quiet text-sm">
+										<wa-icon
+											class="small-icon"
+											src={wrapPathInSvg(mdiAccountGroup)}
+										></wa-icon>
+										<span>
+											{m.membersCount({ count: Object.keys(members).length })}
+										</span>
+									</div>
 								</div>
 							</div>
 						</div>
-					</div>
+					{/if}
 				{/await}
 			</div>
 
@@ -340,17 +344,17 @@
 		class:bg-page-surface={theme === 'material'}
 	>
 		<div bind:clientHeight={bottomBarHeight}>
-			{#await $composerData then [me, info]}
-				{#if me.member}
+			{#await $me then me}
+				{#if me.member && info.isSuccess}
 					<div class={theme === 'ios' ? 'pb-safe' : ''}>
 						<MessageComposer
 							bind:this={composer}
 							store={store.messages}
-							destinationName={info.name}
+							destinationName={info.data.name}
 							onSent={onMessageSent}
 						/>
 					</div>
-				{:else}
+				{:else if !me.member}
 					<div
 						class="quiet px-6 py-4 text-center text-sm {theme === 'ios'
 							? 'bg-page-surface pb-safe-4'

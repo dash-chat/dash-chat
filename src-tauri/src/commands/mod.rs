@@ -3,6 +3,7 @@ pub mod logs;
 pub mod account;
 pub mod contacts;
 pub mod devices;
+pub mod group_info;
 pub mod profile;
 
 pub mod chats;
