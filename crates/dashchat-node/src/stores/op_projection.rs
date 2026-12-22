@@ -764,17 +764,17 @@ impl OpProjection {
         let event = match topic_op {
             TopicOp::DirectChat(..)
             | TopicOp::GroupChat(..)
-            | TopicOp::CodeInbox(_, _, CodeInboxOp::Preaccept(_)) => {
+            | TopicOp::CodeInbox(_, CodeInboxOp::Preaccept(_)) => {
                 self.reduce_chat(topic, author, operation, chat_payload, &mut events, node)
                     .await?
             }
 
-            TopicOp::DeviceGroup(_, payload) => {
+            TopicOp::DeviceGroup(payload) => {
                 self.reduce_device_group(me, my_device, author, payload, operation, node)
                     .await?
             }
 
-            TopicOp::CodeInbox(_, _, CodeInboxOp::ContactRequest(request)) => {
+            TopicOp::CodeInbox(_, CodeInboxOp::ContactRequest(request)) => {
                 self.register_contact_request(
                     my_device,
                     author,
@@ -801,7 +801,7 @@ impl OpProjection {
 
             // ACID: TODO: it's not correct to unconditionally save contact info here.
             //             This needs to be limited to only accepted requests.
-            TopicOp::ReplyInbox(_, _, accept) => {
+            TopicOp::ReplyInbox(_, accept) => {
                 let peer = accept.peer;
                 let requester = if author == my_device { peer } else { my_device };
                 if self
@@ -1027,7 +1027,7 @@ impl OpProjection {
         if self.is_author_blocked(&author).await? {
             let allow = match topic_op {
                 // Group info messages are necessary to maintain group chats.
-                TopicOp::GroupChat(_, ChatPayload::GroupInfo(_)) => true,
+                TopicOp::GroupChat(ChatPayload::GroupInfo(_)) => true,
                 // All other operations are invalid.
                 _ => false,
             };

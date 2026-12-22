@@ -2,20 +2,16 @@
 //! `Node::topic_op` is the only place that builds one, so whatever handles a
 //! [`TopicOp`] never meets a payload outside the topic and log it was written in.
 
-use crate::stores::{
-    CodeInboxId, CodeInboxSide, DirectChatId, GroupChatId, ReplyInboxId, ReplyInboxSide,
-};
+use crate::stores::{CodeInboxSide, ReplyInboxSide};
 use crate::topic::kind;
-use crate::{
-    AgentId, ChatId, ChatPayload, DeviceGroupId, DeviceGroupPayload, DeviceId, Profile, Topic,
-};
+use crate::{AgentId, ChatId, ChatPayload, DeviceGroupPayload, DeviceId, Profile, Topic};
 
 pub enum TopicOp {
-    DirectChat(DirectChatId, ChatPayload),
-    GroupChat(GroupChatId, ChatPayload),
-    DeviceGroup(DeviceGroupId, DeviceGroupPayload),
-    CodeInbox(CodeInboxId, CodeInboxSide, CodeInboxOp),
-    ReplyInbox(ReplyInboxId, ReplyInboxSide, ContactAcceptOp),
+    DirectChat(ChatPayload),
+    GroupChat(ChatPayload),
+    DeviceGroup(DeviceGroupPayload),
+    CodeInbox(CodeInboxSide, CodeInboxOp),
+    ReplyInbox(ReplyInboxSide, ContactAcceptOp),
 }
 
 /// A code inbox message that this device wrote or can open.
@@ -59,7 +55,7 @@ pub struct PreacceptOp {
 impl TopicOp {
     pub fn preaccept(&self) -> Option<&PreacceptOp> {
         match self {
-            Self::CodeInbox(_, _, CodeInboxOp::Preaccept(op)) => Some(op),
+            Self::CodeInbox(_, CodeInboxOp::Preaccept(op)) => Some(op),
             _ => None,
         }
     }
@@ -67,7 +63,7 @@ impl TopicOp {
     /// What was written in a chat, before or after its request was accepted.
     pub fn chat_payload(&self) -> Option<&ChatPayload> {
         match self {
-            Self::DirectChat(_, payload) | Self::GroupChat(_, payload) => Some(payload),
+            Self::DirectChat(payload) | Self::GroupChat(payload) => Some(payload),
             _ => self.preaccept().map(|op| &op.payload),
         }
     }
