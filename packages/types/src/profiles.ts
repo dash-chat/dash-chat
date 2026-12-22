@@ -1,6 +1,6 @@
 export interface Profile {
 	name: string;
-	surname: string | undefined;
-	avatar: string | undefined;
-	about: string | undefined;
+	surname: string | null;
+	avatar: string | null;
+	about: string | null;
 }

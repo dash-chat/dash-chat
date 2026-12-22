@@ -1,13 +1,14 @@
-import type { AgentId, DeviceId, EntryId, MessageId, VersionId } from './ids';
+import type { AgentId, EntryId, MessageId, VersionId } from './ids';
 import type { MediaBundle } from './media';
 
 /** An entry as a timeline lists it: its id and where it sorts. */
-export interface ChatEntryReference {
+export interface TimelineEntryReference {
 	id: EntryId;
+	// Orders the timeline without reading the entry.
 	timestamp: number;
 }
 
-export interface ChatEntryHeader {
+export interface EntryBase {
 	id: EntryId;
 	timestamp: number;
 	author: AgentId;
@@ -19,24 +20,24 @@ export interface ReplyTo {
 }
 
 /** What a message was sent with. What it says now is its `MessageState`. */
-export interface Message extends ChatEntryHeader {
+export interface MessageCreated extends EntryBase {
 	id: MessageId;
-	kind: 'message';
+	kind: 'messageCreated';
 	replyTo: ReplyTo | null;
 	media: MediaBundle | null;
 }
 
-/** The entries of a timeline between `from` and `to`. No `from` means the
- * timeline has nothing older, no `to` that the page is open towards whatever
- * comes next. */
+/** The entries of a timeline between `from` and `to`, oldest first. No `from`
+ * means the timeline has nothing older, no `to` that the page is open towards
+ * whatever comes next. */
 export interface TimelinePage {
-	from: ChatEntryReference | null;
-	to: ChatEntryReference | null;
-	entries: ChatEntryReference[];
+	from: TimelineEntryReference | null;
+	to: TimelineEntryReference | null;
+	entries: TimelineEntryReference[];
 }
 
 export interface ChatSummary {
-	last: ChatEntryReference | null;
+	last: EntryId | null;
 	unread: number;
 }
 

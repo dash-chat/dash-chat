@@ -19,7 +19,7 @@ export const directChatQueries = {
 	all: ['directChats'] as const,
 	list: () =>
 		queryOptions({
-			queryKey: directChatQueries.all,
+			queryKey: [...directChatQueries.all, 'list'] as const,
 			queryFn: todoInvoke<ChatId[]>(),
 		}),
 	chat: (chatId: ChatId) => [...directChatQueries.all, chatId] as const,

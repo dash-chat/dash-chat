@@ -1,10 +1,10 @@
-import type { ChatEntryHeader, Message } from './chats';
+import type { EntryBase, MessageCreated } from './chats';
 import type { AgentId } from './ids';
 
 export interface GroupInfo {
 	name: string;
-	description: string | undefined;
-	image: string | undefined;
+	description: string | null;
+	image: string | null;
 }
 
 export interface Member {
@@ -12,35 +12,35 @@ export interface Member {
 	isAdmin: boolean;
 }
 
-export interface GroupCreated extends ChatEntryHeader {
+export interface GroupCreated extends EntryBase {
 	kind: 'groupCreated';
 }
 
-export interface MemberAdded extends ChatEntryHeader {
+export interface MemberAdded extends EntryBase {
 	kind: 'memberAdded';
 	member: AgentId;
 }
 
-export interface MemberRemoved extends ChatEntryHeader {
+export interface MemberRemoved extends EntryBase {
 	kind: 'memberRemoved';
 	member: AgentId;
 }
 
-export interface MemberLeft extends ChatEntryHeader {
+export interface MemberLeft extends EntryBase {
 	kind: 'memberLeft';
 }
 
-export interface MemberPromoted extends ChatEntryHeader {
+export interface MemberPromoted extends EntryBase {
 	kind: 'memberPromoted';
 	member: AgentId;
 }
 
-export interface MemberDemoted extends ChatEntryHeader {
+export interface MemberDemoted extends EntryBase {
 	kind: 'memberDemoted';
 	member: AgentId;
 }
 
-export type GroupEntry =
+export type GroupControlEntry =
 	| GroupCreated
 	| MemberAdded
 	| MemberRemoved
@@ -48,4 +48,4 @@ export type GroupEntry =
 	| MemberPromoted
 	| MemberDemoted;
 
-export type GroupChatEntry = Message | GroupEntry;
+export type GroupChatEntry = MessageCreated | GroupControlEntry;

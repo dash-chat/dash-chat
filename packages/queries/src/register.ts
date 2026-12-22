@@ -9,7 +9,7 @@ declare module '@tanstack/svelte-query' {
 				| 'directChats'
 				| 'groupChats'
 			),
-			...ReadonlyArray<unknown>,
+			...ReadonlyArray<string>,
 		];
 	}
 }

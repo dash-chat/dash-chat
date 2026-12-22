@@ -16,15 +16,15 @@ export const contactQueries = {
 };
 
 export const contactRequestQueries = {
-	all: () => ['contactRequests'] as const,
+	all: ['contactRequests'] as const,
 	incoming: () =>
 		queryOptions({
-			queryKey: [...contactRequestQueries.all(), 'incoming'] as const,
+			queryKey: [...contactRequestQueries.all, 'incoming'] as const,
 			queryFn: todoInvoke<IncomingContactRequest[]>(),
 		}),
 	outgoing: () =>
 		queryOptions({
-			queryKey: [...contactRequestQueries.all(), 'outgoing'] as const,
+			queryKey: [...contactRequestQueries.all, 'outgoing'] as const,
 			queryFn: todoInvoke<OutgoingContactRequest[]>(),
 		}),
 };

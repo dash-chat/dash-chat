@@ -1,14 +1,14 @@
-import type { ChatEntryHeader, Message } from './chats';
+import type { EntryBase, MessageCreated } from './chats';
 
-export interface ContactBlocked extends ChatEntryHeader {
+export interface ContactBlocked extends EntryBase {
 	kind: 'contactBlocked';
 }
 
-export interface ContactUnblocked extends ChatEntryHeader {
+export interface ContactUnblocked extends EntryBase {
 	kind: 'contactUnblocked';
 }
 
-export interface ContactReported extends ChatEntryHeader {
+export interface ContactReported extends EntryBase {
 	kind: 'contactReported';
 	mailboxCount: number;
 }
@@ -18,4 +18,4 @@ export type ModerationEntry =
 	| ContactUnblocked
 	| ContactReported;
 
-export type DirectChatEntry = Message | ModerationEntry;
+export type DirectChatEntry = MessageCreated | ModerationEntry;
