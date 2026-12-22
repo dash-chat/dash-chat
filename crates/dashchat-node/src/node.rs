@@ -1443,7 +1443,15 @@ impl Node {
 
     pub async fn join_space(&self, chat_id: ChatId, space_type: SpaceType) -> anyhow::Result<()> {
         tracing::info!(?chat_id, "joined space");
-        self.register_and_join_space(chat_id, space_type).await?;
+        self.local_store
+            .register_space_as_subscribed(chat_id, space_type)
+            .await?;
+        self.bring_up_space(chat_id).await
+    }
+
+    /// Start syncing a space we hold a row for, and join its presence.
+    pub(crate) async fn bring_up_space(&self, chat_id: ChatId) -> anyhow::Result<()> {
+        self.initialize_space(*chat_id).await?;
         self.join_presence(chat_id).await?;
         Ok(())
     }

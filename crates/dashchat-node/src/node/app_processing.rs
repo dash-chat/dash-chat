@@ -608,9 +608,18 @@ impl Node {
 
         match &payload {
             Payload::Chat(ChatPayload::JoinGroup { chat_id, .. }) => {
-                self.join_chat_group(*chat_id)
-                    .await
-                    .context("failed to join group from invitation")?;
+                self.local_store
+                    .register_space_as_subscribed(*chat_id, SpaceType::GroupChat)
+                    .await?;
+                // Startup brings up every registered space, so a failure here
+                // must not hold the invitation back from being acknowledged.
+                if let Err(err) = self.bring_up_space(*chat_id).await {
+                    warn!(
+                        ?chat_id,
+                        ?err,
+                        "failed to bring up an invited group's space; startup will"
+                    );
+                }
             }
 
             Payload::Inbox(_) => match &topic_op {
