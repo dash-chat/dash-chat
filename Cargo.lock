@@ -11837,6 +11837,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "tauri-ios-app-extension"
+version = "0.1.0"
+source = "git+https://github.com/dash-chat/tauri-ios-app-extension?rev=1a547f780e33120764a1cb2cef3fe5a9ba698e3d#1a547f780e33120764a1cb2cef3fe5a9ba698e3d"
+dependencies = [
+ "plist",
+]
+
+[[package]]
 name = "tauri-macros"
 version = "2.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -12166,8 +12174,9 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-notification"
 version = "2.3.3"
-source = "git+https://github.com/dash-chat/tauri-plugin-notification?rev=cb9419018d1be155368f3e70545d2f23975955da#cb9419018d1be155368f3e70545d2f23975955da"
+source = "git+https://github.com/dash-chat/tauri-plugin-notification?rev=72fc6f9b2a409c3bba6b8d15a8c57ec8a4fd8509#72fc6f9b2a409c3bba6b8d15a8c57ec8a4fd8509"
 dependencies = [
+ "jni 0.21.1",
  "log",
  "ndk-context",
  "notify-rust",
@@ -12177,6 +12186,7 @@ dependencies = [
  "serde_json",
  "serde_repr",
  "tauri",
+ "tauri-ios-app-extension",
  "tauri-plugin",
  "tauri-plugin-notification-macros",
  "tauri-plugin-notification-models",
@@ -12188,7 +12198,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-notification-macros"
 version = "0.1.0"
-source = "git+https://github.com/dash-chat/tauri-plugin-notification?rev=cb9419018d1be155368f3e70545d2f23975955da#cb9419018d1be155368f3e70545d2f23975955da"
+source = "git+https://github.com/dash-chat/tauri-plugin-notification?rev=72fc6f9b2a409c3bba6b8d15a8c57ec8a4fd8509#72fc6f9b2a409c3bba6b8d15a8c57ec8a4fd8509"
 dependencies = [
  "jni 0.21.1",
  "libc",
@@ -12202,7 +12212,7 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-notification-models"
 version = "0.1.0"
-source = "git+https://github.com/dash-chat/tauri-plugin-notification?rev=cb9419018d1be155368f3e70545d2f23975955da#cb9419018d1be155368f3e70545d2f23975955da"
+source = "git+https://github.com/dash-chat/tauri-plugin-notification?rev=72fc6f9b2a409c3bba6b8d15a8c57ec8a4fd8509#72fc6f9b2a409c3bba6b8d15a8c57ec8a4fd8509"
 dependencies = [
  "rand 0.8.8",
  "serde",
