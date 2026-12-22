@@ -21,6 +21,12 @@ pub async fn delete_account(
         Err(e) => log::error!("Failed to unregister FCM token, deleting the account anyway: {e:?}"),
     }
 
+    // It has the database open as well.
+    #[cfg(all(target_os = "ios", feature = "ios-hub-sync"))]
+    if let Err(e) = crate::hub_sync::set_network(&app, None).await {
+        log::error!("Failed to stop syncing with hubs in the background: {e:?}");
+    }
+
     node.shutdown().await.map_err(|e| {
         log::error!("Failed to shutdown node while trying to delete account: {e:?}");
         String::from("Failed to delete account.")

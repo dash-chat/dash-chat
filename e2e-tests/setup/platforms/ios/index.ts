@@ -36,6 +36,7 @@ import { deviceHasBuild, recordInstalled } from '../../device-installs';
 import { envWithoutWdioLoader } from '../../harness-env';
 import { E2E_NETWORK_ID } from '../../network-id';
 import { E2E_RELAY_URL } from '../../relay';
+import { iosHubSyncEnabled } from '../../test-env';
 import {
 	deviceUdid,
 	isOnWebview,
@@ -561,7 +562,8 @@ function killStaleSyslogLoggers(udid: string): void {
 /** Processes whose output the run cares about, in idevicesyslog's `a|b` form.
  *  The push extension is a separate process, so filtering to the app alone
  *  leaves every push failure undiagnosable. */
-const LOGGED_PROCESSES = 'Dash Chat|PushNotificationsExtension';
+const LOGGED_PROCESSES =
+	'Dash Chat|PushNotificationsExtension|NetworkWakeTunnel';
 
 // Tail the app's device console and echo it with an agent prefix
 function startSyslogLogger(agent: string, udid: string): ChildProcess | null {
@@ -732,8 +734,11 @@ export class IosPlatform implements AgentPlatform {
 			SENTRY_ORG: process.env.SENTRY_ORG,
 			SENTRY_PROJECT: process.env.SENTRY_PROJECT,
 		});
+		const features = iosHubSyncEnabled()
+			? 'e2e-tests,ios-hub-sync-vpn'
+			: 'e2e-tests';
 		runBuild(
-			`pnpm tauri ios build --debug --features e2e-tests ${SKIP_FRONTEND_BUILD} && node scripts/export-session-ipa.ts`,
+			`pnpm tauri ios build --debug --features ${features} ${SKIP_FRONTEND_BUILD} && node scripts/export-session-ipa.ts`,
 			envWithoutWdioLoader({
 				...bakedEnv,
 				IPHONEOS_DEPLOYMENT_TARGET: '17.0',

@@ -8,6 +8,8 @@ mod commands;
 mod device_info;
 mod error;
 mod filesystem;
+#[cfg(all(target_os = "ios", feature = "ios-hub-sync"))]
+mod hub_sync;
 mod i18n;
 mod logger;
 pub mod mailbox;
@@ -192,6 +194,8 @@ pub fn run() {
             #[cfg(not(mobile))]
             commands::settings::set_local_mailbox_enabled,
             commands::settings::set_p2p_enabled,
+            commands::hub_sync::background_hub_sync,
+            commands::hub_sync::set_background_hub_sync_network,
             commands::mailbox_state::mailbox_subscribe_active_ids,
             commands::mailbox_state::mailbox_subscribe_all_ids,
             commands::mailbox_state::mailbox_subscribe_connection_state,
@@ -220,6 +224,11 @@ pub fn run() {
         builder = builder.plugin(tauri_plugin_background_service::init_with_service(|| {
             NodeBackgroundService::new()
         }));
+    }
+
+    #[cfg(all(target_os = "ios", feature = "ios-hub-sync"))]
+    {
+        builder = builder.plugin(tauri_plugin_network_wake::init());
     }
 
     builder

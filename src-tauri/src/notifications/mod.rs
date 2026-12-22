@@ -62,40 +62,54 @@ pub(crate) async fn show_sync_notification(
     let Ok(node) = app_node_manager.get().await else {
         return;
     };
-    let data = build_notification_data(
+    let Some(data) = unannounced_notification(
         &node,
+        &app_node_manager.notified_operations_store(),
+        notification,
+    )
+    .await
+    else {
+        return;
+    };
+    let h = app_handle.clone();
+    match run_plugin_call(move || show_notification_from_data(&h, data)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(err)) | Err(err) => log::error!("Failed to show sync-path notification: {err:?}"),
+    }
+}
+
+/// The notification for an operation that arrived through sync, recorded as
+/// announced; `None` when it has none, or was announced already.
+pub(crate) async fn unannounced_notification(
+    node: &Node,
+    notified_operations_store: &NotifiedOperationsStore,
+    notification: &dashchat_node::OpNotification,
+) -> Option<NotificationData> {
+    let data = build_notification_data(
+        node,
         notification.topic,
         &notification.header,
         notification.payload.as_ref(),
     )
-    .await;
-
-    let Some(data) = data else { return };
-
-    match app_node_manager
-        .notified_operations_store()
+    .await?;
+    match notified_operations_store
         .record_notified_operation(notification.header.hash())
         .await
     {
         Ok(false) => {
             log::debug!("Skipping sync notification: op already notified");
-            return;
+            return None;
         }
         Ok(true) => {}
         Err(err) => {
             log::error!("Failed to record notified operation: {err:?} — proceeding anyway");
         }
     }
-
     log::info!(
         "Notifying about a synced operation {}",
         notification.header.hash()
     );
-    let h = app_handle.clone();
-    match run_plugin_call(move || show_notification_from_data(&h, data)).await {
-        Ok(Ok(())) => {}
-        Ok(Err(err)) | Err(err) => log::error!("Failed to show sync-path notification: {err:?}"),
-    }
+    Some(data)
 }
 
 fn show_notification_from_data(handle: &AppHandle, data: NotificationData) -> anyhow::Result<()> {

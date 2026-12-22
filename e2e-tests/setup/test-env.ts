@@ -108,3 +108,9 @@ export function hostWifiOverride(): WifiNetwork | null {
 	}
 	return { ssid, passphrase: colon === -1 ? '' : raw.slice(colon + 1) };
 }
+
+/** Whether the iPhone build syncs with local hubs in the background, through
+ *  the VPN configuration that stands in for Apple's entitlement. */
+export function iosHubSyncEnabled(): boolean {
+	return process.env.E2E_IOS_HUB_SYNC === '1';
+}

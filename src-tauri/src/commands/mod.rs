@@ -4,6 +4,7 @@ pub mod account;
 pub mod contacts;
 pub mod devices;
 pub mod group_info;
+pub mod hub_sync;
 pub mod profile;
 
 pub mod chats;

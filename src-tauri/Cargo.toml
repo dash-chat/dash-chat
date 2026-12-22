@@ -144,6 +144,7 @@ oslog = "0.2"
 # `requestMediasByIds` fetch-by-id command, so the recent-photos strip and
 # tap-to-send no longer render the entire album.
 tauri-plugin-ios-photos = { git = "https://github.com/dash-chat/tauri-plugin-ios-photos", rev = "034dafd0a591fce73d4fe865e216cc3e225236c5" }
+tauri-plugin-network-wake = { git = "https://github.com/dash-chat/tauri-plugin-network-wake", rev = "82ae51c8dc187408e1260a9c3d7a705f95341a9f", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -166,6 +167,12 @@ e2e-tests = [
   "dashchat-utils/e2e-test-ca",
   "dep:tauri-plugin-wdio-webdriver",
 ]
+# Syncs with local hubs in the background on iPhones, which takes an
+# entitlement Apple has not granted us yet: off in releases until then.
+ios-hub-sync = ["dep:tauri-plugin-network-wake"]
+# The same through a VPN configuration, which needs no grant. To try it out:
+# it asks the user to add a VPN.
+ios-hub-sync-vpn = ["ios-hub-sync", "tauri-plugin-network-wake/vpn-stand-in"]
 
 [dev-dependencies]
 dashchat-node = { path = "../crates/dashchat-node", features = ["testing"] }
