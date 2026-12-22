@@ -113,7 +113,7 @@ tauri-plugin-sharekit = { git = "https://github.com/dash-chat/tauri-plugin-share
 # crates-io; redirect it to the fork rev so it doesn't clash with our direct
 # fork dep on the `links = "tauri-plugin-notification"` native-library key
 # (dash-chat/tauri-plugin-notification branch dashchat).
-tauri-plugin-notification = { git = "https://github.com/dash-chat/tauri-plugin-notification", rev = "06a02d6901b6854347707505266bfca83b0dcf90" }
+tauri-plugin-notification = { git = "https://github.com/dash-chat/tauri-plugin-notification", rev = "72fc6f9b2a409c3bba6b8d15a8c57ec8a4fd8509" }
 # ndk-context 0.1.1 + rust-mobile/ndk-context PRs #6 and #8 (RwLock-held context,
 # try_* functions) + a second initialize_android_context keeping the first context
 # instead of panicking (dash-chat/ndk-context branch dashchat). android_init.rs
