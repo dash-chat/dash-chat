@@ -18,6 +18,8 @@ jobs:
       - name: Install system dependencies
         if: runner.os == 'Linux'
         run: |
+          # packages.microsoft.com answers 403 on some runners, which fails apt-get update.
+          grep -l packages.microsoft.com /etc/apt/sources.list.d/* | xargs -r sudo rm -f
           sudo apt-get update
           sudo apt install libwebkit2gtk-4.1-dev \
             build-essential \
