@@ -312,10 +312,11 @@ pub struct Node {
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
-    /// Logs with an operation that failed to process. Nothing later in such
-    /// a log is processed or acknowledged, so that p2panda replays the log
-    /// from the failed operation at the next start.
-    blocked_logs: Arc<std::sync::Mutex<HashSet<crate::Log>>>,
+    /// Logs with an operation that failed to process, each with the error
+    /// that jammed it. Nothing later in such a log is processed or
+    /// acknowledged, so that p2panda replays the log from the failed
+    /// operation at the next start.
+    jammed_logs: Arc<std::sync::Mutex<HashMap<crate::Log, streams::ProcessorError>>>,
 }
 
 /// How long a send waits for the chat space's encryption secrets to become established
@@ -559,7 +560,7 @@ impl Node {
             profile_push: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
-            blocked_logs: Default::default(),
+            jammed_logs: Default::default(),
         };
 
         // === application processor task === //

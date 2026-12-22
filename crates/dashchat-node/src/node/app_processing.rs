@@ -222,11 +222,9 @@ impl Node {
 
         let header = operation.processed().header();
         let log = Log::new(operation.author().into(), header.extensions.log_id());
-        let blocked = self.blocked_logs.lock().unwrap().contains(&log);
-        let result = if blocked {
-            Err(ProcessorError::App(
-                "an earlier operation of this log failed".to_string(),
-            ))
+        let jam = self.jammed_logs.lock().unwrap().get(&log).cloned();
+        let result = if let Some(jam) = jam {
+            Err(jam)
         } else if self.recorded_for_app(&operation).await {
             self.process_app(&operation, &source)
                 .await
@@ -253,9 +251,9 @@ impl Node {
             error!(
                 ?err,
                 ?log,
-                "process operation error; the log is held until restart"
+                "process operation error; the log is jammed until restart"
             );
-            self.blocked_logs.lock().unwrap().insert(log);
+            self.jammed_logs.lock().unwrap().entry(log).or_insert(err);
             return;
         }
 
