@@ -21,6 +21,7 @@ async fn message_reaches_a_contact_on_the_lan_whose_relay_address_was_recorded_f
 -> anyhow::Result<()> {
     let (_lab, mailbox_server, _mailbox, (alice, alice_phone), (bobbi, bobbi_phone)) =
         lan_with_a_mailbox_and_two_phones().await?;
+    tracing::info!("STEP lab ready, blocking multicast");
     for phone in [&alice_phone, &bobbi_phone] {
         block_multicast(phone).await?;
     }
@@ -29,13 +30,17 @@ async fn message_reaches_a_contact_on_the_lan_whose_relay_address_was_recorded_f
         .initiate_and_establish_contact(&bobbi)
         .await?;
     let chat = alice.direct_chat_with(&bobbi).await;
+    tracing::info!("STEP contact established, allowing multicast");
 
     for phone in [&alice_phone, &bobbi_phone] {
         allow_multicast(phone).await?;
     }
+    tracing::info!("STEP multicast allowed, unplugging mailbox");
     mailbox_server.default_iface().unwrap().link_down().await?;
+    tracing::info!("STEP mailbox unplugged, sending");
 
     alice.send_message(chat, "over the lan", None, None).await?;
+    tracing::info!("STEP sent, waiting for delivery");
     bobbi
         .wait_for_message(chat, "over the lan", DELIVERED_WITHIN)
         .await
@@ -49,7 +54,17 @@ async fn lan_with_a_mailbox_and_two_phones() -> anyhow::Result<(
     (TestNode, Device),
     (TestNode, Device),
 )> {
-    setup_tracing(&["dashchat=warn"], false);
+    setup_tracing(
+        &[
+            "dashchat=debug",
+            "p2panda=debug",
+            "p2panda_net=debug",
+            "p2panda_discovery=debug",
+            "iroh=debug",
+            "patchbay_tests=info",
+        ],
+        true,
+    );
     let lab = Lab::new().await?;
     let lan = lab.add_router("lan").build().await?;
     let server = lab.add_device("mailbox").uplink(lan.id()).build().await?;

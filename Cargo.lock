@@ -8184,6 +8184,7 @@ dependencies = [
  "patchbay",
  "tempfile",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

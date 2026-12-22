@@ -1,17 +1,19 @@
 name: "patchbay"
 on:
   push:
-    branches: [ main, 'main-**', develop ]
+    branches: [ main, 'main-**', develop, ci/debug-lan-delivery-flake ]
   pull_request:
     branches: [ main, 'main-**', develop ]
 
 jobs:
   patchbay:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
     steps:
-      # patchbay builds its networks in a user namespace, which Ubuntu 24.04
-      # denies to unprivileged processes by default.
       - name: Enable unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
@@ -19,6 +21,7 @@ jobs:
 
       - name: Install system dependencies
         run: |
+          grep -l packages.microsoft.com /etc/apt/sources.list.d/* | xargs -r sudo rm -f
           sudo apt-get update
           sudo apt install build-essential libssl-dev iproute2 nftables \
             libwebkit2gtk-4.1-dev \
@@ -40,5 +43,29 @@ jobs:
       - name: Install cargo-nextest
         uses: taiki-e/install-action@nextest
 
+      - name: Runner info
+        run: |
+          uname -a; nproc; free -m; tc -V; nft --version
+          mkdir -p patchbay-logs
+          { uname -a; nproc; free -m; } > patchbay-logs/runner.txt
+
       - name: Test
-        run: cargo nextest run -p patchbay-tests --profile patchbay
+        run: |
+          failed=0
+          for i in 1 2 3; do
+            if cargo nextest run -p patchbay-tests --profile patchbay --no-capture \
+                -E 'test(message_reaches_a_contact_on_the_lan_whose_relay_address_was_recorded_first)' \
+                > patchbay-logs/run-$i.log 2>&1; then
+              echo "run $i: PASS"; mv patchbay-logs/run-$i.log patchbay-logs/run-$i-pass.log
+            else
+              echo "run $i: FAIL"; mv patchbay-logs/run-$i.log patchbay-logs/run-$i-fail.log; failed=1
+            fi
+          done
+          exit $failed
+
+      - name: Upload logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: patchbay-logs-${{ matrix.shard }}
+          path: patchbay-logs/
