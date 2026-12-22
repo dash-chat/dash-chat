@@ -113,7 +113,7 @@
     "shareQrCodeSubtitle": "Отсканируйте этот QR-код, чтобы пообщаться со мной в Dash Chat.",
     "contactAdded": "{{name}} был добавлен к вашим контактам.",
     "contactAccepted": "Контакт добавлен.",
-    "contactRequestSent": "Контактный запрос отправлен.",
+    "contactRequestSent": "Запрос на связь отправлен.",
     "someone": "Кто-то",
     "groupCreated": "Группа создана.",
     "youCreatedTheGroup": "Вы создали группу.",
