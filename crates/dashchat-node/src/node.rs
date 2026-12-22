@@ -2237,8 +2237,7 @@ impl Node {
             .await
             .map_err(|e| Error::GetActiveInboxes(e.to_string()))?
             || self
-                .local_store
-                .has_unexpired_requested_inbox_for(contact.device_pubkey)
+                .has_standing_request_to(contact.device_pubkey)
                 .await
                 .map_err(|e| Error::GetActiveInboxes(e.to_string()))?
         {
@@ -2612,6 +2611,31 @@ impl Node {
             }
         }
         Ok(latest.map(|(_, reply_topic)| reply_topic))
+    }
+
+    /// Whether a contact request of ours to `peer` is published and its code
+    /// has not expired. The inbox's row is written before the request is
+    /// published, so the row alone does not say the request was sent.
+    async fn has_standing_request_to(&self, peer: DeviceId) -> anyhow::Result<bool> {
+        let now = Utc::now();
+        for (inbox, owner) in self
+            .local_store
+            .get_requested_inbox_topics_with_owner()
+            .await?
+        {
+            if owner != peer || inbox.expires_at < now {
+                continue;
+            }
+            let log_id = crate::topic::contact_requests_log_id(*inbox.topic);
+            let requests = self
+                .op_store
+                .get_log(&self.device_id(), &log_id, None)
+                .await?;
+            if !requests.is_empty() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Whether a contact request naming `reply_topic` still awaits our
