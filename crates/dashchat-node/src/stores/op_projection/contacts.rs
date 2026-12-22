@@ -56,7 +56,7 @@ impl OpProjection {
         let row: Option<(i64,)> =
             sqlx::query_as("SELECT 1 FROM contact_requests WHERE peer_device_id = ?")
                 .bind(peer)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *self.conn().await?)
                 .await?;
         Ok(row.is_some())
     }
@@ -67,7 +67,7 @@ impl OpProjection {
             "SELECT DISTINCT peer_device_id FROM contact_requests
              WHERE peer_device_id NOT IN (SELECT peer_device_id FROM accepted_direct_chats)",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.conn().await?)
         .await?;
         Ok(rows.into_iter().map(|(peer,)| peer).collect())
     }
@@ -76,7 +76,7 @@ impl OpProjection {
     pub async fn accepted_direct_chat_peers(&self) -> anyhow::Result<Vec<DeviceId>> {
         let rows: Vec<(DeviceId,)> =
             sqlx::query_as("SELECT peer_device_id FROM accepted_direct_chats")
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *self.conn().await?)
                 .await?;
         Ok(rows.into_iter().map(|(peer,)| peer).collect())
     }
@@ -92,7 +92,7 @@ impl OpProjection {
              WHERE s.peer_device_id = ?",
         )
         .bind(peer)
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.conn().await?)
         .await?;
         Ok(rows
             .into_iter()
@@ -110,7 +110,7 @@ impl OpProjection {
              FROM preaccept_logs l
              JOIN contact_requests s ON s.chat_id = l.chat_id",
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.conn().await?)
         .await?;
         Ok(rows.into_iter().map(|(peer,)| peer).collect())
     }
@@ -125,7 +125,7 @@ impl OpProjection {
              (SELECT chat_id FROM contact_requests WHERE peer_device_id = ?)",
         )
         .bind(peer)
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await?;
         Ok(())
     }
@@ -136,7 +136,7 @@ impl OpProjection {
         let row: Option<(Topic<crate::topic::kind::Untyped>,)> =
             sqlx::query_as("SELECT space_id FROM accepted_direct_chats WHERE peer_device_id = ?")
                 .bind(peer)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *self.conn().await?)
                 .await?;
         Ok(row.map(|(space,)| ChatId::from_topic_id(TopicId::from(space))))
     }
@@ -179,7 +179,7 @@ impl OpProjection {
     pub async fn direct_chat_spaces(&self) -> anyhow::Result<HashMap<TopicId, DeviceId>> {
         let rows: Vec<(Topic<crate::topic::kind::Untyped>, DeviceId)> =
             sqlx::query_as("SELECT space_id, peer_device_id FROM accepted_direct_chats")
-                .fetch_all(&self.pool)
+                .fetch_all(&mut *self.conn().await?)
                 .await?;
         Ok(rows
             .into_iter()
@@ -196,7 +196,7 @@ impl OpProjection {
              UNION SELECT peer_device_id FROM contact_requests WHERE chat_id = ?1",
         )
         .bind(chat.to_vec())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.conn().await?)
         .await?;
         Ok(row.map(|(peer,)| peer))
     }
@@ -226,7 +226,7 @@ impl OpProjection {
         .bind(inbox.as_bytes().to_vec())
         .bind(author)
         .bind(op.chat_id.to_vec())
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await
         .map_err(anyhow::Error::from)?;
         Ok(())
@@ -264,14 +264,14 @@ impl OpProjection {
         )
         .bind(peer)
         .bind(space.to_vec())
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await?;
         let space = self.accepted_direct_chat(peer).await?.unwrap_or(space);
         if let Some(pending) = self.pending_direct_chat(peer).await? {
             sqlx::query("UPDATE OR IGNORE op_references SET topic_id = ? WHERE topic_id = ?")
                 .bind(space.to_vec())
                 .bind(pending.to_vec())
-                .execute(&self.pool)
+                .execute(&mut *self.conn().await?)
                 .await?;
             let lamport = self.max_chat_lamport(pending.into()).await?;
             self.record_chat_lamport(space.into(), lamport).await?;
@@ -288,7 +288,7 @@ impl OpProjection {
         let row: Option<(Topic<crate::topic::kind::Untyped>,)> =
             sqlx::query_as("SELECT chat_id FROM contact_requests WHERE peer_device_id = ?")
                 .bind(peer)
-                .fetch_optional(&self.pool)
+                .fetch_optional(&mut *self.conn().await?)
                 .await?;
         Ok(row.map(|(chat,)| ChatId::from_topic_id(TopicId::from(chat))))
     }
@@ -306,7 +306,7 @@ impl OpProjection {
         )
         .bind(peer)
         .bind(requester)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.conn().await?)
         .await?;
         Ok(row.map(
             |(requested_at, expires_at, reply_topic)| ContactRequestRecord {
@@ -335,7 +335,7 @@ impl OpProjection {
         .bind(peer)
         .bind(requester)
         .bind(requested_at)
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await?;
         Ok(())
     }
@@ -428,7 +428,7 @@ impl OpProjection {
         .bind(peer)
         .bind(chat.to_vec())
         .bind(requester)
-        .execute(&self.pool)
+        .execute(&mut *self.conn().await?)
         .await?;
         Ok(())
     }
