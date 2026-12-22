@@ -150,7 +150,7 @@ async fn no_p2p_exchanges_media_through_mailbox_only() {
     let photo_bytes: Vec<u8> = (0u8..=255).cycle().take(8192).collect();
     let media = OutgoingMedia::Photos {
         photos: vec![OutgoingPhoto {
-            data: photo_bytes.clone(),
+            data: photo_bytes.clone().into(),
             name: "pic.png".into(),
             mime_type: "image/png".into(),
             width: 640,
@@ -220,7 +220,7 @@ async fn no_p2p_exchanges_media_through_mailbox_only() {
         panic!("expected a photo attachment");
     };
     assert_eq!(photos.len(), 1);
-    assert_eq!(photos[0].data, photo_bytes);
+    assert_eq!(*photos[0].data, photo_bytes);
 
     server.stop().await;
 }
@@ -309,7 +309,7 @@ async fn stale_mailbox_addr_is_refreshed_on_reregister() {
     let photo_bytes: Vec<u8> = (0u8..=255).cycle().take(8192).collect();
     let media = OutgoingMedia::Photos {
         photos: vec![OutgoingPhoto {
-            data: photo_bytes.clone(),
+            data: photo_bytes.clone().into(),
             name: "pic.png".into(),
             mime_type: "image/png".into(),
             width: 640,
@@ -377,7 +377,7 @@ async fn stale_mailbox_addr_is_refreshed_on_reregister() {
         panic!("expected a photo attachment");
     };
     assert_eq!(photos.len(), 1);
-    assert_eq!(photos[0].data, photo_bytes);
+    assert_eq!(*photos[0].data, photo_bytes);
 
     server.stop().await;
 }

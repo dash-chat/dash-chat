@@ -62,8 +62,8 @@ async fn tag_count_for_hash(node: &TestNode, hash: iroh_blobs::Hash) -> usize {
 fn photo(seed: u8) -> OutgoingMedia {
     OutgoingMedia::Photos {
         photos: vec![OutgoingPhoto {
-            data: vec![seed; 4096],
-            name: format!("pic-{seed}.png"),
+            data: vec![seed; 4096].into(),
+            name: format!("pic-{seed}.png").into(),
             mime_type: "image/png".into(),
             width: 640,
             height: 480,
