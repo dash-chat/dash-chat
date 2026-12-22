@@ -3,10 +3,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use p2panda::streams::ProcessedOperation;
 
 use super::super::messages::TombstoneReason;
-use super::super::{BadUseOfNode, OpProjection, ProjectionError};
+use super::super::{BadUseOfNode, EngineCommand, ProjectionError, Scope, operation_timestamp};
+use crate::stores::SpaceType;
 use crate::{ChatId, ChatPayload, DeviceId, Payload, SystemNotification, TopicId};
 
-impl OpProjection {
+impl Scope {
     pub(super) async fn reduce_direct_chat(
         &self,
         chat: TopicId,
@@ -122,8 +123,28 @@ impl OpProjection {
                 }
             }
 
+            ChatPayload::JoinGroup { chat_id, .. } => {
+                self.mark_group_as_group_chat(*chat_id).await?;
+                self.command(EngineCommand::JoinSpace {
+                    topic: (*chat_id).into(),
+                    space: SpaceType::GroupChat,
+                });
+                Some(SystemNotification::GroupChatAdded { chat_id: *chat_id })
+            }
+
             ChatPayload::SetProfile(profile) => {
                 self.reduce_profile(author, profile, operation).await?
+            }
+
+            ChatPayload::GroupInfo(info) => {
+                self.record_group_info(
+                    topic,
+                    info,
+                    operation_timestamp(operation),
+                    operation.processed().header().seq_num,
+                )
+                .await?;
+                None
             }
 
             _ => None,

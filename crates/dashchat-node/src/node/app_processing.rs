@@ -1,12 +1,10 @@
 use anyhow::anyhow;
 use derive_more::derive::From;
-use futures::StreamExt;
 use p2panda::NodeId;
 use p2panda::operation::Header;
 use p2panda::streams::{ProcessedOperation, Source};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::error::TrySendError;
-use tokio_stream::wrappers::ReceiverStream;
 use tracing::{debug, error, warn};
 
 use crate::AckedOp;
@@ -16,9 +14,9 @@ use crate::forward_edit_closure;
 use crate::node::publish::warn_if_slow;
 use crate::node::streams::{ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain};
 use crate::stores::{
-    BadUseOfNode, CodeInboxSide, ProjectionError, ReplyInboxSide, SpaceType, TombstoneReason,
+    BadUseOfNode, CodeInboxSide, EngineCommand, ProjectionError, ReplyInboxSide, SpaceType,
+    TombstoneReason,
 };
-use crate::topic::AutoRegisteredTopic;
 use crate::{CodeInboxOp, TopicOp};
 
 use super::*;
@@ -100,27 +98,6 @@ pub enum SystemNotification {
 }
 
 impl Node {
-    /// Register a topic as subscribed in the database, and initialize it.
-    /// When the node restarts, the topic will be rejoined as a space by
-    /// [`Self::initialize_space`]: every auto-registered topic is a space.
-    ///
-    /// Note that some topics are excluded from automatic registration, such as inbox topics.
-    /// They have to be registered separately with extra context.
-    ///
-    /// Idempotent.
-    #[tracing::instrument(skip(self), fields(topic = ?topic.aliased()))]
-    pub(crate) async fn register_and_join_space<K: AutoRegisteredTopic>(
-        &self,
-        topic: Topic<K>,
-        space: SpaceType,
-    ) -> anyhow::Result<()> {
-        self.local_store
-            .register_space_as_subscribed(topic, space)
-            .await?;
-        self.initialize_space(*topic).await?;
-        Ok(())
-    }
-
     /// Create a space we own, persist it for restart, and import its mailbox stream.
     pub(crate) async fn create_and_register_space(
         &self,
@@ -157,14 +134,6 @@ impl Node {
         Ok((chat_id, space))
     }
 
-    pub(crate) async fn join_presence(&self, chat_id: ChatId) -> anyhow::Result<()> {
-        if !self.config.enable_p2p {
-            return Ok(());
-        }
-        self.online_peers.join(*chat_id).await?;
-        Ok(())
-    }
-
     /// Internal function to start the necessary tasks for processing network activity
     /// for a given topic.
     ///
@@ -182,56 +151,12 @@ impl Node {
         Ok(())
     }
 
-    /// Rejoin a registered space on node startup and import its mailbox stream.
-    #[tracing::instrument(skip(self), fields(topic = ?topic.aliased()))]
-    pub(crate) async fn initialize_space(&self, topic: TopicId) -> anyhow::Result<()> {
-        topic.alias_numbered();
-        tracing::info!(topic = ?topic.aliased(), "initialize space");
-
-        self.streams.join_space(topic).await?;
-        self.import_mailbox_stream(topic).await?;
-        self.notify_topic_subscribed(topic).await;
-        Ok(())
-    }
-
     /// Subscribe to a non-Space topic stream.
     async fn subscribe_to_stream(&self, topic: TopicId) -> anyhow::Result<()> {
         debug!(topic = ?topic.aliased(), "subscribe to stream");
 
         self.streams.subscribe(topic.into()).await?;
         self.notify_topic_subscribed(topic).await;
-        Ok(())
-    }
-
-    /// Tell the host (push notifications) that this node now receives traffic for a topic.
-    async fn notify_topic_subscribed(&self, topic: TopicId) {
-        if let Some(tx) = &self.topic_subscribed_tx {
-            let _ = tx.send(topic).await;
-        }
-    }
-
-    /// Import external operation stream from a mailbox, unless it is already imported.
-    pub(super) async fn import_mailbox_stream(&self, topic: TopicId) -> anyhow::Result<()> {
-        let Some(mailbox_rx) = self.mailboxes.subscribe(topic.into()).await? else {
-            return Ok(());
-        };
-        debug!(topic = ?topic.aliased(), "import mailbox stream");
-
-        let stream = Box::pin(ReceiverStream::new(mailbox_rx).map(Operation::from));
-        self.import_stream(topic, stream).await?;
-
-        // What the topic already holds is waiting in the mailbox: fetch it
-        // now rather than at the next scheduled poll.
-        self.mailboxes.request_sync(Some(topic.into())).await;
-        Ok(())
-    }
-
-    pub(super) async fn import_stream(
-        &self,
-        topic: TopicId,
-        stream: std::pin::Pin<Box<dyn futures::Stream<Item = Operation> + Send>>,
-    ) -> anyhow::Result<()> {
-        self.streams.import(topic.into(), stream).await?;
         Ok(())
     }
 
@@ -295,7 +220,12 @@ impl Node {
     ) {
         tracing::info!(op = ?operation.id().aliased(), topic = ?operation.topic().aliased(), "operation processing");
 
-        let result = if self.recorded_for_app(&operation).await {
+        let header = operation.processed().header();
+        let log = Log::new(operation.author().into(), header.extensions.log_id());
+        let jam = self.jammed_logs.lock().unwrap().get(&log).cloned();
+        let result = if let Some(jam) = jam {
+            Err(jam)
+        } else if self.recorded_for_app(&operation).await {
             self.process_app(&operation, &source)
                 .await
                 .map_err(|err| ProcessorError::App(err.to_string()))
@@ -318,7 +248,12 @@ impl Node {
         }
 
         if let Err(err) = result {
-            error!(?err, "process operation error");
+            error!(
+                ?err,
+                ?log,
+                "process operation error; the log is jammed until restart"
+            );
+            self.jammed_logs.lock().unwrap().entry(log).or_insert(err);
             return;
         }
 
@@ -535,6 +470,14 @@ impl Node {
         Ok(())
     }
 
+    /// Run the commands a reducer left, now that what it wrote is committed.
+    async fn run_commands(&self, commands: Vec<EngineCommand>) -> anyhow::Result<()> {
+        for command in commands {
+            self.engine.run(command).await?;
+        }
+        Ok(())
+    }
+
     async fn process_app(
         &self,
         operation: &ProcessedOperation<Payload>,
@@ -550,8 +493,8 @@ impl Node {
 
         // If an operation is invalidated by the projection layer, we don't process it,
         // but still allow it to be acknowledged as processed.
-        match self
-            .projection
+        let scope = self.projection.begin().await?;
+        let reduced = scope
             .reduce(
                 self.agent_id(),
                 self.device_id(),
@@ -559,10 +502,12 @@ impl Node {
                 &topic_op,
                 BadUseOfNode::from(self.clone()),
             )
-            .await
-        {
+            .await;
+        match reduced {
             // Continue processing.
             Ok(events) => {
+                let commands = scope.commit().await?;
+                self.run_commands(commands).await?;
                 for event in events {
                     if let SystemNotification::DirectChatAccepted { peer, .. } = &event {
                         self.on_direct_chat_accepted(*peer).await?;
@@ -607,12 +552,6 @@ impl Node {
         let payload = preaccept_payload.as_ref().unwrap_or(operation.message());
 
         match &payload {
-            Payload::Chat(ChatPayload::JoinGroup { chat_id, .. }) => {
-                self.join_chat_group(*chat_id)
-                    .await
-                    .context("failed to join group from invitation")?;
-            }
-
             Payload::Inbox(_) => match &topic_op {
                 TopicOp::CodeInbox(side, CodeInboxOp::ContactRequest(request)) => {
                     // A request arrived on our advertised inbox. Perform no

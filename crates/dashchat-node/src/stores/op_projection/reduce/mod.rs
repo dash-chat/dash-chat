@@ -8,10 +8,10 @@ mod reply_inbox;
 
 use p2panda::streams::ProcessedOperation;
 
-use super::{BadUseOfNode, OpProjection, ProjectionError, operation_timestamp};
+use super::{BadUseOfNode, OpProjection, ProjectionError, Scope, operation_timestamp};
 use crate::{AgentId, ChatPayload, DeviceId, Payload, Profile, SystemNotification, TopicOp};
 
-impl OpProjection {
+impl Scope {
     pub async fn reduce(
         &self,
         me: AgentId,
@@ -29,7 +29,7 @@ impl OpProjection {
         let preaccept = topic_op.preaccept();
         let chat_payload = topic_op.chat_payload();
         self.enforce_blocklist(author, topic_op).await?;
-        Self::enforce_lamport_bound(chat_payload)?;
+        OpProjection::enforce_lamport_bound(chat_payload)?;
         let topic = match preaccept {
             Some(op) => {
                 self.claim_preaccept_chat(my_device, operation.topic(), author, op)
@@ -93,9 +93,9 @@ impl OpProjection {
         events.extend(event);
         Ok(events)
     }
+}
 
-    // === helpers === //
-
+impl OpProjection {
     /// Record a profile `author` published, notifying when it is newer than
     /// the one held for that device.
     pub(super) async fn reduce_profile(

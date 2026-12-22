@@ -1,5 +1,6 @@
 mod app_processing;
 mod device_group;
+mod engine;
 mod message_acks;
 mod preaccept;
 mod profile;
@@ -70,6 +71,7 @@ use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
 use tracing::error;
 
 pub use app_processing::{Notification, OpNotification, SystemNotification};
+pub use engine::Engine;
 
 #[derive(Clone, Debug)]
 pub struct NodeConfig {
@@ -261,20 +263,15 @@ pub struct NodeStorageInputs {
 
 pub type DashResolver = StrongRemove<VerifyingKey, Hash, Operation, ()>;
 
-#[derive(Clone)]
+#[derive(Clone, derive_more::Deref)]
 pub struct Node {
+    #[deref]
+    engine: Engine,
+
     pub op_store: OpStore,
 
-    pub mailboxes: Mailboxes<MailboxOperation, OpStore>,
-
-    pub online_peers: OnlinePeers,
-
-    pub config: NodeConfig,
-
     notification_tx: Option<mpsc::Sender<Notification>>,
-    topic_subscribed_tx: Option<mpsc::Sender<TopicId>>,
 
-    streams: Arc<TopicStreams>,
     processor_cancel_tx: mpsc::Sender<()>,
     processor_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
     stored_topics_init_handle: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -284,7 +281,6 @@ pub struct Node {
     /// These are kept to avoid redundant duplicate calls to node.insert_bootstrap.
     registered_bootstraps: Arc<Mutex<HashSet<(NodeId, RelayUrl)>>>,
 
-    pub local_store: LocalStore,
     pub projection: OpProjection,
     /// Held only so the gate keeps watching these pools for as long as the node lives.
     _local_pool: sqlite_gate::GatedPool,
@@ -316,6 +312,11 @@ pub struct Node {
 
     device_group_topic: DeviceGroupId,
     dirty_ack_topics: Arc<std::sync::Mutex<HashSet<ChatId>>>,
+    /// Logs with an operation that failed to process, each with the error
+    /// that jammed it. Nothing later in such a log is processed or
+    /// acknowledged, so that p2panda replays the log from the failed
+    /// operation at the next start.
+    jammed_logs: Arc<std::sync::Mutex<HashMap<crate::Log, streams::ProcessorError>>>,
 }
 
 /// How long a send waits for the chat space's encryption secrets to become established
@@ -526,20 +527,22 @@ impl Node {
         let online_peers =
             OnlinePeers::new(node_keys.device_id(), projection.clone(), streams.clone());
         let node = Self {
-            online_peers,
+            engine: Engine {
+                mailboxes,
+                online_peers,
+                config,
+                local_store: storage.local_store,
+                streams,
+                topic_subscribed_tx,
+            },
             op_store,
-            mailboxes,
-            config,
             filesystem: storage.filesystem,
-            local_store: storage.local_store,
             projection,
             _local_pool: storage.db_pool,
             _op_store_pool: op_store_pool,
             http_client: Arc::new(dashchat_utils::http_client()?),
             node_keys,
             notification_tx,
-            topic_subscribed_tx,
-            streams,
             processor_cancel_tx,
             processor_handle: Default::default(),
             stored_topics_init_handle: Default::default(),
@@ -557,6 +560,7 @@ impl Node {
             profile_push: Default::default(),
             device_group_topic,
             dirty_ack_topics: Default::default(),
+            jammed_logs: Default::default(),
         };
 
         // === application processor task === //
@@ -1441,13 +1445,6 @@ impl Node {
         Ok(())
     }
 
-    pub async fn join_space(&self, chat_id: ChatId, space_type: SpaceType) -> anyhow::Result<()> {
-        tracing::info!(?chat_id, "joined space");
-        self.register_and_join_space(chat_id, space_type).await?;
-        self.join_presence(chat_id).await?;
-        Ok(())
-    }
-
     pub async fn get_groups(&self) -> anyhow::Result<Vec<ChatId>> {
         self.projection.get_group_chat_ids().await
     }
@@ -2066,38 +2063,15 @@ impl Node {
         Ok(header)
     }
 
-    /// Returns the most recent `GroupInfo` payload in this topic's logs, or
-    /// `None` if no member has authored one yet. "Most recent" is
-    /// `(timestamp, seq_num)` across all author logs — matches the resolution
-    /// in `GroupChatStore.info` on the frontend.
+    /// The most recent `GroupInfo` written in this topic, or `None` if no
+    /// member has written one yet. "Most recent" is `(timestamp, seq_num)`
+    /// across all authors, which matches `GroupChatStore.info` on the
+    /// frontend.
     pub async fn get_group_info(
         &self,
         topic_id: TopicId,
     ) -> anyhow::Result<Option<crate::GroupInfo>> {
-        let log_id = crate::topic::application_log_id(topic_id);
-        let authors = self.op_store.get_authors(log_id).await?;
-        let mut latest: Option<(Header, crate::GroupInfo)> = None;
-        for author in authors {
-            for op in self.op_store.get_log(&author, &log_id, None).await? {
-                let Ok(Some(body)) = op.body else { continue };
-                let Ok(Payload::Chat(ChatPayload::GroupInfo(info))) = Payload::try_from_body(&body)
-                else {
-                    continue;
-                };
-                let is_later = match &latest {
-                    None => true,
-                    Some((h, _)) => {
-                        op.header.extensions.timestamp() > h.extensions.timestamp()
-                            || (op.header.extensions.timestamp() == h.extensions.timestamp()
-                                && op.header.seq_num > h.seq_num)
-                    }
-                };
-                if is_later {
-                    latest = Some((op.header, info));
-                }
-            }
-        }
-        Ok(latest.map(|(_, d)| d))
+        self.projection.group_info(topic_id).await
     }
 
     /// Abort the stream processing background task, allowing database handles to be released.
@@ -3723,6 +3697,28 @@ mod own_sealed_payload_tests {
     use crate::testing::*;
     use crate::*;
     use mailbox_client::backends::mem::MemMailbox;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_latest_group_info_is_read_back() {
+        let alice = TestNode::new(NodeConfig::testing().no_p2p().no_blob_sync(), "alice").await;
+        let group = alice
+            .create_chat_group(std::collections::BTreeMap::new())
+            .await
+            .unwrap();
+        let info = |name: &str| GroupInfo {
+            name: name.to_string().into(),
+            description: None,
+            image: None,
+        };
+
+        alice.set_group_info(group, info("first")).await.unwrap();
+        alice.set_group_info(group, info("second")).await.unwrap();
+
+        assert_eq!(
+            alice.get_group_info(group.into()).await.unwrap(),
+            Some(info("second"))
+        );
+    }
 
     async fn own_inbox_messages(
         node: &TestNode,

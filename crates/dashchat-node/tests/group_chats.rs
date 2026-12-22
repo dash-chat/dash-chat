@@ -495,6 +495,56 @@ async fn test_group_chat_registered_in_op_projection() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_an_invitation_lists_the_group_and_joins_its_space() {
+    setup();
+
+    let poll = PollConfig::default();
+    let mailbox = TestMailbox::from_env();
+    let alice = make_node(&mailbox, "alice").await;
+    let bobbi = make_node(&mailbox, "bobbi").await;
+
+    alice
+        .behavior()
+        .initiate_and_establish_contact(&bobbi)
+        .await
+        .unwrap();
+
+    let chat_id = alice
+        .create_chat_group(btreemap! {
+            *bobbi.device_id() => p2panda_auth::Access::manage(),
+        })
+        .await
+        .unwrap();
+    let info = GroupInfo {
+        name: "book club".to_string().into(),
+        description: None,
+        image: None,
+    };
+    alice.set_group_info(chat_id, info.clone()).await.unwrap();
+
+    poll.wait_for(|| async {
+        let ids = bobbi.get_groups().await.unwrap();
+        ids.contains(&chat_id).then_some(()).ok_or(ids)
+    })
+    .await
+    .unwrap();
+    poll.wait_for(|| async {
+        let held = bobbi.local_store.topic_type(chat_id.into()).await.unwrap();
+        (held == Some(TopicType::GroupChat))
+            .then_some(())
+            .ok_or(held)
+    })
+    .await
+    .unwrap();
+    poll.wait_for(|| async {
+        let read = bobbi.get_group_info(chat_id.into()).await.unwrap();
+        (read.as_ref() == Some(&info)).then_some(()).ok_or(read)
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_admin_removes_themself_when_they_are_the_only_member() {
     setup();
 

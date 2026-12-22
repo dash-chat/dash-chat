@@ -1,9 +1,9 @@
 use p2panda::streams::ProcessedOperation;
 
-use super::super::{BadUseOfNode, OpProjection, ProjectionError, operation_timestamp};
+use super::super::{BadUseOfNode, ProjectionError, Scope, operation_timestamp};
 use crate::{CodeInboxOp, ContactRequestOp, DeviceId, Payload, SystemNotification, TopicId};
 
-impl OpProjection {
+impl Scope {
     /// `chat` is the direct chat a preaccept message was written for.
     pub(super) async fn reduce_code_inbox(
         &self,
