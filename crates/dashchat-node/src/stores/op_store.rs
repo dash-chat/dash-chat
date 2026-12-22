@@ -459,7 +459,7 @@ mod tests {
     use crate::testing::*;
 
     /// Alice and bobbi as contacts who only reach each other through a mailbox.
-    async fn contacts() -> (TestNode, TestNode, DirectChatId) {
+    async fn contacts() -> (TestNode, TestNode, ChatId) {
         let mailbox = TestMailbox::from_env();
         let config = NodeConfig::testing().no_p2p();
         let alice = TestNode::new(config.clone(), "alice")

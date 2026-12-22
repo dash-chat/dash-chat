@@ -9,7 +9,7 @@ use sqlx::SqlitePool;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::{
-    AckedOp, ChatId, ChatPayload, ChatRef, DeviceGroupPayload, InboxPlaintext, Payload, Topic,
+    AckedOp, ChatId, ChatPayload, ChatRef, CodeInboxOp, DeviceGroupPayload, Payload, Topic, TopicOp,
 };
 use crate::{
     AgentId, DeleteCandidate, DeviceId, HashFnId, OpReference, Profile, SystemNotification,
@@ -722,7 +722,9 @@ impl OpProjection {
     pub async fn reduce(
         &self,
         me: AgentId,
+        my_device: DeviceId,
         operation: &ProcessedOperation<Payload>,
+        topic_op: &TopicOp,
         // XXX: once refined operation logs (e.g. `all_valid_ops`) are moved
         //      to the projection layer, this Node injection must be removed.
         node: BadUseOfNode,
@@ -731,23 +733,20 @@ impl OpProjection {
         // A preaccept operation is reduced as the chat operation it carries,
         // in the direct chat it was written for. It names that chat by a
         // placeholder id, which the chat no longer goes by once it has a space.
-        let preaccept = node.preaccept_op(operation).await?;
-        let preaccept_payload = preaccept
-            .as_ref()
-            .map(|op| Payload::Chat(op.payload.clone()));
-        let payload = preaccept_payload.as_ref().unwrap_or(operation.message());
-        self.enforce_blocklist(author, payload).await?;
-        Self::enforce_lamport_bound(payload)?;
-        let topic = match &preaccept {
+        let preaccept = topic_op.preaccept();
+        let chat_payload = topic_op.chat_payload();
+        self.enforce_blocklist(author, topic_op).await?;
+        Self::enforce_lamport_bound(chat_payload)?;
+        let topic = match preaccept {
             Some(op) => {
-                self.claim_preaccept_chat(node.device_id(), operation.topic(), author, op)
+                self.claim_preaccept_chat(my_device, operation.topic(), author, op)
                     .await?;
                 self.current_chat_id(op.chat_id).await?.into()
             }
             None => operation.topic(),
         };
 
-        let plaintext = match &preaccept {
+        let plaintext = match preaccept {
             Some(op) => Some(op.plaintext.clone()),
             None => node
                 .op_store
@@ -762,8 +761,102 @@ impl OpProjection {
             events.extend(self.tombstone_notice(topic, operation.id()).await?);
         }
 
-        let event = match &payload {
-            Payload::Chat(ChatPayload::MessageAck { acks }) => {
+        let event = match topic_op {
+            TopicOp::DirectChat(..)
+            | TopicOp::GroupChat(..)
+            | TopicOp::CodeInbox(_, CodeInboxOp::Preaccept(_)) => {
+                self.reduce_chat(topic, author, operation, chat_payload, &mut events, node)
+                    .await?
+            }
+
+            TopicOp::DeviceGroup(payload) => {
+                self.reduce_device_group(me, my_device, author, payload, operation, node)
+                    .await?
+            }
+
+            TopicOp::CodeInbox(_, CodeInboxOp::ContactRequest(request)) => {
+                self.register_contact_request(
+                    my_device,
+                    author,
+                    if author == my_device {
+                        request.peer
+                    } else {
+                        my_device
+                    },
+                )
+                .await?;
+                self.record_contact_request(
+                    request.peer,
+                    author,
+                    operation_timestamp(operation),
+                    request.expires_at,
+                    request.reply_topic.into(),
+                )
+                .await?;
+                Some(
+                    self.introduce_agent(author, request.agent_id, &request.profile, operation)
+                        .await?,
+                )
+            }
+
+            // ACID: TODO: it's not correct to unconditionally save contact info here.
+            //             This needs to be limited to only accepted requests.
+            TopicOp::ReplyInbox(_, accept) => {
+                let peer = accept.peer;
+                let requester = if author == my_device { peer } else { my_device };
+                if self
+                    .request_is_answered_on(my_device, peer, requester, topic)
+                    .await?
+                    && self
+                        .can_be_direct_chat_with(peer, accept.direct_chat_id)
+                        .await?
+                {
+                    events.push(self.accept_direct_chat(peer, accept.direct_chat_id).await?);
+                } else {
+                    tracing::warn!(
+                        op = ?operation.id().aliased(),
+                        peer = ?peer.aliased(),
+                        "ignoring an acceptance: it answers no standing request, or names a chat in use"
+                    );
+                }
+                Some(
+                    self.introduce_agent(author, accept.agent_id, &accept.profile, operation)
+                        .await?,
+                )
+            }
+        };
+
+        if let Some(chat_payload) = chat_payload {
+            if let ChatPayload::Message(message) = chat_payload {
+                self.record_chat_lamport(topic, message.lamport).await?;
+            }
+            // An ack names a position in the chat's own log, which a
+            // preaccept operation only takes once it is republished there.
+            if !matches!(chat_payload, ChatPayload::MessageAck { .. }) && preaccept.is_none() {
+                let header = &operation.processed().header();
+                self.record_chat_log_head(topic, author, header.seq_num, header.hash())
+                    .await?;
+            }
+        }
+
+        events.extend(event);
+        Ok(events)
+    }
+
+    async fn reduce_chat(
+        &self,
+        topic: TopicId,
+        author: DeviceId,
+        operation: &ProcessedOperation<Payload>,
+        payload: Option<&ChatPayload>,
+        events: &mut Vec<SystemNotification>,
+        node: BadUseOfNode,
+    ) -> Result<Option<SystemNotification>, ProjectionError> {
+        let Some(payload) = payload else {
+            return Ok(None);
+        };
+        Ok(match payload {
+            ChatPayload::MessageAck { acks } => {
                 let mut delivered = BTreeMap::new();
                 for (acked_author, acked) in acks {
                     self.record_message_ack(topic, author, *acked_author, acked)
@@ -787,7 +880,7 @@ impl OpProjection {
 
             // Only group chat creation publishes this (`Node::create_chat_group`),
             // so it is what defines a topic as a group chat in the projection.
-            Payload::Chat(ChatPayload::IntroduceAgents { agents }) => {
+            ChatPayload::IntroduceAgents { agents } => {
                 let chat_id = ChatId::from_topic_id(topic);
                 self.mark_group_as_group_chat(chat_id).await?;
                 // Announced even when the group was already marked: the iOS push
@@ -802,7 +895,7 @@ impl OpProjection {
                 })
             }
 
-            Payload::Chat(ChatPayload::DeleteMessage { targets }) => {
+            ChatPayload::DeleteMessage { targets } => {
                 let (canonical, copies) = self.resolve_delete_targets(topic, targets).await?;
                 let header = operation.processed().header();
                 if self
@@ -823,7 +916,7 @@ impl OpProjection {
                 }
             }
 
-            Payload::Chat(ChatPayload::EditMessage { target, .. }) => {
+            ChatPayload::EditMessage { target, .. } => {
                 // An edit of an already-tombstoned message is itself tombstoned,
                 // inheriting the referent's reason. This is how a delete-for-me
                 // (which only names the original message) reaches edits that
@@ -843,163 +936,64 @@ impl OpProjection {
                 }
             }
 
-            Payload::Chat(ChatPayload::SetProfile(profile)) => {
+            ChatPayload::SetProfile(profile) => {
                 self.reduce_profile(author, profile, operation).await?
             }
 
-            Payload::DeviceGroup(p) => {
-                // Only my own devices write to my device group, and the device
-                // group space's membership is the authority on which devices are
-                // mine. An op on any other topic (e.g. a chat space, whose
-                // members are not my devices) or from a non-member must never
-                // affect my state, above all not map its author onto my agent.
-                let device_group_topic: TopicId = node.device_group_topic().into();
-                if topic != device_group_topic {
-                    return Err(ProjectionError::invalid(format!(
-                        "device group payload on non-device-group topic {:?}",
-                        topic.aliased()
-                    )));
-                }
-                let is_member = node
-                    .space_members(topic)
-                    .await?
-                    .iter()
-                    .any(|(member, _)| *member == author);
-                if !is_member {
-                    return Err(ProjectionError::invalid(format!(
-                        "device group op authored by non-member {:?}",
-                        author.aliased()
-                    )));
-                }
-                match p {
-                    DeviceGroupPayload::SetProfile(profile) => {
-                        self.save_agent_mapping(author, me).await?;
-                        self.reduce_profile(author, profile, operation).await?
-                    }
-                    DeviceGroupPayload::AddContact {
-                        agent_id,
-                        direct_chat_topic_id,
-                        device_pubkey,
-                    } => {
-                        self.ensure_agent(*agent_id).await?;
-                        self.register_contact_direct_chat(*device_pubkey, *direct_chat_topic_id)
-                            .await?;
-                        None
-                    }
-                    DeviceGroupPayload::PendingContactRequest(request) => {
-                        self.register_contact_request(
-                            node.device_id(),
-                            author,
-                            request.device_pubkey,
-                        )
-                        .await?;
-                        None
-                    }
-                    DeviceGroupPayload::BlockAgent(agent_id) => {
-                        self.block_agent(*agent_id).await?;
-                        None
-                    }
-                    DeviceGroupPayload::UnblockAgent(agent_id) => {
-                        self.unblock_agent(*agent_id).await?;
-                        None
-                    }
-                    DeviceGroupPayload::DeleteForMe(delete) => {
-                        let chat_id = self.chat_id_of_ref(node.device_id(), delete.chat).await?;
-                        let hashes = self
-                            .tombstone_message_for_me(chat_id, &delete.message, node)
-                            .await?;
-                        Some(SystemNotification::Tombstones {
-                            chat: delete.chat,
-                            hashes,
-                            reason: TombstoneReason::DeletedForMe,
-                        })
-                    }
-                    _ => None,
-                }
+            _ => None,
+        })
+    }
+
+    async fn reduce_device_group(
+        &self,
+        me: AgentId,
+        my_device: DeviceId,
+        author: DeviceId,
+        payload: &DeviceGroupPayload,
+        operation: &ProcessedOperation<Payload>,
+        node: BadUseOfNode,
+    ) -> Result<Option<SystemNotification>, ProjectionError> {
+        Ok(match payload {
+            DeviceGroupPayload::SetProfile(profile) => {
+                self.save_agent_mapping(author, me).await?;
+                self.reduce_profile(author, profile, operation).await?
             }
-
-            // ACID: TODO: it's not correct to unconditionally save contact info here.
-            //             This needs to be limited to only accepted requests.
-            Payload::Inbox(sealed) => match node.0.open_sealed_payload(topic, author, sealed) {
-                Ok(InboxPlaintext::ContactRequest {
-                    agent_id,
-                    profile,
-                    expires_at,
-                    reply_topic,
-                    ..
-                }) => {
-                    Self::enforce_contact_requests_log(operation)?;
-                    let me = node.device_id();
-                    let peer = node.0.sealed_peer(topic, author, sealed)?;
-                    let recipient = if author == me { peer } else { me };
-                    self.register_contact_request(me, author, recipient).await?;
-                    let requested_at = operation_timestamp(operation);
-                    self.record_contact_request(
-                        peer,
-                        author,
-                        requested_at,
-                        expires_at,
-                        reply_topic.into(),
-                    )
+            DeviceGroupPayload::AddContact {
+                agent_id,
+                direct_chat_topic_id,
+                device_pubkey,
+            } => {
+                self.ensure_agent(*agent_id).await?;
+                self.register_contact_direct_chat(*device_pubkey, *direct_chat_topic_id)
                     .await?;
-                    Some(
-                        self.introduce_agent(author, agent_id, &profile, operation)
-                            .await?,
-                    )
-                }
-                Ok(InboxPlaintext::ContactRequestAccept {
-                    agent_id,
-                    profile,
-                    direct_chat_id,
-                    ..
-                }) => {
-                    Self::enforce_contact_requests_log(operation)?;
-                    let me = node.device_id();
-                    let peer = node.0.sealed_peer(topic, author, sealed)?;
-                    let requester = if author == me { peer } else { me };
-                    if self
-                        .request_is_answered_on(me, peer, requester, topic)
-                        .await?
-                        && self.can_be_direct_chat_with(peer, direct_chat_id).await?
-                    {
-                        events.push(self.accept_direct_chat(peer, direct_chat_id).await?);
-                    } else {
-                        tracing::warn!(
-                            op = ?operation.id().aliased(),
-                            peer = ?peer.aliased(),
-                            "ignoring an acceptance: it answers no standing request, or names a chat in use"
-                        );
-                    }
-                    Some(
-                        self.introduce_agent(author, agent_id, &profile, operation)
-                            .await?,
-                    )
-                }
-                // One that reaches here sits outside its preaccept log.
-                Ok(InboxPlaintext::Preaccept { .. }) | Err(_) => None,
-            },
-
-            _ => {
-                // Nothing to do.
                 None
             }
-        };
-
-        if let Payload::Chat(chat_payload) = &payload {
-            if let ChatPayload::Message(message) = chat_payload {
-                self.record_chat_lamport(topic, message.lamport).await?;
-            }
-            // An ack names a position in the chat's own log, which a
-            // preaccept operation only takes once it is republished there.
-            if !matches!(chat_payload, ChatPayload::MessageAck { .. }) && preaccept.is_none() {
-                let header = &operation.processed().header();
-                self.record_chat_log_head(topic, author, header.seq_num, header.hash())
+            DeviceGroupPayload::PendingContactRequest(request) => {
+                self.register_contact_request(my_device, author, request.device_pubkey)
                     .await?;
+                None
             }
-        }
-
-        events.extend(event);
-        Ok(events)
+            DeviceGroupPayload::BlockAgent(agent_id) => {
+                self.block_agent(*agent_id).await?;
+                None
+            }
+            DeviceGroupPayload::UnblockAgent(agent_id) => {
+                self.unblock_agent(*agent_id).await?;
+                None
+            }
+            DeviceGroupPayload::DeleteForMe(delete) => {
+                let chat_id = self.chat_id_of_ref(my_device, delete.chat).await?;
+                let hashes = self
+                    .tombstone_message_for_me(chat_id, &delete.message, node)
+                    .await?;
+                Some(SystemNotification::Tombstones {
+                    chat: delete.chat,
+                    hashes,
+                    reason: TombstoneReason::DeletedForMe,
+                })
+            }
+            _ => None,
+        })
     }
 
     // === helpers === //
@@ -1028,12 +1022,12 @@ impl OpProjection {
     async fn enforce_blocklist(
         &self,
         author: DeviceId,
-        payload: &Payload,
+        topic_op: &TopicOp,
     ) -> Result<(), ProjectionError> {
         if self.is_author_blocked(&author).await? {
-            let allow = match payload {
+            let allow = match topic_op {
                 // Group info messages are necessary to maintain group chats.
-                Payload::Chat(ChatPayload::GroupInfo(_)) => true,
+                TopicOp::GroupChat(ChatPayload::GroupInfo(_)) => true,
                 // All other operations are invalid.
                 _ => false,
             };
@@ -1045,9 +1039,8 @@ impl OpProjection {
         };
         Ok(())
     }
-
-    fn enforce_lamport_bound(payload: &Payload) -> Result<(), ProjectionError> {
-        if let Payload::Chat(ChatPayload::Message(message)) = payload
+    fn enforce_lamport_bound(payload: Option<&ChatPayload>) -> Result<(), ProjectionError> {
+        if let Some(ChatPayload::Message(message)) = payload
             && message.lamport >= MAX_LAMPORT
         {
             return Err(ProjectionError::invalid(format!(
@@ -1180,7 +1173,7 @@ impl OpProjection {
         my_device: DeviceId,
         inbox: TopicId,
         author: DeviceId,
-        op: &crate::node::PreacceptOp,
+        op: &crate::PreacceptOp,
     ) -> Result<(), ProjectionError> {
         let recipient = if author == my_device {
             op.peer
@@ -1359,20 +1352,6 @@ impl OpProjection {
             .await?
             .is_some_and(|later| later.requested_at > request.expires_at);
         Ok((!replaced).then_some(request))
-    }
-
-    /// A contact request and its acceptance only count in the log of an
-    /// inbox topic they are published in, never as a message of some chat.
-    fn enforce_contact_requests_log(
-        operation: &ProcessedOperation<Payload>,
-    ) -> Result<(), ProjectionError> {
-        let log_id = operation.processed().header().extensions.log_id();
-        if log_id != crate::topic::contact_requests_log_id(operation.topic()) {
-            return Err(ProjectionError::invalid(
-                "contact request outside the contact requests log",
-            ));
-        }
-        Ok(())
     }
 
     /// Whether we may still accept the contact request `peer` sent us.

@@ -304,3 +304,39 @@ async fn test_duplicate_contact_request_is_idempotent() {
     };
     assert_eq!(first_chat_id, second_chat_id);
 }
+
+/// A scan that fails before the request is published leaves nothing that
+/// keeps the next scan of the same code from sending it.
+#[tokio::test(flavor = "multi_thread")]
+async fn test_scan_again_after_a_failed_scan_sends_the_request() {
+    dashchat_node::testing::setup_tracing(&TRACING_FILTER, true);
+
+    let alice = TestNode::new(NodeConfig::testing(), "alice").await;
+    let bobbi = TestNode::new(
+        TestNodeConfig {
+            create_profile: false,
+            ..Default::default()
+        },
+        "bobbi",
+    )
+    .await;
+
+    let qr = alice.create_add_contact_qr_code().await.unwrap();
+    let failed = bobbi.add_contact(qr.clone()).await;
+    assert!(matches!(failed, Err(AddContactError::ProfileNotCreated)));
+
+    bobbi
+        .set_profile(Profile {
+            name: "bobbi".to_string().into(),
+            surname: None,
+            avatar: None,
+            about: None,
+        })
+        .await
+        .unwrap();
+    let retried = bobbi.add_contact(qr).await;
+    assert!(
+        matches!(retried, Ok(AddContactResult::NewRequest(_))),
+        "{retried:?}"
+    );
+}

@@ -85,8 +85,8 @@ async fn contact_that_joined_the_chat_twice_at_once_is_online() {
 
     let topic = alice.direct_chat_with(&bobbi).await;
     let (first, second) = tokio::join!(
-        bobbi.join_space(topic.into()),
-        bobbi.join_space(topic.into())
+        bobbi.join_space(topic.into(), SpaceType::DirectChat),
+        bobbi.join_space(topic.into(), SpaceType::DirectChat)
     );
     first.unwrap();
     second.unwrap();

@@ -15,8 +15,11 @@ use crate::OpReference;
 use crate::forward_edit_closure;
 use crate::node::publish::warn_if_slow;
 use crate::node::streams::{ProcessedTx, ProcessorError, ProcessorEvent, Space, TopicDrain};
-use crate::stores::{BadUseOfNode, ProjectionError, TombstoneReason};
+use crate::stores::{
+    BadUseOfNode, CodeInboxSide, ProjectionError, ReplyInboxSide, SpaceType, TombstoneReason,
+};
 use crate::topic::AutoRegisteredTopic;
+use crate::{CodeInboxOp, TopicOp};
 
 use super::*;
 
@@ -109,35 +112,45 @@ impl Node {
     pub(crate) async fn register_and_join_space<K: AutoRegisteredTopic>(
         &self,
         topic: Topic<K>,
+        space: SpaceType,
     ) -> anyhow::Result<()> {
-        self.local_store.register_space_as_subscribed(topic).await?;
+        self.local_store
+            .register_space_as_subscribed(topic, space)
+            .await?;
         self.initialize_space(*topic).await?;
         Ok(())
     }
 
     /// Create a space we own, persist it for restart, and import its mailbox stream.
-    pub(crate) async fn create_and_register_space(&self) -> anyhow::Result<(ChatId, Space)> {
+    pub(crate) async fn create_and_register_space(
+        &self,
+        space_type: SpaceType,
+    ) -> anyhow::Result<(ChatId, Space)> {
         let (chat_id, space) = self.streams.create_space().await?;
-        self.register_created_space(chat_id, space).await
+        self.register_created_space(chat_id, space, space_type)
+            .await
     }
 
     #[cfg(feature = "testing")]
     pub(crate) async fn create_and_register_space_at(
         &self,
         chat_id: ChatId,
+        space_type: SpaceType,
     ) -> anyhow::Result<(ChatId, Space)> {
         let (_, space) = self.streams.create_space_at(*chat_id).await?;
-        self.register_created_space(chat_id, space).await
+        self.register_created_space(chat_id, space, space_type)
+            .await
     }
 
     async fn register_created_space(
         &self,
         chat_id: ChatId,
         space: Space,
+        space_type: SpaceType,
     ) -> anyhow::Result<(ChatId, Space)> {
         let topic: TopicId = chat_id.into();
         self.local_store
-            .register_space_as_subscribed(chat_id)
+            .register_space_as_subscribed(chat_id, space_type)
             .await?;
         self.import_mailbox_stream(topic).await?;
         self.notify_topic_subscribed(topic).await;
@@ -530,11 +543,22 @@ impl Node {
         self.register_bootstrap(operation, source).await?;
         let header = operation.processed().header();
 
+        let Some(topic_op) = self.topic_op(operation).await? else {
+            tracing::info!(op = ?operation.id().aliased(), "operation does not fit its topic");
+            return Ok(());
+        };
+
         // If an operation is invalidated by the projection layer, we don't process it,
         // but still allow it to be acknowledged as processed.
         match self
             .projection
-            .reduce(self.agent_id(), operation, BadUseOfNode::from(self.clone()))
+            .reduce(
+                self.agent_id(),
+                self.device_id(),
+                operation,
+                &topic_op,
+                BadUseOfNode::from(self.clone()),
+            )
             .await
         {
             // Continue processing.
@@ -561,13 +585,13 @@ impl Node {
 
         // A preaccept operation is processed as the chat operation it carries,
         // in the direct chat it was written for.
-        let preaccept = self.preaccept_op(operation).await?;
-        let topic = match &preaccept {
+        let preaccept = topic_op.preaccept();
+        let topic = match preaccept {
             Some(op) => self.projection.current_chat_id(op.chat_id).await?.into(),
             None => operation.topic(),
         };
-        let preaccept_peer = preaccept.as_ref().map(|op| op.peer);
-        let preaccept_payload = preaccept.map(|op| Payload::Chat(op.payload));
+        let preaccept_peer = preaccept.map(|op| op.peer);
+        let preaccept_payload = preaccept.map(|op| Payload::Chat(op.payload.clone()));
         let is_preaccept = preaccept_payload.is_some();
 
         // If a receiver is processing this, the tombstone may have been processed prior,
@@ -589,83 +613,40 @@ impl Node {
                     .context("failed to join group from invitation")?;
             }
 
-            Payload::Inbox(sealed) => {
-                let topic_id = TopicId::from(topic);
-                let all_advertised_topics = self.local_store.get_advertised_inbox_topics().await?;
-                let is_advertised_topic =
-                    all_advertised_topics.iter().any(|it| *it.topic == topic_id);
-                let is_reply = self
-                    .local_store
-                    .get_reply_inbox_topics()
-                    .await?
-                    .iter()
-                    .any(|it| *it.topic == topic_id);
-                if !is_advertised_topic && !is_reply && author != self.device_id() {
-                    // not for me (e.g. another scanner's request on a shared
-                    // advertised inbox we only synced as an intermediary): ignore.
-                    return Ok(());
+            Payload::Inbox(_) => match &topic_op {
+                TopicOp::CodeInbox(side, CodeInboxOp::ContactRequest(request)) => {
+                    // A request arrived on our advertised inbox. Perform no
+                    // network side-effects (bootstrap registration) and
+                    // disclose nothing about us until the user explicitly
+                    // accepts (see `accept_contact`). This
+                    // keeps an unsolicited request — e.g. anyone scanning a
+                    // shared QR — from amplifying our resources or handing our
+                    // profile to every scanner. The request is signed by the
+                    // scanner's device key (author), so we map that device to
+                    // the requester's agent_id directly rather than trusting
+                    // the embedded QR code's agent_id.
+                    if *side == CodeInboxSide::Mine && author != self.device_id() {
+                        self.save_keybundle(request.keybundle.clone()).await?;
+                    }
+                    // Mutual add: each of us requested the other in time.
+                    // Neither request accepts the other by itself. One of
+                    // us two answers the other's with a
+                    // `ContactRequestAccept` without waiting for a manual
+                    // tap, which creates the space, and that message is
+                    // what accepts the chat, on both sides. Whichever of
+                    // the two requests we process second gets us here. A
+                    // read-only node (the push extension) leaves this to
+                    // the app.
+                    self.answer_crossed_requests_with(request.peer).await?;
                 }
-                let invitation = match self.open_sealed_payload(topic_id, author, sealed) {
-                    Ok(invitation) => invitation,
-                    Err(err) => {
-                        tracing::warn!(?author, ?err, "can't open an inbox message; ignoring");
-                        return Ok(());
-                    }
-                };
-                match &invitation {
-                    // One that reaches here sits outside its preaccept log.
-                    InboxPlaintext::Preaccept { .. } => {}
-                    InboxPlaintext::ContactRequest { keybundle, .. } => {
-                        // A request arrived on our advertised inbox. Perform no
-                        // network side-effects (bootstrap registration) and
-                        // disclose nothing about us until the user explicitly
-                        // accepts (see `accept_contact`). This
-                        // keeps an unsolicited request — e.g. anyone scanning a
-                        // shared QR — from amplifying our resources or handing our
-                        // profile to every scanner. The request is signed by the
-                        // scanner's device key (author), so we map that device to
-                        // the requester's agent_id directly rather than trusting
-                        // the embedded QR code's agent_id.
-                        if is_advertised_topic && author != self.device_id() {
-                            self.save_keybundle(keybundle.clone()).await?;
-                        }
-                        // Mutual add: each of us requested the other in time.
-                        // Neither request accepts the other by itself. One of
-                        // us two answers the other's with a
-                        // `ContactRequestAccept` without waiting for a manual
-                        // tap, which creates the space, and that message is
-                        // what accepts the chat, on both sides. Whichever of
-                        // the two requests we process second gets us here. A
-                        // read-only node (the push extension) leaves this to
-                        // the app.
-                        let peer = self.sealed_peer(topic_id, author, sealed)?;
-                        self.answer_crossed_requests_with(peer).await?;
-                    }
-                    InboxPlaintext::ContactRequestAccept { keybundle, .. } => {
-                        // The op must arrive on our private reply topic and be
-                        // signed by the device whose QR we scanned. Verifying
-                        // Verifying author == expected_ack_author prevents a
-                        // third party from injecting a spoofed ack with
-                        // an attacker-chosen agent_id/profile.
-                        if is_reply && author != self.device_id() {
-                            let expected = self
-                                .local_store
-                                .get_reply_inbox_expected_ack_author(topic_id)
-                                .await?;
-                            if expected.as_ref() != Some(&author) {
-                                tracing::warn!(
-                                    ?author,
-                                    ?expected,
-                                    "ContactRequestAccept author does not match expected; ignoring"
-                                );
-                                return Ok(());
-                            }
-
-                            self.save_keybundle(keybundle.clone()).await?;
-                        }
-                    }
+                // `topic_op` only reads an acceptance written by the device
+                // whose QR we scanned, so a third party can not inject one
+                // with an agent id and profile of its choosing.
+                TopicOp::ReplyInbox(ReplyInboxSide::Mine { .. }, accept) => {
+                    self.save_keybundle(accept.keybundle.clone()).await?;
                 }
-            }
+                _ => {}
+            },
 
             Payload::Chat(ChatPayload::Message(m)) => {
                 // Mirror the author-side reply validation, but only for
