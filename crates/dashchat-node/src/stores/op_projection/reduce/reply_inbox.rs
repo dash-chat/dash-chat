@@ -1,0 +1,41 @@
+use aliased::Aliasing;
+use p2panda::streams::ProcessedOperation;
+
+use super::super::{OpProjection, ProjectionError};
+use crate::{ContactAcceptOp, DeviceId, Payload, SystemNotification, TopicId};
+
+impl OpProjection {
+    // ACID: TODO: it's not correct to unconditionally save contact info here.
+    //             This needs to be limited to only accepted requests.
+    pub(super) async fn reduce_reply_inbox(
+        &self,
+        my_device: DeviceId,
+        inbox: TopicId,
+        author: DeviceId,
+        operation: &ProcessedOperation<Payload>,
+        accept: &ContactAcceptOp,
+        events: &mut Vec<SystemNotification>,
+    ) -> Result<Option<SystemNotification>, ProjectionError> {
+        let peer = accept.peer;
+        let requester = if author == my_device { peer } else { my_device };
+        if self
+            .request_is_answered_on(my_device, peer, requester, inbox)
+            .await?
+            && self
+                .can_be_direct_chat_with(peer, accept.direct_chat_id)
+                .await?
+        {
+            events.push(self.accept_direct_chat(peer, accept.direct_chat_id).await?);
+        } else {
+            tracing::warn!(
+                op = ?operation.id().aliased(),
+                peer = ?peer.aliased(),
+                "ignoring an acceptance: it answers no standing request, or names a chat in use"
+            );
+        }
+        Ok(Some(
+            self.introduce_agent(author, accept.agent_id, &accept.profile, operation)
+                .await?,
+        ))
+    }
+}
