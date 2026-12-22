@@ -614,7 +614,7 @@ impl Node {
             }
 
             Payload::Inbox(_) => match &topic_op {
-                TopicOp::CodeInbox(_, side, CodeInboxOp::ContactRequest(request)) => {
+                TopicOp::CodeInbox(side, CodeInboxOp::ContactRequest(request)) => {
                     // A request arrived on our advertised inbox. Perform no
                     // network side-effects (bootstrap registration) and
                     // disclose nothing about us until the user explicitly
@@ -642,7 +642,7 @@ impl Node {
                 // `topic_op` only reads an acceptance written by the device
                 // whose QR we scanned, so a third party can not inject one
                 // with an agent id and profile of its choosing.
-                TopicOp::ReplyInbox(_, ReplyInboxSide::Mine { .. }, accept) => {
+                TopicOp::ReplyInbox(ReplyInboxSide::Mine { .. }, accept) => {
                     self.save_keybundle(accept.keybundle.clone()).await?;
                 }
                 _ => {}
