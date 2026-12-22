@@ -163,6 +163,15 @@ describe('Leaving group', () => {
 
 		await agent2.groupChatPage.composer.sendMessage('After Alice left');
 		await agent2.groupChatPage.messages.waitForMessage('After Alice left');
+		await agent2.groupChatPage.infoLink.click();
+		await agent2.groupInfoPage.ready();
+		await agent2.groupInfoPage.editLink.click();
+		await agent2.groupInfoEditPage.ready();
+		await agent2.groupInfoEditPage.setName('Renamed by Bob');
+		await agent2.groupInfoEditPage.save();
+		await agent2.groupInfoPage.ready();
+		await agent2.groupInfoPage.back.click();
+		await agent2.groupChatPage.ready();
 
 		// Nothing more will ever arrive in this group, so there is no message to
 		// wait for as a sync barrier. Bob's direct message is that barrier: once
@@ -187,6 +196,7 @@ describe('Leaving group', () => {
 				'After Alice left',
 			),
 		).toBe(false);
+		await expect(agent1.groupChatPage.headerName).toHaveText('Left Group');
 
 		// A cold start rebuilds the message list from the raw op store, so a
 		// message the backend rejected must stay out on that path too.
@@ -200,5 +210,6 @@ describe('Leaving group', () => {
 				'After Alice left',
 			),
 		).toBe(false);
+		await expect(agent1.groupChatPage.headerName).toHaveText('Left Group');
 	});
 });

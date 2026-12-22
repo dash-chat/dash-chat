@@ -768,12 +768,40 @@ export class MockBackend {
 		return [...(this.logs.get(topic)?.values() ?? [])].flat();
 	}
 
+	/** When we last left the group, if we are out of it now. */
+	private leftGroupAt(chatId: ChatId): number | undefined {
+		const isMe = (member: AuthGroupMember) =>
+			'Individual' in member && member.Individual === this.me.deviceId;
+		const membershipChanges = [
+			...(this.controlLogs.get(chatId)?.values() ?? []),
+		]
+			.flat()
+			.sort((a, b) => a.header.timestamp - b.header.timestamp)
+			.flatMap(({ header }) => {
+				const action = header.auth?.action;
+				if (action === undefined) return [];
+				const joined =
+					('Create' in action &&
+						action.Create.initial_members.some(([member]) => isMe(member))) ||
+					('Add' in action && isMe(action.Add.member));
+				const left = 'Remove' in action && isMe(action.Remove.member);
+				if (!joined && !left) return [];
+				return [{ isMember: joined, at: header.timestamp }];
+			});
+		const last = membershipChanges.at(-1);
+		return last !== undefined && !last.isMember ? last.at : undefined;
+	}
+
+	/** The latest info the group was given while we were in it, as the app's
+	 * backend serves it. */
 	private groupInfo(chatId: ChatId): GroupInfo | null {
+		const leftAt = this.leftGroupAt(chatId);
 		let latest:
 			| { info: GroupInfo; timestamp: number; seqNum: number }
 			| undefined;
 		for (const { body, header } of this.operationsOf(chatId)) {
 			if (body?.type !== 'Chat' || body.payload.type !== 'GroupInfo') continue;
+			if (leftAt !== undefined && header.timestamp >= leftAt) continue;
 			if (
 				latest === undefined ||
 				header.timestamp > latest.timestamp ||
