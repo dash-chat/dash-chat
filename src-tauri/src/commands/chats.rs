@@ -90,7 +90,10 @@ pub async fn send_message(
     let node = app_node_manager.get().await?;
     let chat_id = chat_id_of(&node, chat_id).await?;
     let header = node
-        .send_message(chat_id, message, media, reply)
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create(message, media, reply)
         .await
         .map_err(|err| format!("{err:?}"))?;
     Ok(header.hash())

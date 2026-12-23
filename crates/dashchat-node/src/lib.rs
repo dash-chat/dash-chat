@@ -2,6 +2,7 @@ pub mod blob_crypto;
 pub mod blob_sync;
 mod chat;
 mod contact;
+pub mod domain_api;
 mod error;
 mod filesystem;
 mod header_serde;

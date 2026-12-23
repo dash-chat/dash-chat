@@ -50,7 +50,13 @@ async fn assert_message_only_travels_encrypted(
     text: &str,
 ) {
     let poll = PollConfig::default();
-    let message = alice.send_message(chat, text, None, None).await.unwrap();
+    let message = alice
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create(text, None, None)
+        .await
+        .unwrap();
 
     let stored = alice
         .op_store
@@ -165,7 +171,10 @@ async fn largest_message_reaches_the_other_member() {
 
     let text = "x".repeat(16_000_000);
     alice
-        .send_message(chat, text.clone(), None, None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create(text.clone(), None, None)
         .await
         .unwrap();
 

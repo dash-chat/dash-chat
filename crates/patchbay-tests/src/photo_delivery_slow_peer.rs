@@ -34,7 +34,10 @@ async fn photo_arrives_once_it_is_on_the_mailbox_though_the_sender_is_far() -> a
 
     let sent = Instant::now();
     alice
-        .send_message(chat, "look at this", Some(media::photo(PHOTO_BYTES)), None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("look at this", Some(media::photo(PHOTO_BYTES)), None)
         .await?;
     let photo = media::photo_hash(&media::sent_media(&alice, chat).await);
     let watched = mailbox.clone();

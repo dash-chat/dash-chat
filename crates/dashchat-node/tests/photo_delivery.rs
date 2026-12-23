@@ -46,7 +46,10 @@ async fn photo_reaches_receiver_when_sender_and_receiver_are_never_online_togeth
 
     link.throttle_uploads(WEAK_UPLINK_BYTES_PER_SEC);
     let message = alice
-        .send_message(chat, "look at this", Some(media::photo(PHOTO_BYTES)), None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("look at this", Some(media::photo(PHOTO_BYTES)), None)
         .await
         .unwrap();
     let meta = media::sent_media(&alice, chat).await;
@@ -98,7 +101,10 @@ async fn photo_reaches_receiver_when_online_senders_first_transfer_fails() {
 
     link.throttle_uploads(WEAK_UPLINK_BYTES_PER_SEC);
     let message = alice
-        .send_message(chat, "look at this", Some(media::photo(PHOTO_BYTES)), None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("look at this", Some(media::photo(PHOTO_BYTES)), None)
         .await
         .unwrap();
     let meta = media::sent_media(&alice, chat).await;
@@ -163,11 +169,17 @@ async fn photo_reaches_mailbox_through_a_member_after_its_sender_is_gone() {
         .add_mailbox_client(common::app_mailbox_client(&alice, &mailbox.id, &link.url))
         .await;
     let deleted = alice
-        .send_message(chat, "deleted", Some(media::photo(PHOTO_BYTES)), None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("deleted", Some(media::photo(PHOTO_BYTES)), None)
         .await
         .unwrap();
     let kept = alice
-        .send_message(chat, "kept", Some(media::photo(PHOTO_BYTES)), None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("kept", Some(media::photo(PHOTO_BYTES)), None)
         .await
         .unwrap();
     let deleted_meta = media_of(&alice, chat, "deleted").await;

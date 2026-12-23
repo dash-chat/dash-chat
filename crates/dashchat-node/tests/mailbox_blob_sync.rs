@@ -123,7 +123,10 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
         }],
     };
     alice
-        .send_message(chat, "look at this", Some(media), None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("look at this", Some(media), None)
         .await
         .unwrap();
 
@@ -312,7 +315,10 @@ async fn mailbox_gains_blob_without_needing_to_fetch_it() {
         }],
     };
     alice
-        .send_message(chat, "look at this", Some(media), None)
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("look at this", Some(media), None)
         .await
         .unwrap();
 

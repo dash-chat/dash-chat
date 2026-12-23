@@ -45,7 +45,10 @@ async fn reply_propagates_to_peer() {
     let (alice, bobbi, chat_id) = two_friends(&mailbox).await;
 
     let original = alice
-        .send_message(chat_id, "hello", None, None)
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("hello", None, None)
         .await
         .unwrap();
 
@@ -58,7 +61,10 @@ async fn reply_propagates_to_peer() {
 
     // Bobbi replies to alice's message: replies may cross logs.
     bobbi
-        .send_message(chat_id, "hi back", None, Some(original.hash()))
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("hi back", None, Some(original.hash()))
         .await
         .unwrap();
 
@@ -82,14 +88,23 @@ async fn cannot_reply_to_a_non_message_payload() {
     let mailbox = MemMailbox::new();
     let (alice, _bobbi, chat_id) = two_friends(&mailbox).await;
 
-    let msg = alice.send_message(chat_id, "hi", None, None).await.unwrap();
+    let msg = alice
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("hi", None, None)
+        .await
+        .unwrap();
     let reaction = alice
         .add_reaction(chat_id, msg.hash(), Some("👍".into()))
         .await
         .unwrap();
 
     let err = alice
-        .send_message(chat_id, "nope", None, Some(reaction.hash()))
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("nope", None, Some(reaction.hash()))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -105,12 +120,10 @@ async fn cannot_reply_to_an_unknown_message() {
     let (alice, _bobbi, chat_id) = two_friends(&mailbox).await;
 
     let err = alice
-        .send_message(
-            chat_id,
-            "nope",
-            None,
-            Some(p2panda_core::Hash::from_bytes([9; 32])),
-        )
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("nope", None, Some(p2panda_core::Hash::from_bytes([9; 32])))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -166,7 +179,13 @@ async fn reply_must_target_the_latest_known_edit() {
     let mailbox = MemMailbox::new();
     let (alice, _bobbi, chat_id) = two_friends(&mailbox).await;
 
-    let original = alice.send_message(chat_id, "v1", None, None).await.unwrap();
+    let original = alice
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("v1", None, None)
+        .await
+        .unwrap();
     let edit = alice
         .edit_message(chat_id, original.hash(), "v2")
         .await
@@ -174,7 +193,10 @@ async fn reply_must_target_the_latest_known_edit() {
 
     // Replying to the superseded original is rejected locally...
     let err = alice
-        .send_message(chat_id, "nope", None, Some(original.hash()))
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("nope", None, Some(original.hash()))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -184,7 +206,10 @@ async fn reply_must_target_the_latest_known_edit() {
 
     // ...while replying to the latest edit is accepted.
     alice
-        .send_message(chat_id, "ok", None, Some(edit.hash()))
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("ok", None, Some(edit.hash()))
         .await
         .unwrap();
 
@@ -200,7 +225,10 @@ async fn cannot_reply_to_a_deleted_message() {
     let (alice, _bobbi, chat_id) = two_friends(&mailbox).await;
 
     let msg = alice
-        .send_message(chat_id, "going away", None, None)
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("going away", None, None)
         .await
         .unwrap();
     alice
@@ -210,7 +238,10 @@ async fn cannot_reply_to_a_deleted_message() {
 
     // The delete tombstoned the target, so it no longer resolves.
     let err = alice
-        .send_message(chat_id, "nope", None, Some(msg.hash()))
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("nope", None, Some(msg.hash()))
         .await
         .unwrap_err();
     assert!(matches!(
@@ -226,7 +257,13 @@ async fn receiver_ignores_reply_to_a_reaction() {
     let mailbox = MemMailbox::new();
     let (alice, bobbi, chat_id) = two_friends(&mailbox).await;
 
-    let msg = alice.send_message(chat_id, "hi", None, None).await.unwrap();
+    let msg = alice
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("hi", None, None)
+        .await
+        .unwrap();
     let reaction = alice
         .add_reaction(chat_id, msg.hash(), Some("👍".into()))
         .await
@@ -271,7 +308,13 @@ async fn receiver_accepts_reply_to_an_edit_it_knows_is_superseded() {
     let mailbox = MemMailbox::new();
     let (alice, bobbi, chat_id) = two_friends(&mailbox).await;
 
-    let original = alice.send_message(chat_id, "v1", None, None).await.unwrap();
+    let original = alice
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("v1", None, None)
+        .await
+        .unwrap();
 
     poll.wait_for(|| async {
         let n = bobbi.get_messages(chat_id).await.unwrap().len();
@@ -346,7 +389,10 @@ async fn late_joiner_syncing_crossing_replies_can_hit_target_not_found() {
     // Alice and bobbi build up a chain of replies that cross each other's
     // logs before carol ever joins the group.
     let alice_msg = alice
-        .send_message(chat_id, "hello", None, None)
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("hello", None, None)
         .await
         .unwrap();
     poll.wait_for(|| async {
@@ -357,7 +403,10 @@ async fn late_joiner_syncing_crossing_replies_can_hit_target_not_found() {
     .unwrap();
 
     let bobbi_reply = bobbi
-        .send_message(chat_id, "hi back", None, Some(alice_msg.hash()))
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("hi back", None, Some(alice_msg.hash()))
         .await
         .unwrap();
     poll.wait_for(|| async {
@@ -370,7 +419,10 @@ async fn late_joiner_syncing_crossing_replies_can_hit_target_not_found() {
     .unwrap();
 
     alice
-        .send_message(chat_id, "no you", None, Some(bobbi_reply.hash()))
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("no you", None, Some(bobbi_reply.hash()))
         .await
         .unwrap();
     poll.wait_for(|| async {

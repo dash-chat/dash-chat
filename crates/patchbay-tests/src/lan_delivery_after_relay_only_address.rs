@@ -35,7 +35,12 @@ async fn message_reaches_a_contact_on_the_lan_whose_relay_address_was_recorded_f
     }
     mailbox_server.default_iface().unwrap().link_down().await?;
 
-    alice.send_message(chat, "over the lan", None, None).await?;
+    alice
+        .domain_api()
+        .chats(chat)
+        .messages()
+        .create("over the lan", None, None)
+        .await?;
     bobbi
         .wait_for_message(chat, "over the lan", DELIVERED_WITHIN)
         .await

@@ -38,7 +38,10 @@ async fn author_and_recipient_record_the_same_reference() {
     let chat_id = alice.direct_chat_with(&bobbi).await;
 
     let header = alice
-        .send_message(chat_id, "hello", None, None)
+        .domain_api()
+        .chats(chat_id)
+        .messages()
+        .create("hello", None, None)
         .await
         .unwrap();
     let hash = header.hash();
