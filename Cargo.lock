@@ -6753,6 +6753,7 @@ dependencies = [
 [[package]]
 name = "network-watch"
 version = "0.1.0"
+source = "git+https://github.com/dash-chat/network-watch?rev=37d7e070371f7fd6e53a6853abcb358f45795170#37d7e070371f7fd6e53a6853abcb358f45795170"
 dependencies = [
  "futures",
  "if-addrs",
@@ -12275,10 +12276,10 @@ dependencies = [
 [[package]]
 name = "tauri-plugin-sentry-reporting"
 version = "0.1.0"
+source = "git+https://github.com/dash-chat/tauri-plugin-sentry-reporting?rev=5dcacc3323fa32de2a09b7cf90e29ff4cf43a42c#5dcacc3323fa32de2a09b7cf90e29ff4cf43a42c"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
- "dashchat-utils",
  "flate2",
  "log",
  "network-watch",
@@ -12291,7 +12292,6 @@ dependencies = [
  "tauri",
  "tauri-plugin",
  "tauri-plugin-log",
- "tempfile",
  "tokio",
  "uuid",
  "webpki-roots",

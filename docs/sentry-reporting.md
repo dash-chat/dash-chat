@@ -2,7 +2,7 @@
 
 How Dash Chat gets a bug report off a device, and why it is built the way it is.
 
-Everything described here lives in `crates/tauri-plugin-sentry-reporting`, plus a
+Everything described here lives in [`tauri-plugin-sentry-reporting`](https://github.com/dash-chat/tauri-plugin-sentry-reporting), plus a
 thin layer of host wiring in `src-tauri` and three call sites in the UI.
 
 ## The two rules

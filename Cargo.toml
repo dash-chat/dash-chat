@@ -37,12 +37,12 @@ dashchat-compat = { path = "crates/dashchat-compat" }
 dashchat-utils = { path = "crates/dashchat-utils" }
 sqlite-gate = { path = "crates/sqlite-gate" }
 panic-policy = { path = "crates/panic-policy" }
-network-watch = { path = "crates/network-watch" }
+network-watch = { git = "https://github.com/dash-chat/network-watch", rev = "37d7e070371f7fd6e53a6853abcb358f45795170" }
 netwatch-http-client = { path = "crates/netwatch-http-client" }
 mailbox-client = { path = "crates/mailbox-client" }
 mailboxes-manager = { path = "crates/mailboxes-manager" }
 opus-transcode = { path = "crates/opus-transcode" }
-tauri-plugin-sentry-reporting = { path = "crates/tauri-plugin-sentry-reporting" }
+tauri-plugin-sentry-reporting = { git = "https://github.com/dash-chat/tauri-plugin-sentry-reporting", rev = "5dcacc3323fa32de2a09b7cf90e29ff4cf43a42c" }
 mailbox-server = { path = "crates/mailbox-server" }
 mailbox-local-server = { path = "crates/mailbox-local-server" }
 local-hub-discovery = { path = "crates/local-hub-discovery" }
