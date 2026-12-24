@@ -45,7 +45,9 @@ pub fn config(
         environment: option_env!("ENV").unwrap_or("development").to_string(),
         redact: REDACTION_REGEXES.clone(),
         logs_dir,
+        logs_name: "Dash Chat.log".into(),
         extra_logs_dirs,
+        user_agent: format!("dash-chat/{}", env!("CARGO_PKG_VERSION")),
         data_dir,
     })
 }
