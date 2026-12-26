@@ -5,7 +5,7 @@ mod tests {
 
     fn forged_profile() -> Profile {
         Profile {
-            name: "Forged".to_string(),
+            name: "Forged".into(),
             surname: None,
             avatar: None,
             about: None,
@@ -32,6 +32,9 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(alice.my_profile().await.unwrap().unwrap().name, "alice");
+        assert_eq!(
+            alice.my_profile().await.unwrap().unwrap().name.as_str(),
+            "alice"
+        );
     }
 }

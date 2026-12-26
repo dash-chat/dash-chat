@@ -51,7 +51,7 @@ async fn device_group_space_survives_restart() {
 
     alice
         .set_profile(Profile {
-            name: "Alice After Restart".to_string(),
+            name: "Alice After Restart".into(),
             surname: None,
             avatar: None,
             about: None,
@@ -59,7 +59,7 @@ async fn device_group_space_survives_restart() {
         .await
         .unwrap();
     assert_eq!(
-        alice.my_profile().await.unwrap().unwrap().name,
+        alice.my_profile().await.unwrap().unwrap().name.as_str(),
         "Alice After Restart"
     );
 }

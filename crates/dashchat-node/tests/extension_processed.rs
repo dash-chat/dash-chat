@@ -457,7 +457,7 @@ async fn wait_until_nothing_recorded(bobbi: &TestNode) {
 fn photo() -> OutgoingMedia {
     OutgoingMedia::Photos {
         photos: vec![OutgoingPhoto {
-            data: rand::random::<[u8; 1024]>().to_vec(),
+            data: rand::random::<[u8; 1024]>().to_vec().into(),
             name: "pic.png".into(),
             mime_type: "image/png".into(),
             width: 640,

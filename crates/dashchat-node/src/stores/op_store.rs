@@ -624,7 +624,7 @@ mod tests {
 
         let photo = OutgoingMedia::Photos {
             photos: vec![OutgoingPhoto {
-                data: rand::random::<[u8; 1024]>().to_vec(),
+                data: rand::random::<[u8; 1024]>().to_vec().into(),
                 name: "pic.png".into(),
                 mime_type: "image/png".into(),
                 width: 640,

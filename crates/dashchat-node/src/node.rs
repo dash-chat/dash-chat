@@ -62,7 +62,7 @@ use crate::{
     OutgoingFile, OutgoingMedia, PendingContactRequest, SealContext, SealError, Sealed,
     SendMessageError,
 };
-use crate::{Cbor, NodeBlobSource};
+use crate::{Cbor, NodeBlobSource, Secret};
 use dashchat_utils::{NETWORK_ID, RELAY_URL, retry_with_backoff};
 use tracing::error;
 
@@ -1665,7 +1665,7 @@ impl Node {
     ) -> anyhow::Result<Header> {
         let topic = self.current_chat_id(topic.into()).await?;
         let reaction = ChatReaction {
-            emoji,
+            emoji: Secret::new(emoji),
             target: self.op_reference(topic, target).await?,
         };
         let header = self
@@ -1702,7 +1702,7 @@ impl Node {
             .publish_chat(
                 topic,
                 ChatPayload::EditMessage {
-                    message: message.into(),
+                    message: Secret::new(message.into()),
                     target: self.op_reference(topic, edit_hash).await?,
                 },
             )
@@ -1812,7 +1812,7 @@ impl Node {
             .publish_chat(
                 topic.into(),
                 ChatPayload::EditMessage {
-                    message: message.into(),
+                    message: Secret::new(message.into()),
                     target,
                 },
             )
@@ -1996,7 +1996,7 @@ impl Node {
                     edits.push(crate::chat::ValidEdit {
                         op_hash,
                         target: *target,
-                        text: message,
+                        text: message.into_inner(),
                     });
                 }
             }
@@ -3070,13 +3070,13 @@ impl Node {
                 for photo in photos {
                     let size = photo.data.len() as u64;
                     let (group_secret_id, nonce, ciphertext) =
-                        self.encrypt_blob(topic, photo.data).await?;
+                        self.encrypt_blob(topic, photo.data.into_inner()).await?;
                     let hash = self
                         .require_blob_sync()?
                         .store_blob(topic, self.device_id(), operation_hash, ciphertext)
                         .await?;
                     items.push(MediaMetadata::Photo {
-                        name: photo.name,
+                        name: photo.name.into(),
                         mime_type: photo.mime_type,
                         size,
                         width: photo.width,
@@ -3091,13 +3091,13 @@ impl Node {
                 let size = file.data.len() as u64;
                 ensure_blob_size(size, &file.name)?;
                 let (group_secret_id, nonce, ciphertext) =
-                    self.encrypt_blob(topic, file.data).await?;
+                    self.encrypt_blob(topic, file.data.into_inner()).await?;
                 let hash = self
                     .require_blob_sync()?
                     .store_blob(topic, self.device_id(), operation_hash, ciphertext)
                     .await?;
                 items.push(MediaMetadata::File {
-                    name: file.name,
+                    name: file.name.into(),
                     mime_type: file.mime_type,
                     size,
                     hash,
@@ -3109,8 +3109,9 @@ impl Node {
                 let size = voice_note.data.len() as u64;
                 ensure_blob_size(size, "voice note")?;
 
-                let (group_secret_id, nonce, ciphertext) =
-                    self.encrypt_blob(topic, voice_note.data).await?;
+                let (group_secret_id, nonce, ciphertext) = self
+                    .encrypt_blob(topic, voice_note.data.into_inner())
+                    .await?;
                 let hash = self
                     .require_blob_sync()?
                     .store_blob(topic, self.device_id(), operation_hash, ciphertext)
@@ -3295,7 +3296,7 @@ impl Node {
                     ..
                 } => Ok(OutgoingMedia::VoiceNote {
                     voice_note: crate::chat::OutgoingVoiceNote {
-                        data: data.to_vec(),
+                        data: data.to_vec().into(),
                         mime_type,
                         duration_ms,
                         waveform,
@@ -3305,7 +3306,7 @@ impl Node {
                     name, mime_type, ..
                 } => Ok(OutgoingMedia::File {
                     file: OutgoingFile {
-                        data: data.to_vec(),
+                        data: data.to_vec().into(),
                         name,
                         mime_type,
                     },
@@ -3325,7 +3326,7 @@ impl Node {
                     height,
                     ..
                 } => Ok(crate::chat::OutgoingPhoto {
-                    data: data.to_vec(),
+                    data: data.to_vec().into(),
                     name,
                     mime_type,
                     width,
@@ -3423,7 +3424,7 @@ mod blob_load_tests {
         let bytes = rand::random::<[u8; 1024]>().to_vec();
         let photo = OutgoingMedia::Photos {
             photos: vec![OutgoingPhoto {
-                data: bytes.clone(),
+                data: bytes.clone().into(),
                 name: "pic.png".into(),
                 mime_type: "image/png".into(),
                 width: 640,

@@ -1901,7 +1901,7 @@ mod tests {
 
     fn profile(name: &str) -> Profile {
         Profile {
-            name: name.to_string(),
+            name: name.into(),
             surname: None,
             avatar: None,
             about: None,

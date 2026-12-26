@@ -115,7 +115,7 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
     let photo_bytes = rand::random::<[u8; 8192]>().to_vec();
     let media = OutgoingMedia::Photos {
         photos: vec![OutgoingPhoto {
-            data: photo_bytes.clone(),
+            data: photo_bytes.clone().into(),
             name: "pic.png".into(),
             mime_type: "image/png".into(),
             width: 640,
@@ -198,7 +198,7 @@ async fn media_blob_relays_through_mailbox_when_sender_offline() {
         panic!("expected a photo attachment");
     };
     assert_eq!(photos.len(), 1);
-    assert_eq!(photos[0].data, photo_bytes);
+    assert_eq!(*photos[0].data, photo_bytes);
 
     server.stop().await;
 }
@@ -304,7 +304,7 @@ async fn mailbox_gains_blob_without_needing_to_fetch_it() {
     let photo_bytes: Vec<u8> = (0u8..=255).cycle().take(8192).collect();
     let media = OutgoingMedia::Photos {
         photos: vec![OutgoingPhoto {
-            data: photo_bytes.clone(),
+            data: photo_bytes.clone().into(),
             name: "pic.png".into(),
             mime_type: "image/png".into(),
             width: 640,

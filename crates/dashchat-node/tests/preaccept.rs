@@ -31,7 +31,7 @@ async fn wait_for_messages(node: &TestNode, chat: ChatId, expected: &[&str]) {
                 .await
                 .unwrap()
                 .into_iter()
-                .map(|message| message.content.message)
+                .map(|message| message.content.message().to_string())
                 .collect();
             texts.sort();
             let mut expected: Vec<String> = expected.iter().map(|text| text.to_string()).collect();
