@@ -134,6 +134,45 @@ describe('Chat scroll behavior', () => {
 		);
 	});
 
+	it('keeps a message and its open actions menu in place when a peer message arrives while scrolled up', async () => {
+		await agent1.directChatPage.scroll.scrollUp();
+		const opened =
+			await agent1.directChatPage.messages.waitForMessage('filler 0');
+		await opened.openActions();
+		// Measured once its opening animation, which scales it, is over.
+		await opened.expectActionsMenuToStayOpen();
+		expect(await agent1.directChatPage.scroll.isAtBottom()).toBe(false);
+		const before = {
+			message: await opened.wrapper.getLocation(),
+			menu: await opened.actionsMenu.getLocation(),
+		};
+		const offset = await agent1.directChatPage.scroll.scrollOffset();
+
+		await agent2.directChatPage.composer.sendMessage('peer while menu open');
+		const arrived = await agent1.directChatPage.messages.waitForMessage(
+			'peer while menu open',
+		);
+
+		await opened.expectActionsMenuToStayOpen();
+		expect({
+			message: await opened.wrapper.getLocation(),
+			menu: await opened.actionsMenu.getLocation(),
+		}).toEqual(before);
+		expect(
+			await agent1.directChatPage.scroll.scrollOffset(),
+		).toBeGreaterThanOrEqual(offset + (await arrived.wrapper.getSize()).height);
+
+		// Escape closes desktop's hover menu; the mobile spotlight only closes
+		// on a tap of its backdrop.
+		await agent1.keys('Escape');
+		const backdrop = agent1.directChatPage.messages.spotlightBackdrop;
+		if (await backdrop.isDisplayed()) await backdrop.click();
+		await agent1.directChatPage.scroll.scrollToBottom();
+		await agent1.waitUntil(async () =>
+			agent1.directChatPage.scroll.isAtBottom(),
+		);
+	});
+
 	// Guards against silent regressions in the Konsta selector inside
 	// ReverseScrollPage. The transparent navbar's bg should be opaque
 	// (opacity '1') at the bottom — where the latest message sits right
