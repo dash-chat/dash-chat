@@ -161,11 +161,20 @@ fn hub_url(addr: SocketAddr) -> String {
 async fn register_local_hub(node: &dashchat_node::Node, hub: &DiscoveredHub, addr: SocketAddr) {
     let id = &hub.mailbox_id;
     let url = hub_url(addr);
+    register_hub_at(node, id, &url).await;
+    log::info!("*** Registered local mailbox client via mdns: {id} ({url}) ***");
+    #[cfg(all(target_os = "ios", feature = "ios-hub-sync"))]
+    if let Err(err) = crate::hub_sync::known_hubs::remember(&node.data_path(), id, &url) {
+        log::error!("Failed to remember a hub for the background: {err:?}");
+    }
+}
+
+async fn register_hub_at(node: &dashchat_node::Node, id: &str, url: &str) {
     node.mailboxes
         .register(
             mailbox_client::backends::toy::ToyMailboxClient::new(
-                id.clone(),
-                url.clone(),
+                id.to_string(),
+                url.to_string(),
                 node.endpoint_id(),
                 node.unfetched_blob_tracker(),
                 node.mailboxes.upload_tracker(),
@@ -175,7 +184,21 @@ async fn register_local_hub(node: &dashchat_node::Node, hub: &DiscoveredHub, add
             .with_blob_pusher(node.blob_pusher().await),
         )
         .await;
-    log::info!("*** Registered local mailbox client via mdns: {id} ({url}) ***");
+}
+
+/// Register the hub unless the node holds it at `url` already, and poll one
+/// that has not been answering: nothing else notices it come back.
+#[cfg(all(target_os = "ios", feature = "ios-hub-sync"))]
+pub(crate) async fn keep_hub_registered(node: &dashchat_node::Node, id: &String, url: &str) {
+    let registered = match node.mailboxes.tracked_mailbox(id).await {
+        Some(tracked) => tracked.client().await.url().as_deref() == Some(url),
+        None => false,
+    };
+    if registered {
+        node.mailboxes.probe(id.clone()).await;
+    } else {
+        register_hub_at(node, id, url).await;
+    }
 }
 
 /// Hand each hub our dialing address, and hand it over again whenever ours

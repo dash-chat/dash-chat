@@ -27,6 +27,12 @@ export type LanBlocked =
 	| { error: 'network_unreachable'; tunnel_active: boolean }
 	| { error: 'permission_denied' };
 
+/** Syncing with local hubs while an iPhone is on `network`, app closed or not. */
+export interface BackgroundHubSync {
+	/** `null` while it is off. */
+	network: string | null;
+}
+
 export interface ISettingsClient {
 	colorSchemePreference(): ReactivePromise<ColorSchemePreference>;
 	colorScheme(): ColorScheme;
@@ -37,6 +43,9 @@ export interface ISettingsClient {
 	setLocalMailboxEnabled(enabled: boolean): Promise<void>;
 	setNotificationsEnabled(enabled: boolean): Promise<void>;
 	setBackgroundModeEnabled(enabled: boolean): Promise<void>;
+	/** `null` where the app has no background hub sync. */
+	backgroundHubSync(): Promise<BackgroundHubSync | null>;
+	setBackgroundHubSyncNetwork(network: string | null): Promise<void>;
 	setDeveloperModeEnabled(enabled: boolean): Promise<void>;
 	onSettingsUpdated(handler: (settings: Settings) => void): UnsubscribeFunction;
 }
@@ -72,6 +81,14 @@ export class SettingsClient implements ISettingsClient {
 
 	setBackgroundModeEnabled(enabled: boolean): Promise<void> {
 		return this.setSetting('background_mode_enabled', enabled);
+	}
+
+	backgroundHubSync(): Promise<BackgroundHubSync | null> {
+		return invokeAfterSetup('background_hub_sync');
+	}
+
+	setBackgroundHubSyncNetwork(network: string | null): Promise<void> {
+		return invokeAfterSetup('set_background_hub_sync_network', { network });
 	}
 
 	setDeveloperModeEnabled(enabled: boolean): Promise<void> {

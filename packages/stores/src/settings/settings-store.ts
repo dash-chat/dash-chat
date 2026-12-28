@@ -76,6 +76,10 @@ export class SettingsStore {
 		return settings.background_mode_enabled;
 	});
 
+	backgroundHubSyncAvailable = reactive(
+		async () => (await this.client.backgroundHubSync()) !== null,
+	);
+
 	developerModeEnabled = reactive(async () => {
 		const settings = await this.settings();
 		return settings.developer_mode_enabled;

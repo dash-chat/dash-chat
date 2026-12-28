@@ -2,6 +2,8 @@ import { tid } from '../../selectors';
 import { TestHelper } from '../test-helper';
 
 const TOGGLE_INPUT_SELECTOR = `${tid('offline-local-mailbox-toggle')} input[type="checkbox"]`;
+const HUB_SYNC_NETWORK_INPUT_SELECTOR = `${tid('offline-hub-sync-network')} input`;
+const HUB_SYNC_TOGGLE_INPUT_SELECTOR = `${tid('offline-hub-sync-toggle')} input[type="checkbox"]`;
 const BACKGROUND_MODE_TOGGLE_INPUT_SELECTOR = `${tid('offline-background-mode-toggle')} input[type="checkbox"]`;
 
 export class OfflinePage extends TestHelper {
@@ -10,6 +12,8 @@ export class OfflinePage extends TestHelper {
 	toggleInput = this.el(TOGGLE_INPUT_SELECTOR);
 	backgroundModeToggle = this.el(tid('offline-background-mode-toggle'));
 	backgroundModeToggleInput = this.el(BACKGROUND_MODE_TOGGLE_INPUT_SELECTOR);
+	hubSyncNetwork = this.el(HUB_SYNC_NETWORK_INPUT_SELECTOR);
+	hubSyncToggle = this.el(tid('offline-hub-sync-toggle'));
 	localMailboxLanBlocked = this.el(tid('offline-local-mailbox-lan-blocked'));
 	openLocalNetworkSettings = this.el(
 		tid('offline-local-mailbox-open-settings'),
@@ -17,11 +21,13 @@ export class OfflinePage extends TestHelper {
 
 	async ready() {
 		// Desktop shows the local-mailbox toggle, Android only the
-		// background-mode one; wait for whichever this platform renders.
+		// background-mode one, an iPhone only the hub-sync one, in builds that
+		// have it; wait for whichever this platform renders.
 		await this.agent.waitUntil(
 			async () =>
 				(await this.localMailboxToggle.isExisting()) ||
-				(await this.backgroundModeToggle.isExisting()),
+				(await this.backgroundModeToggle.isExisting()) ||
+				(await this.hubSyncToggle.isExisting()),
 		);
 	}
 
@@ -74,6 +80,44 @@ export class OfflinePage extends TestHelper {
 			async () =>
 				(await this.checkedFor(BACKGROUND_MODE_TOGGLE_INPUT_SELECTOR)) ===
 				enabled,
+		);
+	}
+
+	/** Sync with hubs in the background on `ssid`, allowing the VPN
+	 *  configuration iOS asks about. */
+	async startHubSync(ssid: string): Promise<void> {
+		// The session's alert monitor would answer with "Don't Allow".
+		await this.agent.updateSettings({
+			acceptAlertButtonSelector:
+				'**/XCUIElementTypeButton[`label == "Allow" OR label == "Permitir"`]',
+		});
+		await this.typeInto(HUB_SYNC_NETWORK_INPUT_SELECTOR, ssid);
+		await this.toggleHubSync(true);
+	}
+
+	stopHubSync(): Promise<void> {
+		return this.toggleHubSync(false);
+	}
+
+	private async toggleHubSync(enabled: boolean): Promise<void> {
+		await this.agent.execute((sel: string) => {
+			(document.querySelector(sel) as HTMLInputElement | null)?.click();
+		}, HUB_SYNC_TOGGLE_INPUT_SELECTOR);
+		// The click flips the switch by itself. The app is done once the switch
+		// is usable again; the network is locked only while the sync is on.
+		await this.agent.waitUntil(() =>
+			this.agent.execute(
+				(toggle: string, network: string, enabled: boolean) => {
+					const isDisabled = (sel: string) =>
+						(document.querySelector(sel) as HTMLInputElement | null)?.disabled;
+					return (
+						isDisabled(toggle) === false && isDisabled(network) === enabled
+					);
+				},
+				HUB_SYNC_TOGGLE_INPUT_SELECTOR,
+				HUB_SYNC_NETWORK_INPUT_SELECTOR,
+				enabled,
+			),
 		);
 	}
 }

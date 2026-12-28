@@ -37,6 +37,9 @@
 
 	const settingsStore: SettingsStore = getContext('settings-store');
 	const localHubBlocked = useReactiveValue(settingsStore.localHubBlocked);
+	const hubSyncAvailable = useReactiveValue(
+		settingsStore.backgroundHubSyncAvailable,
+	);
 	const developerModeEnabled = useReactiveValue(
 		settingsStore.developerModeEnabled,
 	);
@@ -146,7 +149,7 @@
 			</ListItem>
 		</List>
 
-		{#if !isIos}
+		{#if !isIos || $hubSyncAvailable === true}
 			<List
 				strongIos
 				nested={theme !== 'ios'}

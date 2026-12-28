@@ -740,6 +740,8 @@ export class MockBackend {
 			case 'set_local_mailbox_enabled':
 				this.setSettings({ local_mailbox_enabled: args.enabled as boolean });
 				return undefined;
+			case 'background_hub_sync':
+				return null;
 
 			default:
 				return undefined;

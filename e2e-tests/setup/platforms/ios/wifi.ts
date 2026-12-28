@@ -387,6 +387,12 @@ export function iosWifiInfo(b: WebdriverIO.Browser): Promise<WifiInfo> {
 	return inWebview(b, () => readWifiInfo(b));
 }
 
+/** The network the device is on, as Settings names it: iOS hides one its user
+ *  joined from the app. */
+export function iosSavedSsid(b: WebdriverIO.Browser): Promise<string> {
+	return inSettings(b, settings => settings.ssid());
+}
+
 /** Drop every test network the app added; the device leaves it if it is on
  *  one. Resolves at once, without waiting for where it lands. */
 export function forgetIosWifi(b: WebdriverIO.Browser): Promise<void> {

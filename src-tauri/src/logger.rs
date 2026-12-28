@@ -187,11 +187,28 @@ pub(crate) mod android {
 pub(crate) mod ios {
     use super::*;
 
-    /// The notification service extension's logger. It is a process of its own,
-    /// so it keeps its own log file.
-    pub(crate) fn install_push_extension_logger(log_path: &std::path::Path) -> anyhow::Result<()> {
-        let os_logger = oslog::OsLogger::new("studio.darksoil.dashchat.PushNotificationsExtension")
-            .level_filter(LevelFilter::Debug);
+    /// Just over the 10 MB tail a report attaches, so an extension's log file
+    /// and the previous one together always cover it.
+    const MAX_EXTENSION_LOG_SIZE: u64 = 12 * 1024 * 1024;
+
+    /// The logger of an app extension. It is a process of its own, so it keeps
+    /// its own log file, `<name>.log`. `subsystem` is its bundle id.
+    pub(crate) fn install_extension_logger(
+        app_root_dir: &std::path::Path,
+        name: &str,
+        subsystem: &str,
+    ) -> anyhow::Result<()> {
+        let logs_dir = app_root_dir.join("logs-nse");
+        std::fs::create_dir_all(&logs_dir)?;
+        let log_path = logs_dir.join(format!("{name}.log"));
+        // Rotate rather than clear: a report attaches every `*.log` here, and a
+        // cleared file would leave it with only what came since the rotation.
+        if let Ok(metadata) = std::fs::metadata(&log_path) {
+            if metadata.len() > MAX_EXTENSION_LOG_SIZE {
+                let _ = std::fs::rename(&log_path, logs_dir.join(format!("{name}.previous.log")));
+            }
+        }
+        let os_logger = oslog::OsLogger::new(subsystem).level_filter(LevelFilter::Debug);
         let dispatch = LEVELS.iter().fold(
             tauri_plugin_log::fern::Dispatch::new()
                 .format(format_record)
