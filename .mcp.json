@@ -4,7 +4,7 @@
       "type": "stdio",
       "command": "npx",
       "args": [
-        "@hypothesi/tauri-mcp-server"
+        "@hypothesi/tauri-mcp-server@0.13.3"
       ],
       "env": {}
     },
@@ -13,7 +13,7 @@
       "command": "npx",
       "args": [
         "-y",
-        "ios-simulator-mcp"
+        "ios-simulator-mcp@2.2.1"
       ],
       "env": {}
     },

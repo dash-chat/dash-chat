@@ -4,7 +4,8 @@
 	"scripts": {
 		"start": "mprocs",
 		"dev": "concurrently --kill-others-on-fail \"pnpm -F dash-chat-stores dev\" \"pnpm -F ui dev\"",
-		"tauri": "tauri"
+		"tauri": "tauri",
+		"audit:mcp": "npx --yes agent-config-guard@0.1.2 scan .mcp.json"
 	},
 	"devDependencies": {
 		"@eslint/js": "^9.36.0",
